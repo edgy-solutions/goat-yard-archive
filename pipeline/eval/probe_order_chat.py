@@ -59,16 +59,35 @@ import io
 import json
 import os
 import sys
+import time
 
+# The IMPORT path is where the code is, derived from __file__. It is a different
+# question from where results go, which is why those are now two names.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from rubric_chat import (LABELS, Outcome, ChatClassifier, build_rubric,
                          rubric_orders)
-from systemone_client import RunFault
+from systemone_client import RunFault, code_repo_root, eval_out_root
 
-SCRATCH = os.path.dirname(os.path.abspath(__file__))
-REPO = r"C:\Users\cnogr\git\goat-yard-archive"
-ENDPOINT = "http://192.168.1.198:11434"   # B (LXC 116). Explicit, no default.
+# Where results go. REQUIRED via GOATYARD_EVAL_OUT and refused if it lands
+# inside any worktree of the repo holding this code -- see eval_out_root. This
+# was `SCRATCH = dirname(abspath(__file__))`: a name asserting the scratchpad
+# over an expression meaning "wherever this file is". True for the pilot, false
+# the moment this file was committed into a public repository. The name is gone
+# with the expression, because the name was the trap.
+OUT_ROOT = eval_out_root(__file__)
+# The tree the RUNNING BYTES came from, so git_head and git_dirty describe the
+# software under test. Was a hardcoded path to the main checkout while the code
+# ran from a lane worktree.
+REPO = code_repo_root(__file__)
+RUN_ID = "laneA1-order-%s" % time.strftime("%Y%m%dT%H%M%S")
+# A declared rerun must not overwrite, or append to, the run it is compared
+# against. See the module docstring, defect 4.
+RUN_TAG = "_b3_%s" % time.strftime("%Y%m%d")
+COMPARED_AGAINST = ("order_chat.json", "order_chat.txt", "order_chat_trace.jsonl")
+# B3, not B: ids are never reused and "B" named two other machines. Explicit,
+# never defaulted.
+ENDPOINT = "http://192.168.1.198:11434"   # B3 (LXC 116 on landinator, Vulkan).
 # Explicit per ruling item 6, never inherited. 4096 is also what the server
 # defaults to today; the point is that this run RECORDS having sent it, so the
 # record stays true if that default moves.
@@ -103,7 +122,25 @@ EXPECT_CELLS = len(SENTENCES) * len(ORDERS) * DRAWS
 # The trace is appended per attempt and is NOT the results file: if the run
 # aborts on a run-level fault it still writes no rows, but the trace says how
 # many cells had succeeded first -- the fact the first abort could not give me.
-TRACE = os.path.join(SCRATCH, "order_chat_trace.jsonl")
+# TAGGED. This file is opened "a": an untagged path appends this run's
+# attempts to the pilot's and produces one trace holding two runs, in the one
+# artifact whose job is to say what happened when a run aborts.
+TRACE = os.path.join(OUT_ROOT, "order_chat_trace%s.jsonl" % RUN_TAG)
+OUT_JSON = os.path.join(OUT_ROOT, "order_chat%s.json" % RUN_TAG)
+OUT_TXT = os.path.join(OUT_ROOT, "order_chat%s.txt" % RUN_TAG)
+for _p in (TRACE, OUT_JSON, OUT_TXT):
+    assert RUN_TAG in os.path.basename(_p), "output path lost its run tag: %s" % _p
+    assert not os.path.exists(_p), (
+        "refusing to clobber an existing result: %s. Change RUN_TAG; do not "
+        "delete it." % _p)
+# Liveness. The three asserts above pass vacuously in an empty directory, so
+# they say nothing unless the record this run is compared against is actually
+# here. A guard that cannot see the failure is not a guard.
+for _ref in COMPARED_AGAINST:
+    assert os.path.exists(os.path.join(OUT_ROOT, _ref)), (
+        "the run this one is compared against is not in %s (missing %s). Either "
+        "GOATYARD_EVAL_OUT points somewhere else, or this is not the rerun it "
+        "declares itself to be." % (OUT_ROOT, _ref))
 # 900 s, not the 300 s default. The numbers below were MEASURED 2026-11-08 on the
 # retired .100 host and are SUPERSEDED -- ruling item 7 forbids comparing that host
 # with this one, so they are kept only as the reason the budget is generous, not as
@@ -116,7 +153,7 @@ TRACE = os.path.join(SCRATCH, "order_chat_trace.jsonl")
 # limit would feed the consecutive-failure counter and abort a 2-hour run over
 # nothing -- the budget has to cover the worst observed case, not the mean.
 cl = ChatClassifier(ENDPOINT, MODEL, TEMPERATURE, num_ctx=NUM_CTX,
-                    num_predict=NUM_PREDICT, repo=REPO,
+                    num_predict=NUM_PREDICT, repo=REPO, run_id=RUN_ID,
                     trace_path=TRACE, timeout=900)
 cfg = cl.config_hash({"draws_per_cell": DRAWS, "orders": len(ORDERS),
                       "sentences": [s[0] for s in SENTENCES],
@@ -135,7 +172,7 @@ if len(rows) != EXPECT_CELLS:
     raise RunFault("wrote %d cells, expected %d" % (len(rows), EXPECT_CELLS))
 
 json.dump({"config": cfg, "rows": rows},
-          io.open(os.path.join(SCRATCH, "order_chat.json"), "w", encoding="utf-8"),
+          io.open(OUT_JSON, "w", encoding="utf-8"),
           indent=1, ensure_ascii=False)
 
 # ---------------------------------------------------------------------------
@@ -143,8 +180,12 @@ json.dump({"config": cfg, "rows": rows},
 # from the LABEL statistics while being counted in their own right -- never
 # dropped, and never folded into a label.
 # ---------------------------------------------------------------------------
-out = io.open(os.path.join(SCRATCH, "order_chat.txt"), "w", encoding="utf-8")
-out.write("Lane A1 / session 2102d9d0 -- order vs draw on a generating route, 2026-11-08\n")
+out = io.open(OUT_TXT, "w", encoding="utf-8")
+# The date comes from the clock. It was hardcoded to 2026-11-08 -- the retired
+# host's run date -- in a line describing whichever run had just finished.
+out.write("Lane A1 / session 2102d9d0 -- order vs draw on a generating route, %s\n"
+          % time.strftime("%Y-%m-%d"))
+out.write("run_id %s\n" % RUN_ID)
 out.write("%s on endpoint %s, temp %.2f, %d orders x %d draws x %d sentences = %d\n"
           % (MODEL, cl.endpoint_id, TEMPERATURE, len(ORDERS), DRAWS, len(SENTENCES),
              len(rows)))
@@ -238,4 +279,4 @@ out.write("   PAIR; a different sentence can still be order-sensitive. If P2 was
 out.write("   falsified, the option set is the cause and no route change will fix it.\n")
 out.close()
 
-print(io.open(os.path.join(SCRATCH, "order_chat.txt"), encoding="utf-8").read())
+print(io.open(OUT_TXT, encoding="utf-8").read())

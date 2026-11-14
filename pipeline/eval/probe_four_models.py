@@ -76,28 +76,53 @@ assertion derives the count from the models that actually ran.
 """
 import io, itertools, json, os, sys, time
 
-SCRATCH = os.path.dirname(os.path.abspath(__file__))
+# Two jobs that used to be one variable, and that is why repointing it alone
+# would have been wrong: CODE_DIR is where the modules are imported from (a
+# property of this file's location), OUT_ROOT is where results are written (a
+# required directory outside every worktree of the public repo). While they were
+# one name, moving results out of the tree would have put a DATA directory on
+# sys.path -- so `import systemone_client` would resolve against whatever
+# happened to sit in the output folder.
+CODE_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, CODE_DIR)
+from systemone_client import code_repo_root, eval_out_root   # noqa: E402
+
+# REQUIRED via GOATYARD_EVAL_OUT, and refused if it resolves inside any worktree
+# of the repo holding this code. Was dirname(__file__) under the name SCRATCH:
+# true while these files sat in the scratchpad, false the moment they were
+# committed into a public repository.
+OUT_ROOT = eval_out_root(__file__)
 
 # 2026-11-13 declared rerun on the RELOCATED endpoint B (new host, direct PCIe,
 # Ollama 0.40.16). The original 2026-11-08 run wrote to the untagged names; this
 # run must NOT overwrite the record it is compared against. Tag the outputs and
 # refuse to clobber either of them.
 RUN_TAG = "_b198_20261114"
-OUT_JSON = os.path.join(SCRATCH, "four_models%s.json" % RUN_TAG)
-OUT_TXT = os.path.join(SCRATCH, "four_models%s.txt" % RUN_TAG)
+OUT_JSON = os.path.join(OUT_ROOT, "four_models%s.json" % RUN_TAG)
+OUT_TXT = os.path.join(OUT_ROOT, "four_models%s.txt" % RUN_TAG)
 for _p in (OUT_JSON, OUT_TXT):
     assert "oldB" not in _p and RUN_TAG in _p, "output path lost its run tag: %s" % _p
     assert not os.path.exists(_p), "refusing to clobber an existing result: %s" % _p
 for _orig in ("four_models.json", "four_models.txt",
               "four_models_oldB_20261108.json", "four_models_oldB_20261108.txt"):
-    assert os.path.exists(os.path.join(SCRATCH, _orig)), "original missing: %s" % _orig
-sys.path.insert(0, SCRATCH)
+    # Liveness, and it is not decoration: the `assert not exists` checks above
+    # pass VACUOUSLY in an empty directory, so they assert nothing at all unless
+    # the record being protected is demonstrably present in the directory being
+    # checked. A guard that cannot see the failure is not a guard.
+    assert os.path.exists(os.path.join(OUT_ROOT, _orig)), (
+        "original missing from %s: %s -- so the refuse-to-clobber checks above "
+        "were looking at the wrong directory and passed on nothing."
+        % (OUT_ROOT, _orig))
 from systemone_client import (SystemOne, RunFault, ModelIneligible,
                               preflight_all)
 
 ENDPOINT = "http://192.168.1.198:11434"
 MODELS = ["tev1:4b", "nimble:9b", "clef-flash:9b", "gemma4:e4b"]
-REPO = r"C:\Users\cnogr\git\goat-yard-archive"
+# The tree the running bytes came from, not a hardcoded path to a different
+# checkout: git_head/git_dirty must describe the software under test, and a
+# hardcoded path records a plausible clean sha for the wrong repository.
+REPO = code_repo_root(__file__)
+RUN_ID = "laneA1-four-%s" % time.strftime("%Y%m%dT%H%M%S")
 # Public-domain KJV text, read at runtime from the private data repo so no verse
 # text is baked into this script or any report.
 KJV = r"C:\Users\cnogr\git\dr-voluminous\kjv_fast_lookup.json"
@@ -153,7 +178,7 @@ def state_with_verse(sent, ref):
 # ~100 cells on tev1 and nimble and then died on clef-flash, and the crash took
 # the whole endpoint's decision route with it -- a precondition discovered by
 # spending. One call per model up front answers it.
-ELIGIBILITY = preflight_all(ENDPOINT, MODELS, repo=REPO)
+ELIGIBILITY = preflight_all(ENDPOINT, MODELS, repo=REPO, run_id=RUN_ID)
 ELIGIBLE = [m for m in MODELS if ELIGIBILITY[m] == "ok"]
 LOST = {m: ELIGIBILITY[m] for m in MODELS if ELIGIBILITY[m] != "ok"}
 # A lost arm is NAMED, never silently dropped: predictions registered against it
@@ -163,7 +188,7 @@ assert ELIGIBLE, "no model on %s can serve this route: %s" % (ENDPOINT, ELIGIBIL
 rows = []
 configs = {}
 for model in ELIGIBLE:
-    b = SystemOne(ENDPOINT, model, repo=REPO)
+    b = SystemOne(ENDPOINT, model, repo=REPO, run_id=RUN_ID)
     configs[model] = b.config_hash(extra={"probe": "four_models_five_framings"})
 
     def add(rid, truth, difficulty, framing, perm, ans, idx_of="attribution"):

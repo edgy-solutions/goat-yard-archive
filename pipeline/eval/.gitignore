@@ -1,0 +1,25 @@
+# pipeline/eval is CODE-ONLY.
+#
+# Every result, trace, report and prediction lock produced by this harness lives OUTSIDE this repo —
+# in the private dr-voluminous repo or in a session scratchpad, NEVER here. This is a PUBLIC repo,
+# and an eval result carries model output, endpoint addresses and timing for a private corpus.
+#
+# The probes do not take a path for this: they call `eval_out_root(__file__)`, which REQUIRES
+# GOATYARD_EVAL_OUT and refuses any directory inside a worktree of this repo. That refusal is the
+# real guard; this file is the second net. Both exist because the one thing that would have put
+# results here — `SCRATCH = dirname(abspath(__file__))` — was correct in the scratchpad and became
+# wrong the instant these files were committed (2026-11-14).
+#
+# Config belongs in .yaml, never .json. To land a deliberately-scrubbed public doc, force-add it
+# (`git add -f`) — the friction is intentional.
+*.png
+*.json
+*.jsonl
+*.html
+*.md
+*.txt
+*.log
+# Backups left by patch scripts. `.py.bak-*` is NOT matched by the pre-commit hook's DATA_EXT_RE,
+# so without this line a stray backup of a data-bearing script could be staged without complaint.
+*.bak-*
+*.py.bak*

@@ -99,7 +99,9 @@ RETIRED_HOSTS = {
         "retired 2026-11-14. This address served TWO different machines in turn: "
         "the ai1 Thunderbolt eGPU host (died 11-12/13, enclosure failure, pciehp "
         "'Card present / No link') and then a Windows VM, which is now powered off. "
-        "B has moved to 192.168.1.198. Any result produced against .100 belongs to "
+        "Both are retired; the current endpoint is B3 at 192.168.1.198, "
+        "under its OWN id because ids are never reused. Any result produced "
+        "against .100 belongs to "
         "one of two dead machines and is not comparable to .198."),
 }
 
@@ -200,7 +202,14 @@ ROUTE_CRASHERS = {
 # old-B, Windows-B and this B, and forbids comparison across endpoints.
 ENDPOINT_IDS = {
     "192.168.1.126:11434": "A",
-    "192.168.1.198:11434": "B",   # LXC 116, Ubuntu 24.04, Vulkan, RX 7900 XT 20.0 GiB
+    # B3, not B. IDs are NEVER REUSED (ruling 2026-11-14 item 1): the label is a
+    # role and "B" has named three machines -- the 7900 XTX in a Thunderbolt
+    # enclosure on ai1 (retired 11-13), the Windows VM at .100 (retired 11-14,
+    # hard-refused below), and this one. Reusing a letter makes two machines
+    # indistinguishable in every artifact that stores it, which storing hostport
+    # makes detectable and never reusing the letter makes impossible. Both are
+    # done. See gpu-servers.md, "RETIRED IDS -- NEVER REUSED".
+    "192.168.1.198:11434": "B3",  # LXC 116, Ubuntu 24.04, Vulkan, RX 7900 XT 20.0 GiB
     "192.168.1.169:11434": "C",
     "192.168.1.169:11435": "D",
 }
@@ -329,6 +338,118 @@ def _git_head(repo):
         return "unknown"
 
 
+# ---------------------------------------------------------------------------
+# Where results go, and which tree the code came from.
+#
+# Both of these were latent defects that became real when this harness was
+# committed into the repository on 2026-11-14. See p2_01 for the full account.
+# ---------------------------------------------------------------------------
+
+EVAL_OUT_ENV = "GOATYARD_EVAL_OUT"
+
+
+def git_worktree_root(start):
+    """The nearest enclosing directory holding a .git entry, or None.
+
+    .git is a FILE in a linked worktree and a directory in the main one, so this
+    tests for existence, not for isdir."""
+    p = os.path.abspath(start)
+    if os.path.isfile(p):
+        p = os.path.dirname(p)
+    while True:
+        if os.path.exists(os.path.join(p, ".git")):
+            return p
+        parent = os.path.dirname(p)
+        if parent == p:
+            return None
+        p = parent
+
+
+def code_repo_root(module_file):
+    """The worktree holding the RUNNING CODE, for git_head/git_dirty.
+
+    Required because provenance must describe the tree the bytes came from. A
+    hardcoded path, or os.getcwd(), records a plausible sha for a tree that is
+    not the one under test, and nothing downstream can detect the substitution.
+    """
+    root = git_worktree_root(module_file)
+    if root is None:
+        raise RunFault(
+            "no git worktree encloses %s, so git_head and git_dirty cannot be "
+            "recorded for the code that is running. Refusing: a run whose "
+            "provenance cannot be established must not silently record an "
+            "unknown or a borrowed one." % (module_file,))
+    return root
+
+
+def _worktrees_of(repo):
+    """Every worktree of `repo`, from git itself.
+
+    Sibling lane worktrees (goatyard-laneA, -laneA2, -laneB, ...) are all
+    checkouts of the same public repository, so writing results into any of them
+    is the same hazard as writing into this one. Asking git means the list cannot
+    drift out of date as lanes are added."""
+    paths = []
+    try:
+        out = subprocess.run(["git", "-C", repo, "worktree", "list", "--porcelain"],
+                             capture_output=True, text=True, timeout=60)
+        if out.returncode == 0:
+            for line in out.stdout.splitlines():
+                if line.startswith("worktree "):
+                    paths.append(os.path.abspath(line[len("worktree "):].strip()))
+    except Exception:
+        pass
+    if repo and os.path.abspath(repo) not in paths:
+        paths.append(os.path.abspath(repo))
+    return paths
+
+
+def _is_inside(child, parent):
+    try:
+        return os.path.commonpath([os.path.abspath(child),
+                                   os.path.abspath(parent)]) == os.path.abspath(parent)
+    except ValueError:
+        return False   # different drives
+
+
+def eval_out_root(module_file):
+    """The directory every result, trace and report is written to.
+
+    Required explicitly via GOATYARD_EVAL_OUT and never defaulted. A default
+    would make the wrong destination unlikely; a required value plus a refusal
+    makes the public tree unavailable as a destination at all.
+
+    Refuses any path inside a worktree of the repo holding this code. Does NOT
+    refuse git repositories in general -- dr-voluminous is one, and is the
+    sanctioned destination."""
+    raw = os.environ.get(EVAL_OUT_ENV)
+    if not raw or not raw.strip():
+        raise RunFault(
+            "%s is not set. The output root is required explicitly and is never "
+            "defaulted: this harness lives inside a PUBLIC repository, and a "
+            "default relative to the code would write results into it (which is "
+            "exactly what dirname(__file__) did once these files were "
+            "committed). Set it to a directory outside every worktree of this "
+            "repo -- dr-voluminous or a scratchpad." % EVAL_OUT_ENV)
+    out = os.path.abspath(raw.strip())
+    if not os.path.isdir(out):
+        raise RunFault(
+            "%s points at %r, which is not an existing directory. Refusing to "
+            "create it: a typo would silently produce a new tree of results "
+            "nobody looks in." % (EVAL_OUT_ENV, out))
+    repo = code_repo_root(module_file)
+    for wt in _worktrees_of(repo):
+        if _is_inside(out, wt):
+            raise RunFault(
+                "REFUSED: %s resolves to %s, which is inside the worktree %s of "
+                "the PUBLIC repo holding this code. Results, traces and reports "
+                "go outside every worktree of it -- dr-voluminous or a "
+                "scratchpad. The pre-commit hook would refuse these files at "
+                "commit time; this refuses them before they are written."
+                % (EVAL_OUT_ENV, out, wt))
+    return out
+
+
 class SystemOne(object):
     """One model on one endpoint. Endpoint and model are both required."""
 
@@ -337,7 +458,10 @@ class SystemOne(object):
     # item errors to drop from a denominator.
     MAX_CONSECUTIVE_FAILURES = 3
 
-    def __init__(self, endpoint, model, repo=None, timeout=300):
+    def __init__(self, endpoint, model, repo=None, timeout=300, run_id=None):
+        # `repo` is REQUIRED. It was `repo or os.getcwd()`, which records
+        # whichever directory the operator was standing in as the provenance of
+        # the run -- a field that is confidently wrong rather than absent.
         self.hostport = _check_endpoint(endpoint)
         self.endpoint = endpoint.rstrip("/")
         self.endpoint_id = ENDPOINT_IDS.get(self.hostport, "UNLISTED:" + self.hostport)
@@ -350,7 +474,30 @@ class SystemOne(object):
                 % (model, self.endpoint_id, self.hostport, crasher))
         self.model = model
         self.timeout = timeout
-        self.repo = repo or os.getcwd()
+        if not repo:
+            raise RunFault(
+                "repo is required: git_head and git_dirty must describe the tree "
+                "the running code came from. Pass code_repo_root(__file__).")
+        self.repo = repo
+        # Required, like repo. The run boundary is an ARGUMENT, not something a
+        # reader of the output infers from timestamps: an append-only artifact
+        # keyed on the endpoint label alone cannot honour "no cross-endpoint
+        # comparison", and rows from a retired machine are field-identical to
+        # live ones without it.
+        #
+        # This check sits HERE, after _check_endpoint, deliberately. The
+        # host-refusal suite constructs SystemOne expecting EndpointRefused and
+        # catches only that; a required-argument raise ahead of the host check
+        # would abort the suite instead of failing an assertion. Those cases now
+        # also pass run_id explicitly, so neither the placement nor the call site
+        # is load-bearing on its own.
+        if not run_id or not str(run_id).strip():
+            raise RunFault(
+                "run_id is required: it is the run boundary, and every row this "
+                "client produces must say which run it belongs to. Absent, two "
+                "runs against one machine are indistinguishable in any "
+                "append-only artifact.")
+        self.run_id = str(run_id).strip()
         self._consecutive_failures = 0
         self.calls = 0
         self.retries = 0
@@ -388,7 +535,13 @@ class SystemOne(object):
         the hash, so a provisional run cannot be laundered into a citable one."""
         cfg = {
             "endpoint_id": self.endpoint_id,
+            # The ROLE and the MACHINE are two facts, and this is the one that
+            # cannot be reassigned. endpoint_id has named three hosts; hostport
+            # names exactly one. Recoverable from `endpoint` before this, which
+            # meant every consumer re-split a URL to get it.
+            "hostport": self.hostport,
             "endpoint": self.endpoint,
+            "run_id": self.run_id,
             "ollama_version": self.version(),
             "model": self.model,
             "model_digest": self.model_digest(),
@@ -552,7 +705,7 @@ class SystemOne(object):
         return ans
 
 
-def preflight_all(endpoint, models, repo=None):
+def preflight_all(endpoint, models, repo=None, run_id=None):
     """Eligibility for every model before the first measured cell.
 
     Returns {model: "ok" | "absent: ..." | "ineligible: ..."}. A model that is not
@@ -574,7 +727,8 @@ def preflight_all(endpoint, models, repo=None):
         # and a refusal that aborts the sweep would lose the arms it was meant to
         # protect. A refused model is a named lost arm like any other.
         try:
-            status[m] = SystemOne(endpoint, m, repo=repo).preflight()
+            status[m] = SystemOne(endpoint, m, repo=repo,
+                                  run_id=run_id).preflight()
         except ModelAbsent as e:
             # Before ModelIneligible: it is a subclass, so order decides the label.
             status[m] = "absent: %s" % e
@@ -630,8 +784,8 @@ if __name__ == "__main__":
     # B's address lives in ENDPOINT_IDS and nowhere else. The label "B" has
     # named three machines; a second copy of the address in this file is a
     # second thing to forget to move.
-    _b = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "B")
-    assert len(_b) == 1, "ENDPOINT_IDS must label exactly one host B: %r" % (_b,)
+    _b = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "B3")
+    assert len(_b) == 1, "ENDPOINT_IDS must label exactly one host B3: %r" % (_b,)
     B_URL = "http://" + _b[0]
     REPO = r"C:\Users\cnogr\git\goat-yard-archive"
     say("")
@@ -647,14 +801,16 @@ if __name__ == "__main__":
              (None, "None")]
     for url, what in cases:
         try:
-            SystemOne(url, "tev1:4b")
+            # repo and run_id passed so a refusal here is the HOST check,
+            # not a missing-argument check wearing the host check's clothes.
+            SystemOne(url, "tev1:4b", repo=REPO, run_id="selftest")
         except EndpointRefused as e:
             say("   REFUSED %-28s (%s): %s" % (url, what, str(e)[:72]))
         else:
             raise AssertionError("NOT REFUSED: %r (%s)" % (url, what))
     # And the allowed one must NOT be refused -- a guard that refuses everything
     # passes the test above while being useless.
-    b = SystemOne(B_URL, "tev1:4b", repo=REPO)
+    b = SystemOne(B_URL, "tev1:4b", repo=REPO, run_id="selftest")
     say("   allowed: endpoint_id=%s hostport=%s" % (b.endpoint_id, b.hostport))
     say("")
 
@@ -672,14 +828,14 @@ if __name__ == "__main__":
         "ModelAbsent must NOT be a RunFault -- that is the defect being fixed"
     ABSENT = "no-such-model-born-test:0b"
     try:
-        SystemOne(B_URL, ABSENT, repo=REPO).model_digest()
+        SystemOne(B_URL, ABSENT, repo=REPO, run_id="selftest").model_digest()
         raise AssertionError("an absent model did not raise")
     except ModelAbsent as e:
         say("   raises ModelAbsent: %s" % str(e)[:66])
     except RunFault as e:
         raise AssertionError("absence still raises RunFault: %s" % e)
     sweep_models = [ABSENT, "clef-flash:9b", "tev1:4b"]
-    sweep = preflight_all(B_URL, sweep_models, repo=REPO)
+    sweep = preflight_all(B_URL, sweep_models, repo=REPO, run_id="selftest")
     for m in sweep_models:
         say("   %-26s -> %s" % (m, str(sweep[m])[:70]))
     assert set(sweep) == set(sweep_models), \
@@ -695,7 +851,7 @@ if __name__ == "__main__":
     cfg = b.config_hash(extra={"purpose": "layer3-attribution-classifier-bakeoff"})
     for k in sorted(cfg):
         say("   %-22s %s" % (k, cfg[k]))
-    assert cfg["endpoint_id"] == "B"
+    assert cfg["endpoint_id"] == "B3"
     assert cfg["ollama_version"] == "0.40.16", cfg["ollama_version"]
     say("")
 

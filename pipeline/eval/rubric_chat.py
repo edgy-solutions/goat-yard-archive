@@ -56,7 +56,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # a refusal list is a second thing to forget to update.
 from systemone_client import (ENDPOINT_IDS, ROUTE_CRASHERS, EndpointRefused,
                               ModelIneligible, RunFault, ShapeChanged,
-                              _check_endpoint, _git_dirty, _git_head, _post)
+                              _check_endpoint, _get_json, _git_dirty, _git_head,
+                              _post, code_repo_root, eval_out_root)
 
 MAX_CONSECUTIVE_FAILURES = 3
 
@@ -230,7 +231,8 @@ class ChatClassifier(object):
                          "would turn every cell into an empty answer with a 200")
 
     def __init__(self, endpoint, model, temperature, num_ctx=None,
-                 num_predict=None, repo=None, timeout=300, trace_path=None):
+                 num_predict=None, repo=None, timeout=300, trace_path=None,
+                 run_id=None):
         # The fault trace is a SEPARATE artifact from the results, appended as the
         # run goes. "A run-level fault writes nothing" is a rule about DATA -- a
         # partial result set must never be spliced -- and it was over-applied: the
@@ -278,7 +280,31 @@ class ChatClassifier(object):
                 "part of what was measured -- not a default to inherit from whatever "
                 "the server happens to be set to." % (num_predict,))
         self.num_predict = num_predict
-        self.repo = repo or os.getcwd()
+        # Both REQUIRED, neither defaulted.
+        #
+        # repo: git_head and git_dirty must describe the tree the running bytes
+        # came from. `repo or os.getcwd()` recorded whichever directory the
+        # operator was standing in -- a provenance field that is confidently
+        # wrong rather than absent, and undetectably so. This harness now lives
+        # inside one worktree of a repo that has twelve, so the wrong answer is
+        # a plausible-looking sha from a sibling lane.
+        #
+        # run_id: the trace is append-only and was keyed on endpoint_id, which
+        # is a ROLE and has named three different machines. A generated default
+        # would make every run look like a continuation of the previous one,
+        # which is precisely the confusion the field exists to prevent.
+        if not repo:
+            raise RunFault(
+                "repo is required: git_head and git_dirty must describe the tree "
+                "the running code came from, not the current directory. Pass "
+                "code_repo_root(__file__).")
+        if not run_id or not str(run_id).strip():
+            raise RunFault(
+                "run_id is required: the trace is append-only and endpoint_id is "
+                "a role, not a machine, so rows from different runs and different "
+                "hardware are otherwise field-identical. Pass an explicit run id.")
+        self.repo = repo
+        self.run_id = str(run_id).strip()
         self.timeout = timeout
         self._version = None
         self._digest = None
@@ -313,20 +339,62 @@ class ChatClassifier(object):
         return self._version
 
     def model_digest(self):
+        """The substrate pin, read from /api/tags, and a RunFault if it cannot be.
+
+        This used to POST /api/show and read body["digest"]. On this Ollama
+        /api/show does not carry that field, so every run recorded the bare
+        string "unknown" -- while the digest that actually pinned the pilot came
+        from a /api/tags read recorded by hand elsewhere. The field exists in
+        /api/tags, per model entry, which is where it is now read from.
+
+        It raises rather than degrading to "unknown". A provenance field that
+        quietly becomes a plausible placeholder is worse than an absent one,
+        because nothing downstream can tell the difference. Raising is free: the
+        probes call config_hash() before the first generating call, so an
+        unpinnable substrate stops a run at zero cost instead of after an hour.
+        """
         if self._digest is None:
-            code, body = _post(self.endpoint + "/api/show", {"model": self.model}, 60)
-            if code != 200:
-                self._digest = "unknown"
-            else:
-                self._digest = (body.get("digest")
-                                or body.get("details", {}).get("digest")
-                                or "unknown")[:16]
+            try:
+                tags = _get_json(self.endpoint + "/api/tags", timeout=30)
+            except Exception as e:
+                raise RunFault(
+                    "cannot read /api/tags from %s (%s), so the model digest "
+                    "cannot be pinned. Refusing to record an unpinned substrate: "
+                    "the digest is what makes two runs comparable."
+                    % (self.endpoint_id, e.__class__.__name__))
+            models = tags.get("models")
+            if not isinstance(models, list):
+                raise ShapeChanged(
+                    "/api/tags on %s returned no `models` list: keys=%r"
+                    % (self.endpoint_id, sorted(tags.keys())))
+            hit = None
+            for m in models:
+                if not isinstance(m, dict):
+                    continue
+                if self.model in (m.get("name"), m.get("model")):
+                    hit = m
+                    break
+            if hit is None:
+                raise RunFault(
+                    "%s is not present in /api/tags on %s (%d models listed). A "
+                    "model that is not on the endpoint cannot be pinned, and the "
+                    "run must not proceed as though it had been."
+                    % (self.model, self.endpoint_id, len(models)))
+            dig = hit.get("digest") or hit.get("details", {}).get("digest")
+            if not dig:
+                raise ShapeChanged(
+                    "the /api/tags entry for %s on %s carries no digest: keys=%r"
+                    % (self.model, self.endpoint_id, sorted(hit.keys())))
+            self._digest = dig[:16]
         return self._digest
 
     def config_hash(self, extra=None):
         import hashlib
         cfg = {
             "endpoint_id": self.endpoint_id,
+            # See SystemOne.config_hash: the role is reassignable, the machine is
+            # not. Both are recorded, neither is inferred.
+            "hostport": self.hostport,
             "endpoint": self.endpoint,
             "ollama_version": self.version(),
             "model_requested": self.model,
@@ -342,6 +410,8 @@ class ChatClassifier(object):
             "seed": None,                   # absence of a seed is a recorded fact
             "rubric_sha256": _sha(RUBRIC),
             "labels": list(LABELS),
+            "run_id": self.run_id,
+            "retries_basis": self.RETRIES_BASIS,
             "repo": self.repo,
             "git_head": _git_head(self.repo),
             "git_dirty": _git_dirty(self.repo),
@@ -358,8 +428,19 @@ class ChatClassifier(object):
         first."""
         if not self.trace_path:
             return
-        rec = {"t": round(time.time(), 3), "attempt": self.attempts,
-               "endpoint_id": self.endpoint_id, "model": self.model,
+        # hostport and run_id are recorded on EVERY row, not just in a header.
+        # A trace is append-only: a header describes the run that wrote it, and
+        # says nothing about the rows a previous run left in the same file. The
+        # pilot's trace held two rows from 2026-11-08, produced by different
+        # physical hardware under the same endpoint letter, field-identical to
+        # live rows except for the timestamp.
+        rec = {"t": round(time.time(), 3),
+               "t_iso": time.strftime("%Y-%m-%dT%H:%M:%S"),
+               "attempt": self.attempts,
+               "run_id": self.run_id,
+               "endpoint_id": self.endpoint_id,
+               "hostport": self.hostport,
+               "model": self.model,
                "consecutive_failures": self.consecutive_failures}
         rec.update(fields)
         try:
@@ -367,6 +448,33 @@ class ChatClassifier(object):
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except Exception:
             pass
+
+    # One builder for every row this class returns. It exists because the
+    # http_error branch used to return a four-key dict while the success branch
+    # returned fourteen: the rows P4 counts per order were the rows with no
+    # `order` key. A schema that is uniform only while the error branch stays
+    # empty is not uniform; the pilot got away with it by producing 0 of them.
+    ROW_KEYS = ("outcome", "label", "note", "raw", "thinking", "thinking_chars",
+                "http", "elapsed_s", "t_start_iso", "order", "rubric_sha256",
+                "draw_index", "eval_count", "prompt_eval_count", "done_reason",
+                "retries", "fault")
+
+    def _row(self, **fields):
+        row = dict((k, None) for k in self.ROW_KEYS)
+        # This client makes exactly ONE call per cell: there is no retry loop. A
+        # bare 0 here would read as "no retry was needed", which is a measurement
+        # nobody took, so the zero travels with its basis.
+        row["retries"] = 0
+        unknown = [k for k in fields if k not in self.ROW_KEYS]
+        assert not unknown, "row field not in ROW_KEYS: %r" % (unknown,)
+        row.update(fields)
+        return row
+
+    RETRIES_BASIS = ("0 by construction, not by luck: this client issues exactly one "
+                     "call per cell and has no retry loop. A failure is either an "
+                     "item row (5xx under the consecutive-failure threshold) or a "
+                     "run-level abort. The field is present so a future retry loop "
+                     "cannot arrive silently.")
 
     def _messages(self, sentence, rubric):
         return [{"role": "system", "content": rubric},
@@ -400,6 +508,10 @@ class ChatClassifier(object):
         }
         self.attempts += 1
         t0 = time.time()
+        # Wall-clock START, not just a duration. elapsed_s says how long a cell
+        # took; it cannot say when, and "when" is what separates this run's rows
+        # from the rows a previous run left in the same append-only file.
+        t_start_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t0))
         code, body = _post(self.endpoint + self.ROUTE, payload, self.timeout)
         elapsed = time.time() - t0
         self._trace(http=code, elapsed_s=round(elapsed, 3), order=list(order or LABELS),
@@ -418,8 +530,16 @@ class ChatClassifier(object):
                     "model runner that has gone down is a run-level fault, not an item "
                     "error." % (self.consecutive_failures, self.endpoint_id,
                                 self.model, code, json.dumps(body)[:200]))
-            return {"outcome": "http_error", "label": None, "http": code,
-                    "note": json.dumps(body)[:200], "elapsed_s": round(elapsed, 3)}
+            return self._row(
+                outcome="http_error", http=code,
+                note=json.dumps(body)[:200], elapsed_s=round(elapsed, 3),
+                t_start_iso=t_start_iso,
+                # Recorded, not omitted: this is the row class P4 partitions by
+                # order, and the branch that used to drop the axis under test.
+                order=list(order) if order else list(LABELS),
+                rubric_sha256=_sha(rubric), draw_index=draw_index,
+                fault="http %s, item-level (below the consecutive-failure "
+                      "threshold)" % code)
         if code != 200:
             raise RunFault("http %s from %s/%s: %r"
                            % (code, self.endpoint_id, self.model,
@@ -436,20 +556,30 @@ class ChatClassifier(object):
         # not in a test: no branch may hand back a label the model did not give.
         assert (label is None) == (outcome != Outcome.LABEL), \
             "label/outcome disagree: %r / %r" % (label, outcome)
-        return {
-            "outcome": outcome,
-            "label": label,
-            "note": note,
-            "raw": raw if isinstance(raw, str) else repr(raw),
-            "thinking": (msg.get("thinking") or "")[:200],
-            "http": code,
-            "elapsed_s": round(elapsed, 3),
-            "order": list(order) if order else list(LABELS),
-            "rubric_sha256": _sha(rubric),
-            "draw_index": draw_index,
-            "eval_count": body.get("eval_count"),
-            "prompt_eval_count": body.get("prompt_eval_count"),
-        }
+        think = msg.get("thinking") or ""
+        return self._row(
+            outcome=outcome,
+            label=label,
+            note=note,
+            raw=raw if isinstance(raw, str) else repr(raw),
+            # The preview stays capped; the LENGTH is recorded separately. The
+            # pilot reported exactly 200 characters of thinking on all 216 rows,
+            # which was this cap and not a property of the model.
+            thinking=think[:200],
+            thinking_chars=len(think),
+            http=code,
+            elapsed_s=round(elapsed, 3),
+            t_start_iso=t_start_iso,
+            order=list(order) if order else list(LABELS),
+            rubric_sha256=_sha(rubric),
+            draw_index=draw_index,
+            eval_count=body.get("eval_count"),
+            prompt_eval_count=body.get("prompt_eval_count"),
+            # The only witness to truncation that does not depend on the budget
+            # being explicit. The pilot could answer "was anything truncated?"
+            # only because num_predict was set, making eval_count == 3072 exact.
+            done_reason=body.get("done_reason"),
+        )
 
 
 class OpenRouterClassifier(ChatClassifier):
@@ -474,27 +604,54 @@ class OpenRouterClassifier(ChatClassifier):
     NUM_CTX_BASIS = ("not applicable: this route exposes no client-side context "
                      "option, so the provider's window is whatever it is and is NOT "
                      "recorded or controlled here")
-    # Not the same case as num_ctx, and not recorded as though it were. This route
-    # DOES expose an equivalent knob -- max_tokens -- and this client does not send
-    # it, so the provider's default applies and this arm's budget is INHERITED. That
-    # is a defect, named here rather than dressed as "not applicable". The hosted arm
-    # waits for the key and is not running; it must be fixed before it runs.
-    NUM_PREDICT_BASIS = ("NOT SENT, and inherited as a result: this route accepts "
-                         "max_tokens and this client does not send it, so the "
-                         "provider default applies. Unlike num_ctx this is a knob "
-                         "that exists and was skipped, not a knob that is absent. "
-                         "To be fixed before the hosted arm runs")
+    # FIXED 2026-11-14, as the previous text of this constant said it must be
+    # before the hosted arm ran. This route exposes max_tokens, the equivalent
+    # knob, and it is now sent explicitly -- so this arm's budget is recorded as
+    # SENT rather than inherited. That matters for the same reason it matters on
+    # the local arm: inheriting a value is indistinguishable in the output from
+    # sending one, so every stored config hash that merely inherited becomes a
+    # false record of what was sent the day the provider's default moves, with
+    # nothing to mark the change.
+    NUM_PREDICT_BASIS = ("SENT as max_tokens on every request, explicit and never "
+                         "inherited. This route exposes the knob and this client now "
+                         "uses it; the provider default no longer applies. (num_ctx "
+                         "remains genuinely absent on this route -- a knob that does "
+                         "not exist is a different case from one that was skipped.)")
 
     def __init__(self, model, temperature, repo=None, timeout=300,
-                 endpoint="https://openrouter.ai"):
+                 endpoint="https://openrouter.ai", run_id=None, num_predict=None):
         self.endpoint = endpoint.rstrip("/")
         self.hostport = "openrouter.ai"
         self.endpoint_id = "OPENROUTER"
         self.model = model
         self.temperature = float(temperature)
         self.num_ctx = None   # see NUM_CTX_BASIS: not a knob on this route
-        self.num_predict = None   # see NUM_PREDICT_BASIS: a knob that IS skipped
-        self.repo = repo or os.getcwd()
+        # Required and sent, exactly as on the local arm. Previously hardcoded to
+        # None with a basis string admitting the defect; the knob exists on this
+        # route, so skipping it inherited the provider's budget silently.
+        if (not isinstance(num_predict, int) or isinstance(num_predict, bool)
+                or num_predict <= 0):
+            raise RunFault(
+                "num_predict must be given explicitly as a positive int, got %r. "
+                "This route accepts max_tokens, so the budget is a knob that "
+                "exists: inheriting it would record a provider default as though "
+                "it had been chosen." % (num_predict,))
+        self.num_predict = num_predict
+        # Required here for the same reasons as on the local arm; see that
+        # constructor. A hosted arm needs them more, not less: the model id is a
+        # floating alias, so the run boundary is the only thing that makes two
+        # days of rows distinguishable.
+        if not repo:
+            raise RunFault(
+                "repo is required: git_head and git_dirty must describe the tree "
+                "the running code came from. Pass code_repo_root(__file__).")
+        if not run_id or not str(run_id).strip():
+            raise RunFault(
+                "run_id is required: this arm's model id is a FLOATING alias, so "
+                "rows from different days are not the same substrate and must be "
+                "separable by run.")
+        self.repo = repo
+        self.run_id = str(run_id).strip()
         self.timeout = timeout
         self.consecutive_failures = 0
         self._version = "n/a (hosted)"
@@ -528,7 +685,10 @@ class OpenRouterClassifier(ChatClassifier):
             rubric = RUBRIC if order is None else build_rubric(order)
         payload = {"model": self.model,
                    "messages": self._messages(sentence, rubric),
-                   "temperature": self.temperature}
+                   "temperature": self.temperature,
+                   # ALWAYS sent. See NUM_PREDICT_BASIS: this is the knob that
+                   # exists on this route and used to be skipped.
+                   "max_tokens": self.num_predict}
         body_bytes = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             self.endpoint + self.ROUTE, data=body_bytes,
@@ -618,7 +778,7 @@ def _check_transport_fault(check):
           "transport fault" in ((body or {}).get("error") or ""))
 
 
-EXPECTED_CHECKS = 65
+EXPECTED_CHECKS = 88
 
 
 def selftest():
@@ -636,21 +796,25 @@ def selftest():
     # places; when B moved, those lines would have gone on testing a dead host while
     # appearing to test B. Deriving it means the next relocation retargets the suite
     # or fails loudly, instead of passing against nothing.
-    _b_hostports = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "B")
+    _b_hostports = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "B3")
     assert len(_b_hostports) == 1, \
-        "ENDPOINT_IDS must label exactly one host B, found %r" % (_b_hostports,)
+        "ENDPOINT_IDS must label exactly one host B3, found %r" % (_b_hostports,)
     B_HOSTPORT = _b_hostports[0]
     B_URL = "http://" + B_HOSTPORT
     _d_hostports = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "D")
     assert len(_d_hostports) == 1, "ENDPOINT_IDS must label exactly one host D"
     D_URL = "http://" + _d_hostports[0]
 
+    SELFTEST_REPO = code_repo_root(__file__)
+
     def CC(endpoint, model, temperature, **kw):
-        """Self-test constructor. Supplies the now-required num_ctx so that the
-        cases below keep testing what they name; the dedicated check further down
-        calls ChatClassifier directly to prove the requirement is live."""
+        """Self-test constructor. Supplies every now-required argument so the
+        cases below keep testing what they name; the dedicated checks further
+        down call ChatClassifier directly to prove each requirement is live."""
         kw.setdefault("num_ctx", 4096)
         kw.setdefault("num_predict", 3072)
+        kw.setdefault("repo", SELFTEST_REPO)
+        kw.setdefault("run_id", "selftest")
         return ChatClassifier(endpoint, model, temperature, **kw)
 
     _b_crashers = sorted(ROUTE_CRASHERS.get(B_HOSTPORT, {}))
@@ -752,12 +916,16 @@ def selftest():
     saved = os.environ.pop(OpenRouterClassifier.KEY_ENV, None)
     try:
         try:
-            OpenRouterClassifier("anthropic/claude-sonnet-5.5", 0.0)
+            OpenRouterClassifier("anthropic/claude-sonnet-5.5", 0.0,
+                                 repo=SELFTEST_REPO, run_id="selftest",
+                                 num_predict=3072)
             ck("hosted arm refuses with no key present", False)
         except EndpointRefused:
             ck("hosted arm refuses with no key present", True)
         os.environ[OpenRouterClassifier.KEY_ENV] = "not-a-real-key-selftest-only"
-        c = OpenRouterClassifier("anthropic/claude-sonnet-5.5", 0.0)
+        c = OpenRouterClassifier("anthropic/claude-sonnet-5.5", 0.0,
+                                 repo=SELFTEST_REPO, run_id="selftest",
+                                 num_predict=3072)
         ck("hosted arm constructs when the key NAME is set", c.model_resolved is None)
         h = c.config_hash()
         ck("hosted config records the floating-alias limitation",
@@ -765,6 +933,51 @@ def selftest():
         ck("hosted config records the key by NAME only",
            h["key_env_var"] == "OPENROUTER_API_KEY"
            and "not-a-real-key-selftest-only" not in json.dumps(h))
+
+        # -- the budget is required here too, for the same reason -------------
+        for _bad, _what in ((None, "absent"), (0, "zero")):
+            try:
+                OpenRouterClassifier("anthropic/claude-sonnet-5.5", 0.0,
+                                     repo=SELFTEST_REPO, run_id="selftest",
+                                     num_predict=_bad)
+                ck("hosted arm requires num_predict (%s)" % _what, False)
+            except RunFault:
+                ck("hosted arm requires num_predict (%s)" % _what, True)
+        ck("hosted arm carries num_predict on the instance", c.num_predict == 3072)
+
+        # -- and it is in the REQUEST BYTES, not only in the basis string -----
+        # NUM_PREDICT_BASIS is prose and can drift from the payload. urlopen is
+        # replaced for the duration and restored in the finally below, so the body
+        # is captured and nothing leaves this process: the fake raises a 401,
+        # which is the path a real provider 401 takes through draw().
+        _cap = {}
+        _real_urlopen = urllib.request.urlopen
+
+        def _fake_urlopen(req, timeout=None):
+            _cap["body"] = json.loads(req.data.decode("utf-8"))
+            raise urllib.error.HTTPError(
+                req.full_url, 401, "selftest: no call was made", {},
+                io.BytesIO(b'{"error":"selftest, not a real request"}'))
+
+        try:
+            urllib.request.urlopen = _fake_urlopen
+            _or = OpenRouterClassifier("anthropic/claude-sonnet-5.5", 0.7,
+                                       repo=SELFTEST_REPO, run_id="selftest",
+                                       num_predict=2048)
+            try:
+                _or.draw("a sentence that is never sent anywhere")
+            except RunFault:
+                pass          # expected: the 401 means no call left this process
+        finally:
+            urllib.request.urlopen = _real_urlopen
+        # Liveness FIRST. Without it the two checks below would assert over an
+        # empty dict and pass on nothing if the interception had not happened.
+        ck("the hosted request was intercepted, so the next two see a real body",
+           "body" in _cap)
+        ck("the hosted request body carries max_tokens",
+           "max_tokens" in _cap.get("body", {}))
+        ck("max_tokens in the body equals the num_predict that was required",
+           _cap.get("body", {}).get("max_tokens") == 2048)
     finally:
         os.environ.pop(OpenRouterClassifier.KEY_ENV, None)
         if saved is not None:
@@ -815,7 +1028,12 @@ def selftest():
     ck("trace appends one line per attempt", len(lines) == 2)
     ck("trace records the attempt number and endpoint",
        [l["attempt"] for l in lines] == [1, 2]
-       and all(l["endpoint_id"] == "B" for l in lines))
+       and all(l["endpoint_id"] == "B3" for l in lines))
+    # The endpoint LABEL is a role: it has named three machines, and a stale row
+    # from a retired one is field-identical to a live row without these two.
+    ck("every trace row carries hostport and run_id",
+       all(l.get("hostport") == c.hostport and l.get("run_id") == "selftest"
+           for l in lines))
     os.remove(tp)
     c2 = CC(B_URL, NONCRASHER_B, 0.0,
                         trace_path=os.path.join(tp, "no", "such", "dir", "x.jsonl"))
@@ -849,12 +1067,14 @@ def selftest():
     # Calls the real constructor, not CC: CC supplies num_ctx, so only a direct
     # call can show the requirement is live.
     try:
-        ChatClassifier(B_URL, NONCRASHER_B, 0.0)
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, repo=SELFTEST_REPO,
+                       run_id="selftest")
         ck("num_ctx must be explicit", False)
     except RunFault:
         ck("num_ctx must be explicit", True)
     try:
-        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=0)
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=0,
+                       repo=SELFTEST_REPO, run_id="selftest")
         ck("num_ctx must be a positive int", False)
     except RunFault:
         ck("num_ctx must be a positive int", True)
@@ -868,28 +1088,145 @@ def selftest():
     # a budget below the thinking channel returns 200 with an empty answer. The
     # direct constructor, not CC, because CC now supplies num_predict.
     try:
-        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096)
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096,
+                       repo=SELFTEST_REPO, run_id="selftest")
         ck("num_predict must be explicit", False)
     except RunFault:
         ck("num_predict must be explicit", True)
     try:
-        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=0)
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=0,
+                       repo=SELFTEST_REPO, run_id="selftest")
         ck("num_predict must be a positive int", False)
     except RunFault:
         ck("num_predict must be a positive int", True)
     _p = CC(B_URL, NONCRASHER_B, 0.0, num_predict=1234)
     ck("num_predict is carried on the instance", _p.num_predict == 1234)
-    # The two bases must differ: the hosted route SKIPS a knob that exists, which is
-    # not the same fact as a knob that is absent, and a shared string would hide it.
+    # The two bases must still differ -- the routes expose different knobs and a
+    # shared string would hide it -- but the second clause USED to read
+    # `"NOT SENT" in OpenRouterClassifier.NUM_PREDICT_BASIS`, pinning the check to
+    # the defect. That clause failed the day the defect was fixed (2026-11-14),
+    # which is the check working and also the test-precondition lesson: a check
+    # pinned to a snapshot of what it watches stops testing what it names. The
+    # intent is kept; the clause now names the behaviour, and the BYTES are
+    # asserted separately below, because this constant is prose.
     ck("num_predict basis is route-specific",
        ChatClassifier.NUM_PREDICT_BASIS != OpenRouterClassifier.NUM_PREDICT_BASIS
-       and "NOT SENT" in OpenRouterClassifier.NUM_PREDICT_BASIS)
+       and "SENT as max_tokens" in OpenRouterClassifier.NUM_PREDICT_BASIS)
+
+    # -- the machine, the run boundary, and the label that is not reused -------
+    # config_hash calls version() and model_digest(), both of which GET. _get_json
+    # is patched through this module's own globals() -- never `import rubric_chat`,
+    # which builds a second module object when this file runs as __main__, leaving
+    # the real function in place and firing live calls at B3 from a suite that
+    # promises it makes none.
+    _g = globals()
+    _real_get_json = _g["_get_json"]
+
+    def _fake_get_json(url, timeout=None):
+        if url.endswith("/api/version"):
+            return {"version": "0.40.16-selftest"}
+        if url.endswith("/api/tags"):
+            return {"models": [{"name": NONCRASHER_B, "digest": "d" * 64}]}
+        raise AssertionError("unexpected GET in selftest: %s" % url)
+
+    try:
+        _g["_get_json"] = _fake_get_json
+        _cfg = CC(B_URL, NONCRASHER_B, 0.0).config_hash()
+    finally:
+        _g["_get_json"] = _real_get_json
+    ck("config_hash records hostport: the MACHINE, not only the role",
+       _cfg.get("hostport") == B_HOSTPORT)
+    ck("config_hash records run_id: the run boundary",
+       _cfg.get("run_id") == "selftest")
+    # The module asserts the label resolves to exactly one host. This asserts
+    # WHICH label, which is what the 2026-11-14 ruling is about: "B" named the
+    # Thunderbolt enclosure on ai1 and then the Windows VM at .100, so a result
+    # stored under the bare letter cannot say which machine produced it.
+    ck("ENDPOINT_IDS labels .198 as B3, a letter that has never named another host",
+       ENDPOINT_IDS.get(B_HOSTPORT) == "B3")
 
     # -- the crasher table is keyed by machine, not by label -------------------
     # A bare label key is the defect this guard had: it matches nothing after a
     # re-key, so the guard refuses nothing while still looking present.
     ck("ROUTE_CRASHERS is keyed by hostport, not by label",
        bool(ROUTE_CRASHERS) and all(":" in k for k in ROUTE_CRASHERS))
+
+    # -- repo and run_id are required, each for the reason it names ----------
+    # num_ctx and num_predict are supplied here so that a RunFault can only be
+    # about the argument under test.
+    try:
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
+                       run_id="selftest")
+        ck("repo must be explicit, never os.getcwd()", False)
+    except RunFault:
+        ck("repo must be explicit, never os.getcwd()", True)
+    try:
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
+                       repo=SELFTEST_REPO)
+        ck("run_id must be explicit", False)
+    except RunFault:
+        ck("run_id must be explicit", True)
+    try:
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
+                       repo=SELFTEST_REPO, run_id="   ")
+        ck("a blank run_id is not a run_id", False)
+    except RunFault:
+        ck("a blank run_id is not a run_id", True)
+    ck("run_id reaches the config record",
+       CC(B_URL, NONCRASHER_B, 0.0, run_id="abc123").run_id == "abc123")
+
+    # -- the row schema is uniform across BOTH branches of draw() ------------
+    # The defect this catches: the http_error branch returned four keys while the
+    # success branch returned fourteen, so the rows P4 counts per order were the
+    # rows with no `order` key. It survived the pilot because the pilot produced
+    # zero error rows -- a schema that is uniform only when a branch is empty is
+    # not uniform, so both branches are exercised here with _post replaced.
+    # Patched through this module's OWN globals, never through
+    # `import rubric_chat`: run as a script this file is __main__, so importing
+    # its own name would build a SECOND module object and patch that one --
+    # leaving draw() pointing at the real _post and firing live calls at the
+    # endpoint from inside a suite that promises it makes none.
+    _g = globals()
+    _real_post = _g["_post"]
+    _fake = {}
+
+    def _fake_post(url, payload, timeout):
+        return _fake["code"], _fake["body"]
+
+    try:
+        _g["_post"] = _fake_post
+        _rc = CC(B_URL, NONCRASHER_B, 0.0)
+        _fake["code"] = 200
+        _fake["body"] = {"message": {"content": "attribution", "thinking": "t" * 450},
+                         "eval_count": 11, "prompt_eval_count": 7,
+                         "done_reason": "stop"}
+        ok_row = _rc.draw("a sentence", order=LABELS, draw_index=0)
+        _fake["code"] = 503
+        _fake["body"] = {"error": "unavailable"}
+        err_row = _rc.draw("a sentence", order=LABELS, draw_index=1)
+    finally:
+        _g["_post"] = _real_post
+
+    ck("success and item-error rows have the SAME key set",
+       sorted(ok_row.keys()) == sorted(err_row.keys()))
+    ck("every row key is declared in ROW_KEYS",
+       sorted(ok_row.keys()) == sorted(ChatClassifier.ROW_KEYS))
+    ck("the item-error row keeps the axis under test",
+       err_row["order"] == list(LABELS) and err_row["draw_index"] == 1)
+    ck("the item-error row names its fault", bool(err_row["fault"]))
+    ck("done_reason is captured from the response",
+       ok_row["done_reason"] == "stop")
+    ck("thinking is previewed at 200 chars but its LENGTH is recorded",
+       len(ok_row["thinking"]) == 200 and ok_row["thinking_chars"] == 450)
+    ck("wall-clock start is recorded, not only a duration",
+       bool(ok_row["t_start_iso"]) and bool(err_row["t_start_iso"]))
+    ck("retries is 0 by construction and travels with its basis",
+       ok_row["retries"] == 0 and "no retry loop" in ChatClassifier.RETRIES_BASIS)
+    try:
+        _rc._row(not_a_field=1)
+        ck("_row refuses an undeclared field", False)
+    except AssertionError:
+        ck("_row refuses an undeclared field", True)
 
     dupes = sorted({n for n in checks if checks.count(n) > 1})
     if dupes:
@@ -905,7 +1242,10 @@ def selftest():
 
 
 if __name__ == "__main__":
-    out = io.open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+    # dirname(__file__) was the scratchpad while these files lived there and is
+    # pipeline/eval/ inside a PUBLIC repo now that they are committed. Same
+    # defect as the probes' outputs, same required root.
+    out = io.open(os.path.join(eval_out_root(__file__),
                                "rubric_chat_selftest.txt"), "w", encoding="utf-8")
     # The date is the RUN date, not a literal: a hard-coded one turns a generated
     # report into a false provenance claim the first time the file is run again.
