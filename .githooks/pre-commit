@@ -13,8 +13,12 @@
 # Note on rule 1: *.yaml/*.yml are deliberately NOT data-shaped — book_profile.gill.yaml is
 # code-adjacent config and belongs in the tree.
 
-# Code-only trees. Lane A (body path) and Lane B (apparatus) both live under these.
-CODE_ONLY_RE='^pipeline/(reextract|body|geometry)/'
+# Code-only trees. Lane A (body path), Lane B (apparatus) and Lane A1 (eval harness) all
+# live under these. `eval` added 2026-11-14 per rule 1's own instruction: extend the list
+# when a lane adds a directory. Lane A1's probes write their results OUTSIDE this repo, so
+# a .json appearing under pipeline/eval/ means an output path is wrong — which is the thing
+# this rule should catch, before it is committed rather than after.
+CODE_ONLY_RE='^pipeline/(reextract|body|geometry|eval)/'
 DATA_EXT_RE='\.(png|jpg|jpeg|json|jsonl|html|csv|txt|md)$'
 
 # Private data directory NAMES. A path containing one of these is data by construction,
