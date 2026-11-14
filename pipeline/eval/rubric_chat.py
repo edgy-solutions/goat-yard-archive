@@ -68,6 +68,14 @@ MAX_CONSECUTIVE_FAILURES = 3
 # ---------------------------------------------------------------------------
 LABELS = ("attribution", "locator", "own_voice", "unclear")
 
+# A three-state argument needs a sentinel. For `seed`, "not passed" and "passed
+# None" are DIFFERENT FACTS: an unseeded sampler is a real experimental choice --
+# the pilot took three draws per cell and could not have, seeded -- while not
+# passing the argument is the inherited default that num_ctx, num_predict and
+# think are all guarded against. A plain `seed=None` default collapses the two and
+# would record "no seed, chosen" for a run that never chose.
+_UNSET = object()
+
 _HEAD = """You are labelling one sentence from a theology assistant's answer about \
 John Gill's commentary. Decide what the sentence DOES, using only the test below.
 
@@ -234,6 +242,13 @@ class ChatClassifier(object):
     # answer of 7 characters, i.e. 99.64% of this model's emitted text. So this
     # is not a tuning knob, it is most of the cost and most of the latency, and
     # an arm that inherits it has not recorded what it measured.
+    # An int is SENT in options.seed; None is RECORDED as a chosen absence and
+    # nothing is sent, so the server samples. Either way the record distinguishes
+    # a seeded run from an unseeded one, which is what the pilot's config could
+    # not do: it hardcoded "seed": None whether or not a seed had been considered.
+    SEED_BASIS = ("chosen explicitly: an int is sent in options.seed on every "
+                  "request, None is a recorded choice to run unseeded and sends "
+                  "nothing. Never inherited -- the argument has no default")
     THINK_BASIS = ("sent explicitly as a TOP-LEVEL `think` on every /api/chat "
                    "request; never inherited from the server default. Top level "
                    "and not inside `options`: inside options it is accepted and "
@@ -241,7 +256,7 @@ class ChatClassifier(object):
 
     def __init__(self, endpoint, model, temperature, num_ctx=None,
                  num_predict=None, repo=None, timeout=300, trace_path=None,
-                 run_id=None, think=None):
+                 run_id=None, think=None, seed=_UNSET):
         # The fault trace is a SEPARATE artifact from the results, appended as the
         # run goes. "A run-level fault writes nothing" is a rule about DATA -- a
         # partial result set must never be spliced -- and it was over-applied: the
@@ -309,6 +324,22 @@ class ChatClassifier(object):
                 "value such as the string 'false' would turn thinking ON while the "
                 "record read as off." % (think,))
         self.think = think
+        # Required, with None allowed as a CHOICE. A bool is refused: True would
+        # otherwise be sent as options.seed = 1, seeding the run with the integer
+        # value of a yes-or-no answer.
+        if seed is _UNSET:
+            raise RunFault(
+                "seed must be chosen explicitly: pass an int to seed the sampler, "
+                "or None to run unseeded. Not passing it is the inherited default "
+                "every other knob on this client is guarded against, and an "
+                "unseeded run recorded as `seed: None` is indistinguishable from a "
+                "run that chose not to seed.")
+        if seed is not None and (isinstance(seed, bool)
+                                 or not isinstance(seed, int)):
+            raise RunFault(
+                "seed must be an int or None, got %r. A bool is refused because "
+                "True would be sent as options.seed = 1." % (seed,))
+        self.seed = seed
         # Both REQUIRED, neither defaulted.
         #
         # repo: git_head and git_dirty must describe the tree the running bytes
@@ -358,10 +389,13 @@ class ChatClassifier(object):
 
     def version(self):
         if self._version is None:
+            # Through _get_json, NOT urllib directly. Until 2026-11-14 this
+            # called urlopen here, so the self-test's patch of _get_json missed it
+            # and every config_hash() in a suite that promises no network calls
+            # made one. The suite now asserts the version it recorded is the fake.
             try:
-                with urllib.request.urlopen(self.endpoint + "/api/version",
-                                            timeout=20) as r:
-                    self._version = json.loads(r.read().decode("utf-8")).get(
+                self._version = _get_json(
+                    self.endpoint + "/api/version", timeout=20).get(
                         "version", "unknown")
             except Exception as e:
                 self._version = "unknown (%s)" % e.__class__.__name__
@@ -443,7 +477,11 @@ class ChatClassifier(object):
             # stayed the same across a change in what is sent would be the defect.
             "think": getattr(self, "think", None),
             "think_basis": self.THINK_BASIS,
-            "seed": None,                   # absence of a seed is a recorded fact
+            # Was hardcoded None: the field looked recorded and was a literal, so
+            # a seeded run and an unseeded one hashed identically. Now the chosen
+            # value, with its basis.
+            "seed": getattr(self, "seed", None),
+            "seed_basis": self.SEED_BASIS,
             "rubric_sha256": _sha(RUBRIC),
             "labels": list(LABELS),
             "run_id": self.run_id,
@@ -493,6 +531,11 @@ class ChatClassifier(object):
     ROW_KEYS = ("outcome", "label", "note", "raw", "thinking", "thinking_chars",
                 "http", "elapsed_s", "t_start_iso", "order", "rubric_sha256",
                 "draw_index", "eval_count", "prompt_eval_count", "done_reason",
+                # The server's own load timing. Absent until 2026-11-14, which is
+                # why "was the model evicted mid-run?" could only be answered by
+                # ranking cells on seconds-per-token and looking for a cold-load
+                # excess. A derived witness that happens to agree is not a record.
+                "load_duration",
                 "retries", "fault")
 
     def _row(self, **fields):
@@ -548,6 +591,11 @@ class ChatClassifier(object):
                         # ALWAYS sent, never inherited. See NUM_PREDICT_BASIS.
                         "num_predict": self.num_predict},
         }
+        # An int is sent; a chosen None sends NOTHING, because sending a null seed
+        # is not the same request as omitting the key and the difference is the
+        # server's to interpret. See SEED_BASIS.
+        if self.seed is not None:
+            payload["options"]["seed"] = self.seed
         self.attempts += 1
         t0 = time.time()
         # Wall-clock START, not just a duration. elapsed_s says how long a cell
@@ -621,6 +669,9 @@ class ChatClassifier(object):
             # being explicit. The pilot could answer "was anything truncated?"
             # only because num_predict was set, making eval_count == 3072 exact.
             done_reason=body.get("done_reason"),
+            # Nanoseconds, per Ollama. Non-zero means this cell paid for a load:
+            # the direct witness to an eviction, recorded instead of inferred.
+            load_duration=body.get("load_duration"),
         )
 
 
@@ -748,6 +799,13 @@ class OpenRouterClassifier(ChatClassifier):
     # toggle is dropped. So this arm refuses the argument instead of pretending to
     # honour it; a thinking-off hosted arm needs this route's own mechanism, and
     # until that is built and measured, there is no thinking-off hosted arm.
+    # This route does expose a seed, but a hosted provider honours it at best
+    # on a good day, and this client does not send one yet. So the field is a
+    # recorded absence rather than a claim: an arm here is unseeded, and says so.
+    SEED_BASIS = ("NOT SENT by this client. The route exposes a seed and the "
+                  "provider may or may not honour it, so a sent seed would be a "
+                  "claim about determinism nobody measured. This arm is unseeded "
+                  "and the record says unseeded")
     THINK_BASIS = ("NOT SENDABLE on this route and therefore REFUSED at "
                    "construction, never silently accepted: an OpenAI-compatible "
                    "endpoint drops an unknown top-level field and returns 200, "
@@ -763,6 +821,7 @@ class OpenRouterClassifier(ChatClassifier):
                 "accepting the argument would record thinking-off for a model that "
                 "thought. See OpenRouterClassifier.THINK_BASIS." % (think,))
         self.think = None
+        self.seed = None          # see SEED_BASIS: a recorded absence, not a claim
         self.endpoint = endpoint.rstrip("/")
         self.hostport = "openrouter.ai"
         self.endpoint_id = "OPENROUTER"
@@ -921,7 +980,7 @@ def _check_transport_fault(check):
           "transport fault" in ((body or {}).get("error") or ""))
 
 
-EXPECTED_CHECKS = 100
+EXPECTED_CHECKS = 107
 
 
 def selftest():
@@ -957,6 +1016,7 @@ def selftest():
         kw.setdefault("num_ctx", 4096)
         kw.setdefault("num_predict", 3072)
         kw.setdefault("think", True)
+        kw.setdefault("seed", None)
         kw.setdefault("repo", SELFTEST_REPO)
         kw.setdefault("run_id", "selftest")
         return ChatClassifier(endpoint, model, temperature, **kw)
@@ -1258,7 +1318,10 @@ def selftest():
        and "SENT as max_tokens" in OpenRouterClassifier.NUM_PREDICT_BASIS)
 
     # -- the machine, the run boundary, and the label that is not reused -------
-    # config_hash calls version() and model_digest(), both of which GET. _get_json
+    # config_hash calls version() and model_digest(), both of which GET, and BOTH
+    # now go through _get_json -- version() called urlopen directly until
+    # 2026-11-14, so this patch covered half of what the comment claimed and the
+    # suite made a live GET per config_hash(). _get_json
     # is patched through this module's own globals() -- never `import rubric_chat`,
     # which builds a second module object when this file runs as __main__, leaving
     # the real function in place and firing live calls at B3 from a suite that
@@ -1282,6 +1345,12 @@ def selftest():
        _cfg.get("hostport") == B_HOSTPORT)
     ck("config_hash records run_id: the run boundary",
        _cfg.get("run_id") == "selftest")
+    # The detector for the above. A live version and a degraded "unknown (...)"
+    # are both plausible data; only the fake string proves the patch was in the
+    # path. version()'s broad except would otherwise swallow the fake getter's
+    # AssertionError and record "unknown (AssertionError)" as if it were a read.
+    ck("the suite's config_hash made NO live GET: the version is the fake one",
+       _cfg.get("ollama_version") == "0.40.16-selftest")
     # The module asserts the label resolves to exactly one host. This asserts
     # WHICH label, which is what the 2026-11-14 ruling is about: "B" named the
     # Thunderbolt enclosure on ai1 and then the Windows VM at .100, so a result
@@ -1298,24 +1367,26 @@ def selftest():
     # -- repo and run_id are required, each for the reason it names ----------
     # num_ctx and num_predict are supplied here so that a RunFault can only be
     # about the argument under test.
-    # think=True is supplied in all three: it is required and validated before
-    # repo, so without it the RunFault these cases catch would be about the
-    # thinking toggle and each check would pass while testing nothing it names.
+    # think=True and seed=None are supplied in all three: both are required and
+    # validated before repo, so without them the RunFault these cases catch would
+    # be about the thinking toggle or the seed, and each check would pass while
+    # testing nothing it names.
     try:
         ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
-                       think=True, run_id="selftest")
+                       think=True, seed=None, run_id="selftest")
         ck("repo must be explicit, never os.getcwd()", False)
     except RunFault as e:
         ck("repo must be explicit, never os.getcwd()", "repo is required" in str(e))
     try:
         ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
-                       think=True, repo=SELFTEST_REPO)
+                       think=True, seed=None, repo=SELFTEST_REPO)
         ck("run_id must be explicit", False)
     except RunFault as e:
         ck("run_id must be explicit", "run_id is required" in str(e))
     try:
         ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
-                       think=True, repo=SELFTEST_REPO, run_id="   ")
+                       think=True, seed=None, repo=SELFTEST_REPO,
+                       run_id="   ")
         ck("a blank run_id is not a run_id", False)
     except RunFault as e:
         ck("a blank run_id is not a run_id", "run_id is required" in str(e))
@@ -1380,7 +1451,7 @@ def selftest():
     # before this commit, so none of them could have passed by accident.
     try:
         ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
-                       repo=SELFTEST_REPO, run_id="selftest")
+                       seed=None, repo=SELFTEST_REPO, run_id="selftest")
         ck("think must be explicit", False)
     except RunFault as e:
         ck("think must be explicit", "think must be given explicitly" in str(e))
@@ -1390,7 +1461,7 @@ def selftest():
     for _bad in ("false", "true", 0, 1, None):
         try:
             ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096,
-                           num_predict=3072, repo=SELFTEST_REPO,
+                           num_predict=3072, seed=None, repo=SELFTEST_REPO,
                            run_id="selftest", think=_bad)
             _bad_takes.append(_bad)
         except RunFault:
@@ -1490,6 +1561,69 @@ def selftest():
     except RunFault as e:
         ck("the hosted route REFUSES a think toggle it cannot send",
            "cannot send it" in str(e))
+
+    # -- seed: three states, and the wire ---------------------------------------
+    try:
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
+                       think=True, repo=SELFTEST_REPO, run_id="selftest")
+        ck("seed must be CHOSEN, not left to a default", False)
+    except RunFault as e:
+        ck("seed must be CHOSEN, not left to a default",
+           "seed must be chosen explicitly" in str(e))
+    _seed_bad = []
+    for _s in (True, False, "7", 1.5):
+        try:
+            CC(B_URL, NONCRASHER_B, 0.0, seed=_s)
+            _seed_bad.append(_s)
+        except RunFault:
+            pass
+    ck("seed must be an int or None -- a bool is not a seed", not _seed_bad)
+
+    _g3 = globals()
+    _real_post3 = _g3["_post"]
+    _real_get3 = _g3["_get_json"]
+    _seen3 = {}
+
+    def _cap3(url, payload, timeout):
+        _seen3["payload"] = payload
+        return 200, {"message": {"content": "locator", "thinking": ""},
+                     "eval_count": 9, "prompt_eval_count": 7,
+                     "done_reason": "stop", "load_duration": 4321}
+
+    def _get3(url, timeout=None):
+        if url.endswith("/api/version"):
+            return {"version": "0.40.16-selftest"}
+        if url.endswith("/api/tags"):
+            return {"models": [{"name": NONCRASHER_B, "digest": "d" * 64}]}
+        raise AssertionError("unexpected GET in selftest: %s" % url)
+
+    try:
+        _g3["_post"] = _cap3
+        _g3["_get_json"] = _get3
+        _unseeded = CC(B_URL, NONCRASHER_B, 0.0, seed=None)
+        _row_u = _unseeded.draw("a sentence", order=LABELS, draw_index=0)
+        _pay_u = _seen3["payload"]
+        _seeded = CC(B_URL, NONCRASHER_B, 0.0, seed=20261114)
+        _seeded.draw("a sentence", order=LABELS, draw_index=0)
+        _pay_s = _seen3["payload"]
+        _cfg_u = _unseeded.config_hash()
+        _cfg_s = _seeded.config_hash()
+    finally:
+        _g3["_post"] = _real_post3
+        _g3["_get_json"] = _real_get3
+
+    # A chosen None must send NOTHING, not a null: omitting the key and sending
+    # null are different requests and the difference is the server's to read.
+    ck("a chosen seed=None sends NO seed key at all",
+       "seed" not in _pay_u.get("options", {}) and _cfg_u["seed"] is None)
+    ck("an int seed reaches options.seed on the wire",
+       _pay_s["options"].get("seed") == 20261114)
+    ck("seeded and unseeded do NOT share a config_sha256",
+       _cfg_u["config_sha256"] != _cfg_s["config_sha256"]
+       and "recorded choice" in _cfg_u["seed_basis"])
+    ck("load_duration is captured from the response, not derived",
+       _row_u["load_duration"] == 4321
+       and "load_duration" in ChatClassifier.ROW_KEYS)
 
     dupes = sorted({n for n in checks if checks.count(n) > 1})
     if dupes:
