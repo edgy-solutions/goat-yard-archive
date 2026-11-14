@@ -229,10 +229,19 @@ class ChatClassifier(object):
                          "model spends its budget in the `thinking` channel before "
                          "the answer channel opens, so a budget that silently moved "
                          "would turn every cell into an empty answer with a 200")
+    # The thinking toggle. MEASURED on the registered rerun
+    # laneA1-order-20261114T135923: thinking_chars median 1973 against a median
+    # answer of 7 characters, i.e. 99.64% of this model's emitted text. So this
+    # is not a tuning knob, it is most of the cost and most of the latency, and
+    # an arm that inherits it has not recorded what it measured.
+    THINK_BASIS = ("sent explicitly as a TOP-LEVEL `think` on every /api/chat "
+                   "request; never inherited from the server default. Top level "
+                   "and not inside `options`: inside options it is accepted and "
+                   "ignored, which reads as success")
 
     def __init__(self, endpoint, model, temperature, num_ctx=None,
                  num_predict=None, repo=None, timeout=300, trace_path=None,
-                 run_id=None):
+                 run_id=None, think=None):
         # The fault trace is a SEPARATE artifact from the results, appended as the
         # run goes. "A run-level fault writes nothing" is a rule about DATA -- a
         # partial result set must never be spliced -- and it was over-applied: the
@@ -280,6 +289,26 @@ class ChatClassifier(object):
                 "part of what was measured -- not a default to inherit from whatever "
                 "the server happens to be set to." % (num_predict,))
         self.num_predict = num_predict
+        # Required, never defaulted, and a BOOL specifically. Same law as num_ctx
+        # and num_predict: inheriting the server's thinking default is
+        # indistinguishable in the output from sending it, so a stored config that
+        # merely inherited becomes a false record the day the default moves. This
+        # one has the largest effect of the three -- see THINK_BASIS, 99.64% of
+        # emitted text -- so an arm whose record cannot say whether thinking was on
+        # has not recorded the thing that dominates its result.
+        #
+        # isinstance(think, bool) and not a truth test: `think="false"` is a
+        # non-empty string, so a truth test would send `think: "false"`, turn
+        # thinking ON, and record a config that reads as off. The string that looks
+        # most like the intended value is the one that would do the opposite of it.
+        if not isinstance(think, bool):
+            raise RunFault(
+                "think must be given explicitly as a bool, got %r. It is part of the "
+                "measured config, not a default to inherit: on this model the "
+                "thinking channel is 99.64%% of emitted text, and a non-bool truthy "
+                "value such as the string 'false' would turn thinking ON while the "
+                "record read as off." % (think,))
+        self.think = think
         # Both REQUIRED, neither defaulted.
         #
         # repo: git_head and git_dirty must describe the tree the running bytes
@@ -407,6 +436,13 @@ class ChatClassifier(object):
             "num_ctx_basis": self.NUM_CTX_BASIS,
             "num_predict": getattr(self, "num_predict", None),
             "num_predict_basis": self.NUM_PREDICT_BASIS,
+            # Ruling 9 item 2: `think` enters the config hash. This CHANGES
+            # config_sha256 for every run from here on, so no new run is
+            # hash-comparable to the two completed 216-cell runs -- their hash has
+            # no `think` key, because they did not send the field. A hash that
+            # stayed the same across a change in what is sent would be the defect.
+            "think": getattr(self, "think", None),
+            "think_basis": self.THINK_BASIS,
             "seed": None,                   # absence of a seed is a recorded fact
             "rubric_sha256": _sha(RUBRIC),
             "labels": list(LABELS),
@@ -500,6 +536,12 @@ class ChatClassifier(object):
             "model": self.model,
             "messages": self._messages(sentence, rubric),
             "stream": False,
+            # TOP LEVEL, beside `stream`, NOT inside `options`. /api/chat takes the
+            # thinking toggle as a request-level field; placed inside `options` it
+            # is accepted and ignored, so the call succeeds, the record says
+            # thinking-off, and the model thinks anyway. Always sent, never
+            # inherited -- see THINK_BASIS.
+            "think": self.think,
             # num_ctx is ALWAYS sent. Ruling 2026-11-14 item 6: never inherited.
             "options": {"temperature": self.temperature,
                         "num_ctx": self.num_ctx,
@@ -582,6 +624,86 @@ class ChatClassifier(object):
         )
 
 
+# The canary sentence is deliberately ORDINARY: this gate tests whether the
+# thinking channel is closed and the answer channel is open, not whether the model
+# is right. A hard sentence would conflate a dead toggle with a hard call.
+CANARY_SENTENCE = "This verse is expounded at length by Gill in his comment."
+
+
+class CanaryFailed(RunFault):
+    """A thinking-off arm whose toggle did not take effect. A run-level fault
+    before the run: the arm refuses to start rather than spending 216 cells to
+    discover that `think` was ignored."""
+
+
+def canary_thinking_off(client, sentence=None):
+    """One real request that must come back with a NON-EMPTY answer AND
+    thinking_chars == 0 before a thinking-off arm spends a cell. Ruling 9 item 2.
+
+    Why a live call and not a unit test: the born-tests below prove the field
+    reaches the wire at the top level, which is a property of THIS code. Whether
+    the SERVER honours it is a property of the server, the model and the Ollama
+    build, and nothing local can answer it. The measured failure mode on the
+    OpenAI-compatible route is that the toggle is accepted and dropped, i.e. a 200
+    with thinking intact -- so the only gate that can see it reads the thinking
+    length back off a real response.
+
+    Two directions, both of them refusals:
+      - thinking_chars != 0  -> the toggle was accepted and ignored.
+      - an empty answer      -> the toggle closed the thinking channel and the
+                                answer channel with it, which on this model is the
+                                failure the num_predict comments describe.
+    Both are run-level: the arm does not start.
+
+    This is NOT a correctness check and does not gate on the label. It also does
+    not change how empties are counted DURING a run: those stay in the
+    denominator, as a measurement of the arm.
+
+    Returns the canary record for the run header. The draw is marked
+    draw_index="canary" -- a string, not a numeric sentinel -- so it can never be
+    read as cell 0 or cell -1 of the results.
+    """
+    if client.think is not False:
+        raise CanaryFailed(
+            "canary_thinking_off called on an arm with think=%r. This gate can "
+            "only vouch for a thinking-OFF arm; calling it on a thinking-ON arm "
+            "would record a passed gate that asserted nothing."
+            % (client.think,))
+    row = client.draw(sentence or CANARY_SENTENCE, order=LABELS,
+                      draw_index="canary")
+    rec = {
+        "canary": "thinking_off",
+        "sentence": sentence or CANARY_SENTENCE,
+        "http": row.get("http"),
+        "outcome": row.get("outcome"),
+        "label": row.get("label"),
+        "answer_chars": len(row.get("raw") or ""),
+        "thinking_chars": row.get("thinking_chars"),
+        "eval_count": row.get("eval_count"),
+        "elapsed_s": row.get("elapsed_s"),
+        "done_reason": row.get("done_reason"),
+        "basis": client.THINK_BASIS,
+    }
+    if row.get("http") != 200:
+        raise CanaryFailed(
+            "canary request did not return 200 (http=%r, %r). The arm does not "
+            "start: a gate that cannot reach the model has not checked the toggle."
+            % (row.get("http"), row.get("note")))
+    if not (row.get("raw") or "").strip():
+        raise CanaryFailed(
+            "canary returned an EMPTY answer with thinking_chars=%r. On this model "
+            "a closed thinking channel plus an empty answer channel is the shape "
+            "that returns 200 and says nothing, so the arm does not start. Canary "
+            "record: %r" % (row.get("thinking_chars"), rec))
+    if row.get("thinking_chars") != 0:
+        raise CanaryFailed(
+            "canary returned %r characters of thinking with think=False: the "
+            "toggle was ACCEPTED AND IGNORED. The arm does not start -- a run "
+            "under this config would record thinking-off for a model that thought. "
+            "Canary record: %r" % (row.get("thinking_chars"), rec))
+    return rec
+
+
 class OpenRouterClassifier(ChatClassifier):
     """The hosted arm. Two things differ and both are recorded, not assumed.
 
@@ -618,8 +740,29 @@ class OpenRouterClassifier(ChatClassifier):
                          "remains genuinely absent on this route -- a knob that does "
                          "not exist is a different case from one that was skipped.)")
 
+    # This route has NO thinking toggle of the /api/chat kind, and the dangerous
+    # part is that sending one is not an error: an OpenAI-compatible endpoint
+    # accepts unknown top-level fields and drops them, so a `think: false` here
+    # would return 200, record thinking-off in the config hash, and let the model
+    # reason for as long as it likes. Measured on Ollama's own /v1 route: the
+    # toggle is dropped. So this arm refuses the argument instead of pretending to
+    # honour it; a thinking-off hosted arm needs this route's own mechanism, and
+    # until that is built and measured, there is no thinking-off hosted arm.
+    THINK_BASIS = ("NOT SENDABLE on this route and therefore REFUSED at "
+                   "construction, never silently accepted: an OpenAI-compatible "
+                   "endpoint drops an unknown top-level field and returns 200, "
+                   "which would record thinking-off for a model that thought")
+
     def __init__(self, model, temperature, repo=None, timeout=300,
-                 endpoint="https://openrouter.ai", run_id=None, num_predict=None):
+                 endpoint="https://openrouter.ai", run_id=None, num_predict=None,
+                 think=None):
+        if think is not None:
+            raise RunFault(
+                "think=%r was passed to the hosted arm, which cannot send it. This "
+                "route drops an unknown top-level field and returns 200, so "
+                "accepting the argument would record thinking-off for a model that "
+                "thought. See OpenRouterClassifier.THINK_BASIS." % (think,))
+        self.think = None
         self.endpoint = endpoint.rstrip("/")
         self.hostport = "openrouter.ai"
         self.endpoint_id = "OPENROUTER"
@@ -778,7 +921,7 @@ def _check_transport_fault(check):
           "transport fault" in ((body or {}).get("error") or ""))
 
 
-EXPECTED_CHECKS = 88
+EXPECTED_CHECKS = 100
 
 
 def selftest():
@@ -813,6 +956,7 @@ def selftest():
         down call ChatClassifier directly to prove each requirement is live."""
         kw.setdefault("num_ctx", 4096)
         kw.setdefault("num_predict", 3072)
+        kw.setdefault("think", True)
         kw.setdefault("repo", SELFTEST_REPO)
         kw.setdefault("run_id", "selftest")
         return ChatClassifier(endpoint, model, temperature, **kw)
@@ -1154,24 +1298,27 @@ def selftest():
     # -- repo and run_id are required, each for the reason it names ----------
     # num_ctx and num_predict are supplied here so that a RunFault can only be
     # about the argument under test.
+    # think=True is supplied in all three: it is required and validated before
+    # repo, so without it the RunFault these cases catch would be about the
+    # thinking toggle and each check would pass while testing nothing it names.
     try:
         ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
-                       run_id="selftest")
+                       think=True, run_id="selftest")
         ck("repo must be explicit, never os.getcwd()", False)
-    except RunFault:
-        ck("repo must be explicit, never os.getcwd()", True)
+    except RunFault as e:
+        ck("repo must be explicit, never os.getcwd()", "repo is required" in str(e))
     try:
         ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
-                       repo=SELFTEST_REPO)
+                       think=True, repo=SELFTEST_REPO)
         ck("run_id must be explicit", False)
-    except RunFault:
-        ck("run_id must be explicit", True)
+    except RunFault as e:
+        ck("run_id must be explicit", "run_id is required" in str(e))
     try:
         ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
-                       repo=SELFTEST_REPO, run_id="   ")
+                       think=True, repo=SELFTEST_REPO, run_id="   ")
         ck("a blank run_id is not a run_id", False)
-    except RunFault:
-        ck("a blank run_id is not a run_id", True)
+    except RunFault as e:
+        ck("a blank run_id is not a run_id", "run_id is required" in str(e))
     ck("run_id reaches the config record",
        CC(B_URL, NONCRASHER_B, 0.0, run_id="abc123").run_id == "abc123")
 
@@ -1228,6 +1375,122 @@ def selftest():
     except AssertionError:
         ck("_row refuses an undeclared field", True)
 
+    # -- the thinking toggle: required, typed, and ON THE WIRE -----------------
+    # Ruling 9 item 2. Every check here is a born-test: the lever did not exist
+    # before this commit, so none of them could have passed by accident.
+    try:
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=3072,
+                       repo=SELFTEST_REPO, run_id="selftest")
+        ck("think must be explicit", False)
+    except RunFault as e:
+        ck("think must be explicit", "think must be given explicitly" in str(e))
+    # The string that looks most like the value is the one that would invert it:
+    # think="false" is a non-empty string and a truth test would send it as ON.
+    _bad_takes = []
+    for _bad in ("false", "true", 0, 1, None):
+        try:
+            ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096,
+                           num_predict=3072, repo=SELFTEST_REPO,
+                           run_id="selftest", think=_bad)
+            _bad_takes.append(_bad)
+        except RunFault:
+            pass
+    ck("think must be a BOOL, not a truthy or falsy stand-in", not _bad_takes)
+
+    _t_off = CC(B_URL, NONCRASHER_B, 0.0, think=False)
+    _t_on = CC(B_URL, NONCRASHER_B, 0.0, think=True)
+    ck("think is carried on the instance, both ways",
+       _t_off.think is False and _t_on.think is True)
+
+    # The wire shape. A payload-capturing _post, because the whole defect class
+    # here is a field that is sent to the wrong level and silently ignored: only
+    # the bytes can say where it went.
+    _g2 = globals()
+    _real_post2 = _g2["_post"]
+    _real_get2 = _g2["_get_json"]
+    _seen = {}
+
+    def _capture_post(url, payload, timeout):
+        _seen["payload"] = payload
+        return 200, {"message": {"content": "attribution", "thinking": ""},
+                     "eval_count": 9, "prompt_eval_count": 7,
+                     "done_reason": "stop"}
+
+    def _selftest_get(url, timeout=None):
+        if url.endswith("/api/version"):
+            return {"version": "0.40.16-selftest"}
+        if url.endswith("/api/tags"):
+            return {"models": [{"name": NONCRASHER_B, "digest": "d" * 64}]}
+        raise AssertionError("unexpected GET in selftest: %s" % url)
+
+    try:
+        _g2["_post"] = _capture_post
+        _g2["_get_json"] = _selftest_get
+        _t_off.draw("a sentence", order=LABELS, draw_index=0)
+        _off_payload = _seen["payload"]
+        _t_on.draw("a sentence", order=LABELS, draw_index=0)
+        _on_payload = _seen["payload"]
+        # The canary, exercised against a server that honours the toggle.
+        _canary_ok = canary_thinking_off(_t_off)
+        # ... and against the two failures it exists to catch.
+        def _bad_post(body):
+            def _p(url, payload, timeout):
+                return 200, body
+            return _p
+        _g2["_post"] = _bad_post(
+            {"message": {"content": "attribution", "thinking": "t" * 900},
+             "eval_count": 300, "prompt_eval_count": 7, "done_reason": "stop"})
+        try:
+            canary_thinking_off(_t_off)
+            _ignored_caught = False
+        except CanaryFailed:
+            _ignored_caught = True
+        _g2["_post"] = _bad_post(
+            {"message": {"content": "   ", "thinking": ""},
+             "eval_count": 1, "prompt_eval_count": 7, "done_reason": "stop"})
+        try:
+            canary_thinking_off(_t_off)
+            _empty_caught = False
+        except CanaryFailed:
+            _empty_caught = True
+        # Inside the patched block: config_hash reads /api/version and /api/tags,
+        # and this suite makes no network calls. Both instances cache after the
+        # first read, so the dicts are taken here and asserted below.
+        _cfg_off = _t_off.config_hash()
+        _cfg_on = _t_on.config_hash()
+    finally:
+        _g2["_post"] = _real_post2
+        _g2["_get_json"] = _real_get2
+
+    ck("think:false reaches the wire at the TOP level, not inside options",
+       _off_payload.get("think") is False
+       and "think" not in _off_payload.get("options", {}))
+    ck("think:true reaches the wire as true",
+       _on_payload.get("think") is True)
+    ck("think and its basis are in the config record",
+       _cfg_off["think"] is False and "TOP-LEVEL" in _cfg_off["think_basis"])
+    ck("turning think on or off CHANGES config_sha256",
+       _cfg_off["config_sha256"] != _cfg_on["config_sha256"])
+    ck("the canary passes on a non-empty answer with zero thinking",
+       _canary_ok["thinking_chars"] == 0 and _canary_ok["answer_chars"] > 0
+       and _canary_ok["canary"] == "thinking_off")
+    ck("the canary catches a toggle ACCEPTED AND IGNORED", _ignored_caught)
+    ck("the canary catches a thinking-off arm with an EMPTY answer",
+       _empty_caught)
+    try:
+        canary_thinking_off(_t_on)
+        ck("the canary refuses to vouch for a thinking-ON arm", False)
+    except CanaryFailed:
+        ck("the canary refuses to vouch for a thinking-ON arm", True)
+    try:
+        OpenRouterClassifier("anthropic/claude-sonnet-5.5", 0.0,
+                             repo=SELFTEST_REPO, run_id="selftest",
+                             num_predict=64, think=False)
+        ck("the hosted route REFUSES a think toggle it cannot send", False)
+    except RunFault as e:
+        ck("the hosted route REFUSES a think toggle it cannot send",
+           "cannot send it" in str(e))
+
     dupes = sorted({n for n in checks if checks.count(n) > 1})
     if dupes:
         raise AssertionError(
@@ -1251,10 +1514,12 @@ if __name__ == "__main__":
     # report into a false provenance claim the first time the file is run again.
     out.write("Lane A1 / session 2102d9d0 -- rubric_chat.py self-test, %s\n"
               % time.strftime("%Y-%m-%d"))
-    out.write("No network calls at all. The only config_hash() exercised here is\n"
-              "the HOSTED classifier's, whose version and digest are cached\n"
-              "strings; nothing in this suite reaches an endpoint. Guards and\n"
-              "parse branches only.\n\n")
+    out.write("No network calls at all. Both the local and the hosted\n"
+              "config_hash() are exercised; the local one runs with _get_json and\n"
+              "_post replaced in this module's own globals, so nothing in this\n"
+              "suite reaches an endpoint. Guards, wire shape and parse branches\n"
+              "only -- including the thinking-off canary, whose two refusal\n"
+              "branches are driven by faked responses.\n\n")
     try:
         names = selftest()
     except AssertionError as e:

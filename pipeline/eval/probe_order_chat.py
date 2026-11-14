@@ -160,8 +160,14 @@ for _ref in COMPARED_AGAINST:
 # answer. A timeout is indistinguishable from a 500 at the call site, so a tight
 # limit would feed the consecutive-failure counter and abort a 2-hour run over
 # nothing -- the budget has to cover the worst observed case, not the mean.
+# think=True, sent explicitly. The two completed 216-cell runs did NOT send this
+# field at all -- they inherited the server's thinking default -- and their stored
+# config hash has no `think` key. Sending True is BELIEVED equivalent to omitting
+# it on a thinking-capable model, but that equivalence is NOT MEASURED, and the
+# config hash changes either way. So a rerun of this probe is a new baseline, not
+# another replicate of laneA1-order-20261114T135923.
 cl = ChatClassifier(ENDPOINT, MODEL, TEMPERATURE, num_ctx=NUM_CTX,
-                    num_predict=NUM_PREDICT, repo=REPO, run_id=RUN_ID,
+                    num_predict=NUM_PREDICT, think=True, repo=REPO, run_id=RUN_ID,
                     trace_path=TRACE, timeout=900)
 cfg = cl.config_hash({"draws_per_cell": DRAWS, "orders": len(ORDERS),
                       "sentences": [s[0] for s in SENTENCES],
