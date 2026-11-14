@@ -100,9 +100,15 @@ NUM_CTX = 4096
 # label at eval_count 682. So the server default was not binding and `"think": false`
 # is NOT needed -- switching reasoning off would change the computation that produces
 # the label, making this a different arm from the registered one. 3072 is 4.5x that
-# 682 and 2.3x the 1347 highest ever observed, and sits under num_ctx 4096 less a
-# ~351-token prompt, so it cannot collide with the context window. If it ever did
-# truncate, the result lands in the typed non-label outcome channel that P4 counts.
+# 682, but only 1.17x the 2616 highest ever observed (registered rerun
+# laneA1-order-20261114T135923; the pilot reached 2465). That margin is THIN -- the
+# tail sits at 85% of the cap -- and it is a margin over a thinking channel whose
+# length is not bounded by anything we control. It still sits under num_ctx 4096
+# less a ~351-token prompt, so it cannot collide with the context window, and
+# `done_reason` witnessed 'stop' on all 216 cells of that run, so nothing truncated.
+# If it ever did truncate, the result lands in the typed non-label outcome channel
+# that P4 counts, and `done_reason` now says so directly instead of being inferred
+# from eval_count == num_predict.
 NUM_PREDICT = 3072
 MODEL = "gemma4:31b"
 TEMPERATURE = 0.7   # a real sampling temperature: the draw channel must be able to move
@@ -147,8 +153,10 @@ for _ref in COMPARED_AGAINST:
 # an expectation for this run. (Chris measured a 22 s cold load on .198.) A timeout
 # is indistinguishable from a 500 at the call site, so the budget has to cover the
 # worst case, and an over-generous one costs nothing when nothing times out:
-# a cold load of this 19 GB model took 187 s, and warm calls ran 23-49 s
-# because the model emits 676-1347 tokens of `thinking` before its one-word
+# warm calls on B3 run at a median of 20.8-21.4 s (two runs of 216 cells) with a
+# p90 near 38 s and a worst observed cell of 109.3 s, because the model emits
+# 158-2616 tokens of `thinking` -- a measured 99.64% of its emitted text -- before
+# its one-word
 # answer. A timeout is indistinguishable from a 500 at the call site, so a tight
 # limit would feed the consecutive-failure counter and abort a 2-hour run over
 # nothing -- the budget has to cover the worst observed case, not the mean.
