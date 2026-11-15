@@ -57,6 +57,44 @@ from rubric_chat import LABELS, build_rubric, _sha
 # gpu-servers.md, Chris: "A run started with under 10 GB free is refused."
 MIN_FREE_DISK_GB = 10
 
+# The rung's eight presentations, exactly as the ladder lock section 3 fixes them:
+# two disjoint cyclic Latin squares, so each label appears in each of the four
+# positions exactly TWICE. They live here rather than in a run script because
+# "k must be the same on every rung" is a property of the ladder, not of one run,
+# and a re-typed copy is a second thing to get wrong.
+RUNG_ORDERS = (
+    ("attribution", "locator", "own_voice", "unclear"),
+    ("locator", "own_voice", "unclear", "attribution"),
+    ("own_voice", "unclear", "attribution", "locator"),
+    ("unclear", "attribution", "locator", "own_voice"),
+    ("unclear", "own_voice", "locator", "attribution"),
+    ("own_voice", "locator", "attribution", "unclear"),
+    ("locator", "attribution", "unclear", "own_voice"),
+    ("attribution", "unclear", "own_voice", "locator"),
+)
+
+
+def positional_balance(orders):
+    """Per-label, per-position occupancy counts, and whether they are uniform.
+
+    The lock's own words: positional balance "is asserted in the builder, not
+    claimed in a comment". Over an unbalanced subset, "order stability" is
+    measured across positions that favour some labels -- so the counts go into
+    the header as a table, not as a boolean somebody has to trust.
+    """
+    counts = {}
+    for lab in LABELS:
+        counts[lab] = [0] * len(LABELS)
+    for o in orders:
+        for pos, lab in enumerate(o):
+            counts[lab][pos] += 1
+    flat = [n for lab in LABELS for n in counts[lab]]
+    return {"counts": counts,
+            "balanced": len(set(flat)) == 1,
+            "per_position": flat[0] if len(set(flat)) == 1 else None,
+            "k": len(orders)}
+
+
 # Three states, not two: unset is a fault, and no argument here has a default.
 _UNSET = object()
 
@@ -263,12 +301,19 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         per_order.append({"order_index": i, "order": list(o),
                           "prompt_sha256": _sha(build_rubric(o))})
     rung_prompt_sha = _sha("\n".join(sorted(p["prompt_sha256"] for p in per_order)))
+    bal = positional_balance(orders)
 
     # ---- the realized context window ----
     entry = _resident_entry(ps_after, client.model)
     realized = entry.get("context_length") if entry else None
     requested = client.num_ctx
     blocking = []
+    if not bal["balanced"]:
+        blocking.append(
+            "positional_imbalance: the %d orders do not put each label in each "
+            "position the same number of times (%r). Order stability over an "
+            "unbalanced set is measured across positions that favour some "
+            "labels." % (len(orders), bal["counts"]))
     if entry is None:
         cl_basis = ("the model was NOT resident in the post-canary /api/ps read; "
                     "something evicted it between the canary and the read")
@@ -320,6 +365,7 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         "k": len(orders),
         "prompt_sha256_per_order": per_order,
         "prompt_sha256_rung": rung_prompt_sha,
+        "positional_balance": bal,
         "item_list_sha256": item_list_sha256,
         "item_count": item_count,
         "cells_planned": len(orders) * item_count,
@@ -354,7 +400,7 @@ def write_header(header, path):
 # ends the run silently, and a partial run that printed no failure looks exactly
 # like a pass (this project has lost 40 assertions that way, twice).
 # ---------------------------------------------------------------------------
-EXPECTED_CHECKS = 42
+EXPECTED_CHECKS = 46
 
 
 class _FakeClient(object):
@@ -399,7 +445,7 @@ def _ps(names, context_length=4096, field="name"):
 
 def _kw(**over):
     base = dict(rung="rung1-e4b-thinkoff", client=_FakeClient(),
-                orders=[LABELS], free_disk_gb=67,
+                orders=RUNG_ORDERS, free_disk_gb=67,
                 free_disk_basis="Chris, 2026-11-14 ~15:24 (74/148 GB used, 53%)",
                 # The DEFAULT start-of-rung residency is another lane's model,
                 # not an empty list. B3 is shared, so that is the ordinary case --
@@ -437,15 +483,23 @@ def _refuses(name, names, exc=RunFault, msg=None, **over):
 
 def selftest():
     names = []
-    orders8 = [tuple(o) for o in (
-        ("attribution", "locator", "own_voice", "unclear"),
-        ("locator", "own_voice", "unclear", "attribution"),
-        ("own_voice", "unclear", "attribution", "locator"),
-        ("unclear", "attribution", "locator", "own_voice"),
-        ("unclear", "own_voice", "locator", "attribution"),
-        ("own_voice", "locator", "attribution", "unclear"),
-        ("locator", "attribution", "unclear", "own_voice"),
-        ("attribution", "unclear", "own_voice", "locator"))]
+    orders8 = list(RUNG_ORDERS)
+
+    # ---- positional balance (lock section 3), asserted not claimed ----
+    bal8 = positional_balance(RUNG_ORDERS)
+    assert bal8["balanced"] and bal8["per_position"] == 2 and bal8["k"] == 8, bal8
+    names.append("RUNG_ORDERS puts each label in each position exactly TWICE")
+    bal4 = positional_balance(RUNG_ORDERS[:4])
+    assert bal4["balanced"] and bal4["per_position"] == 1, bal4
+    names.append("the first square alone is balanced too, which is what k=4 compares on")
+    unbal = [RUNG_ORDERS[0], RUNG_ORDERS[1]]
+    assert positional_balance(unbal)["balanced"] is False
+    h = build_rung_header(**_kw(orders=unbal))
+    assert h["rung_may_start"] is False and any(
+        "positional_imbalance" in b for b in h["blocking"]), h["blocking"]
+    names.append("an UNBALANCED order set is named in blocking and stops the rung")
+    assert h["positional_balance"]["counts"]["attribution"] == [1, 0, 0, 1]
+    names.append("the balance TABLE is in the header, not a boolean to be trusted")
 
     # ---- free disk: the required argument, in every direction ----
     _refuses("free_disk unset refuses", names, msg="was not passed", free_disk_gb=_UNSET)
@@ -489,6 +543,7 @@ def selftest():
     _refuses("item_list_sha256 unset refuses", names, msg="was not passed", item_list_sha256=_UNSET)
     _refuses("item_count unset refuses", names, msg="was not passed", item_count=_UNSET)
     _refuses("item_count zero refuses", names, item_count=0)
+
 
     # ---- the prompt sha, per order and per rung ----
     h8 = build_rung_header(**_kw(orders=orders8))
