@@ -536,6 +536,17 @@ class ChatClassifier(object):
                 # ranking cells on seconds-per-token and looking for a cold-load
                 # excess. A derived witness that happens to agree is not a record.
                 "load_duration",
+                # The REST of the same response body. Dropped until
+                # 2026-11-16: rung 1 persisted load_duration and
+                # elapsed_s only, so its prompt-eval rate existed in no
+                # artifact, and rung 2 discovered the rate by aborting on
+                # a 300 s client deadline instead. For this rung the
+                # prompt IS the cost -- 361 prompt tokens against 2-4
+                # output tokens -- so prompt_eval_duration is the term
+                # that decides whether a model can run the rung at all,
+                # and it was the one term not written down.
+                "prompt_eval_duration", "eval_duration",
+                "total_duration",
                 "retries", "fault")
 
     def _row(self, **fields):
@@ -672,6 +683,12 @@ class ChatClassifier(object):
             # Nanoseconds, per Ollama. Non-zero means this cell paid for a load:
             # the direct witness to an eviction, recorded instead of inferred.
             load_duration=body.get("load_duration"),
+            # Nanoseconds, per Ollama, straight from the body -- not
+            # derived from elapsed_s, which includes transport and cannot
+            # be split into prompt and generation after the fact.
+            prompt_eval_duration=body.get("prompt_eval_duration"),
+            eval_duration=body.get("eval_duration"),
+            total_duration=body.get("total_duration"),
         )
 
 
@@ -980,7 +997,7 @@ def _check_transport_fault(check):
           "transport fault" in ((body or {}).get("error") or ""))
 
 
-EXPECTED_CHECKS = 107
+EXPECTED_CHECKS = 108
 
 
 def selftest():
@@ -1588,7 +1605,9 @@ def selftest():
         _seen3["payload"] = payload
         return 200, {"message": {"content": "locator", "thinking": ""},
                      "eval_count": 9, "prompt_eval_count": 7,
-                     "done_reason": "stop", "load_duration": 4321}
+                     "done_reason": "stop", "load_duration": 4321,
+                     "prompt_eval_duration": 777, "eval_duration": 888,
+                     "total_duration": 9999}
 
     def _get3(url, timeout=None):
         if url.endswith("/api/version"):
@@ -1624,6 +1643,14 @@ def selftest():
     ck("load_duration is captured from the response, not derived",
        _row_u["load_duration"] == 4321
        and "load_duration" in ChatClassifier.ROW_KEYS)
+    # Distinct values, so a field reading another field fails here.
+    ck("the whole server timing breakdown is captured, not load alone",
+       _row_u["prompt_eval_duration"] == 777
+       and _row_u["eval_duration"] == 888
+       and _row_u["total_duration"] == 9999
+       and all(k in ChatClassifier.ROW_KEYS for k in
+               ("prompt_eval_duration", "eval_duration",
+                "total_duration")))
 
     dupes = sorted({n for n in checks if checks.count(n) > 1})
     if dupes:

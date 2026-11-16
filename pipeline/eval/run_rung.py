@@ -347,6 +347,12 @@ def run_cells(client, items, plan, orders, on_progress=None):
             "prompt_eval_count": r.get("prompt_eval_count"),
             "done_reason": r.get("done_reason"),
             "load_duration": r.get("load_duration"),
+            # The term that decides feasibility: this rung sends 361
+            # prompt tokens and takes 2-4 back, so a cell costs what the
+            # model spends READING. Rung 1 did not persist it.
+            "prompt_eval_duration": r.get("prompt_eval_duration"),
+            "eval_duration": r.get("eval_duration"),
+            "total_duration": r.get("total_duration"),
             "thinking_chars": r.get("thinking_chars"),
             "rubric_sha256": r.get("rubric_sha256"),
             "fault": r.get("fault"),
@@ -789,6 +795,9 @@ class _FakeClient(object):
                      if isinstance(r.get("raw"), str) else None)
         r.setdefault("elapsed_s", 1.0)
         r.setdefault("load_duration", 1000)
+        r.setdefault("prompt_eval_duration", 2000)
+        r.setdefault("eval_duration", 3000)
+        r.setdefault("total_duration", 6000)
         r.setdefault("thinking_chars", 0)
         r.setdefault("t_start_iso", "2026-11-15T12:00:00")
         return r
@@ -815,7 +824,7 @@ def _raises(name, names, fn, msg):
 # Bumped DELIBERATELY, in the same commit as the checks it counts: a count
 # recomputed from the suite could not catch the thing it exists for (an
 # exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 63
+EXPECTED_CHECKS = 64
 
 
 def selftest():
@@ -899,6 +908,14 @@ def selftest():
     rows = run_cells(fake, its, plan, RUNG_ORDERS)
     assert len(rows) == 944 and len(fake.calls) == 944
     names.append("the loop runs exactly the planned cells, no more and no fewer")
+    assert all(rows[0].get(k) is not None for k in
+               ("prompt_eval_duration", "eval_duration",
+                "total_duration")), rows[0]
+    names.append("every cell persists prompt_eval_duration, eval_duration "
+                 "and total_duration -- rung 1 kept load_duration and "
+                 "elapsed_s only, so the prompt-eval rate that decides "
+                 "whether a model can run this rung at all was in no "
+                 "artifact, and rung 2 found it by timing out")
     s = summarise(rows, its)
     assert s["stability_k8"]["order_unstable"] == 0
     assert s["stability_k8"]["null_unstable"] == 0
