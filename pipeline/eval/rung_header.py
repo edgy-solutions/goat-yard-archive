@@ -284,6 +284,27 @@ def _check_free_disk_asof(free_disk_asof, now_epoch=None):
     return free_disk_asof.strip(), round(age, 1)
 
 
+def precheck_free_disk(free_disk_gb, free_disk_basis, free_disk_asof,
+                       now_epoch=None):
+    """Both free-disk refusals, callable BEFORE anything touches the server.
+
+    STANDING LAW: a gate belongs at the earliest point its inputs exist. These
+    three arguments exist when the command line is parsed, and until this
+    function existed the only caller of the checks was build_rung_header --
+    which a runner reaches after snapshotting /api/ps and firing its canary.
+    A stale figure was therefore refused only after the rung had already
+    disturbed another lane's resident model and spent a model call.
+
+    build_rung_header still runs both checks. This is not a replacement for
+    that call: the header is where the figure and its age are RECORDED, and a
+    guard moved out of the recording path would leave the record ungated.
+    """
+    fd = _check_free_disk(free_disk_gb, free_disk_basis)
+    iso, age = _check_free_disk_asof(free_disk_asof, now_epoch=now_epoch)
+    return {"free_disk_gb": fd, "free_disk_asof": iso,
+            "free_disk_age_s": age, "free_disk_basis": free_disk_basis}
+
+
 def build_arm_plan(orders, item_count, null_draws, null_order_index):
     """Ruling 14 item 2: the cell plan, as a sum over NAMED arms.
 
@@ -623,7 +644,7 @@ def write_header(header, path):
 # constant is bumped DELIBERATELY, in the same commit as the checks it counts:
 # a count that is recomputed from the suite could not catch the thing it
 # exists for (an exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 85
+EXPECTED_CHECKS = 90
 
 
 class _FakeClient(object):
@@ -1017,6 +1038,23 @@ def selftest():
         names.append("ps_snapshot reads a NESTED context_length and records which place answered")
     finally:
         _g["_get_json"] = real
+
+    # ---- precheck_free_disk: the same two refusals, before the network ----
+    pre = precheck_free_disk(67.0, "Chris, measured now", _fresh_asof(30))
+    assert pre["free_disk_gb"] == 67.0 and pre["free_disk_age_s"] <= 31
+    names.append("precheck_free_disk accepts a fresh figure and returns its AGE")
+    _raises("precheck refuses a figure under the 10 GB floor", names,
+            lambda: precheck_free_disk(5.0, "Chris", _fresh_asof(30)),
+            "under the %d GB floor" % MIN_FREE_DISK_GB)
+    _raises("precheck refuses a tz-NAIVE stamp before any network call", names,
+            lambda: precheck_free_disk(67.0, "Chris", "2026-11-15T12:00:00"),
+            "carries no UTC offset")
+    _raises("precheck refuses a STALE figure before any network call", names,
+            lambda: precheck_free_disk(67.0, "Chris", _fresh_asof(99999)),
+            "over the %d s freshness limit" % MAX_FREE_DISK_AGE_S)
+    _raises("precheck refuses an empty basis", names,
+            lambda: precheck_free_disk(67.0, "  ", _fresh_asof(30)),
+            "non-empty string")
 
     assert len(set(names)) == len(names), (
         "two checks share a name: %r -- a duplicate name means one of them is "

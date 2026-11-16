@@ -63,7 +63,8 @@ from systemone_client import (RunFault, _git_dirty, _git_head, code_repo_root,
 from rubric_chat import (ChatClassifier, CANARY_SENTENCE, canary_thinking_off,
                          LABELS)
 from rung_header import (NULL_ARM_ORDER_INDEX, RUNG_ORDERS, build_rung_header,
-                         enforce_rung_gate, ps_snapshot, write_header)
+                         enforce_rung_gate, precheck_free_disk, ps_snapshot,
+                         write_header)
 
 RUNG = "rung1-gemma4-e4b-thinkoff"
 ENDPOINT = "http://192.168.1.198:11434"   # B3 (LXC 116 on landinator, Vulkan)
@@ -567,6 +568,14 @@ def main():
     free_disk_basis = arg("free_disk_basis")
     free_disk_asof = arg("free_disk_asof")
 
+    # The free-disk refusals fire HERE, before ps_snapshot and before the
+    # canary. A gate belongs at the earliest point its inputs exist, and these
+    # three exist now: refused any later and a stale figure would already have
+    # cost another lane its resident model and this rung a model call.
+    pre = precheck_free_disk(free_disk_gb, free_disk_basis, free_disk_asof)
+    print("free disk: %.1f GB, %.0f s old (basis: %s)"
+          % (pre["free_disk_gb"], pre["free_disk_age_s"], free_disk_basis))
+
     repo = code_repo_root(__file__)
     dirty = _git_dirty(repo)
     if dirty != "clean":
@@ -702,7 +711,7 @@ def _raises(name, names, fn, msg):
 # Bumped DELIBERATELY, in the same commit as the checks it counts: a count
 # recomputed from the suite could not catch the thing it exists for (an
 # exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 47
+EXPECTED_CHECKS = 52
 
 
 def selftest():
@@ -858,6 +867,33 @@ def selftest():
     assert ev2["load_duration_p90_ns"] is not None
     names.append("the load_duration distribution is reported, so a DERIVED threshold "
                  "can come from rung 1's own numbers")
+
+    # ---- the gate ORDERING, asserted over this file's own source ----
+    # Comments are stripped first. A comment explaining the ordering contains
+    # the very words an assertion about the ordering looks for, so an
+    # unstripped check would be satisfied by its own documentation.
+    src = io.open(os.path.abspath(__file__), encoding="utf-8").read()
+    code = "\n".join(l.split("#")[0] for l in src.splitlines())
+    body = code.split("def main(")[1].split("def selftest")[0]
+    required = ("precheck_free_disk(", "ps_snapshot(", "canary_thinking_off(",
+                "write_header(", "enforce_rung_gate(", "run_cells(")
+    missing = [c for c in required if c not in body]
+    assert not missing, (
+        "main() does not call %r. Every ordering check below is a body.index() "
+        "pair, and .index() on an absent call RAISES -- which ends a hand-rolled "
+        "suite silently instead of failing a named check, so the liveness "
+        "count has to cover every name the pairs use." % (missing,))
+    names.append("main() calls every one of the six stages the ordering checks "
+                 "compare -- an absent call would ABORT the suite, not fail it")
+    assert body.index("precheck_free_disk(") < body.index("ps_snapshot(")
+    names.append("the free-disk gate fires BEFORE the first network call")
+    assert body.index("precheck_free_disk(") < body.index("canary_thinking_off(")
+    names.append("the free-disk gate fires BEFORE the canary spends a model call")
+    assert body.index("write_header(") < body.index("enforce_rung_gate(")
+    names.append("the header is WRITTEN before the gate refuses, so a refused "
+                 "rung still leaves its header")
+    assert body.index("enforce_rung_gate(") < body.index("run_cells(")
+    names.append("the gate fires BEFORE the first cell")
 
     # ---- the item list is verified, not trusted ----
     _raises("a missing item list refuses", names,
