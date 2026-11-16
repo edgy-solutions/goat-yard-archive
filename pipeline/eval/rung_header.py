@@ -32,14 +32,32 @@ Two states that are NOT the same, and are not collapsed:
 A system with no way to represent "nothing here" turns an honest empty into a
 fabricated something, which is the p4 frontispiece failure one layer along.
 
-WHAT THIS MODULE DOES NOT DO: it does not gate on the realized
-`context_length`. A mismatch is recorded, named in `blocking`, and surfaced via
-`rung_may_start = False` for the advisor to rule on. It is not converted into a
-refusal here, because I cannot yet distinguish "the server capped my window" from
-"the field reports the model's trained maximum" -- and a gate whose input
-semantics have never been read once is the failure mode this file is otherwise
-built against.
+RULING 14 (Chris, 2026-11-15) changed three things in this file:
+
+* ITEM 2 -- `cells_planned` is no longer `k * item_count`. It is the sum over
+  NAMED ARMS: an order arm of k draws per item and a NULL arm of k draws per item
+  at one pre-registered order. The lock's old plan drew the null twice and the
+  order arm eight times, and "not all draws agree" is monotone in the number of
+  draws -- so the order count came in 2.6x to 3.9x the null count from a system
+  with no order effect in it, and P1 would have been confirmed by noise. The arm
+  plan is inside `config_sha256`, because a rung run with the null and one run
+  without it must not hash identically.
+* ITEM 3 -- the realized `context_length` is now a HARD REFUSAL. It was recorded
+  and not gated because the field's semantics had never been read on this host;
+  the rung-1 canary read them (4096 requested, 4096 realized, top-level on a load
+  this code made itself), and Chris converted the record into a refusal on that
+  reading. `enforce_rung_gate` raises; the header is WRITTEN FIRST, so a refused
+  rung still leaves the record of what it refused and why. A refused rung leaves
+  no RESULTS; it does leave its header.
+* ITEM 4 -- the free-disk figure must be FRESH. The canary ran on a figure ~7
+  hours old. `free_disk_asof` is now required beside the number and the basis,
+  and a figure older than `MAX_FREE_DISK_AGE_S` is refused.
+
+WHAT THIS MODULE STILL DOES NOT DO: it does not gate on positional imbalance.
+That stays in `blocking` for the advisor, because ruling 14 named `context_length`
+and nothing else, and a guard widened past its ruling is a guard nobody approved.
 """
+import datetime
 import io
 import json
 import os
@@ -56,6 +74,34 @@ from rubric_chat import LABELS, build_rubric, _sha
 
 # gpu-servers.md, Chris: "A run started with under 10 GB free is refused."
 MIN_FREE_DISK_GB = 10
+
+# Ruling 14 item 4, Chris 2026-11-15: "free disk becomes a fresh operator read at
+# rung start, not the stale 67 GB."
+#
+# This is a POLICY constant and it is labelled as one. It is not derived from two
+# modes and it is not a measurement -- the midpoint-between-modes law does not
+# apply to a number nothing was measured for. The reason for 30 minutes: it is
+# shorter than the shortest plausible rung, so a figure inside it describes the
+# disk the rung actually starts on rather than the disk some earlier hour had, and
+# an operator who measures it while launching the rung is comfortably inside it.
+# Move it on Chris's word. Nothing computes it.
+MAX_FREE_DISK_AGE_S = 1800
+
+# A figure dated in the FUTURE is a clock mismatch, not a fresh read. A little
+# skew is tolerated and recorded; more is refused. This lane has already misread a
+# UTC stamp as a host clock running ahead, so the direction is checked explicitly
+# rather than by absolute value.
+MAX_FREE_DISK_SKEW_S = 120
+
+# Ruling 14 item 2, Chris 2026-11-15: the null arm is k draws at ONE order,
+# pre-registered before any rung runs. Order 0 because order 0 is the canonical
+# label order, whose prompt sha is `rubric_sha256` itself. Declared here, in code,
+# so it cannot be chosen after seeing which order behaved most conveniently.
+NULL_ARM_ORDER_INDEX = 0
+
+# Which `blocking` entries are hard refusals rather than advisory. Ruling 14 item
+# 3 named context_length and nothing else.
+REFUSAL_CLASSES = ("context_length_absent", "context_length_mismatch")
 
 # The rung's eight presentations, exactly as the ladder lock section 3 fixes them:
 # two disjoint cyclic Latin squares, so each label appears in each of the four
@@ -182,6 +228,122 @@ def _require(value, name, why):
     return value
 
 
+def _parse_asof(value):
+    """An ISO 8601 instant WITH an offset. Naive timestamps are refused.
+
+    A naive stamp's age depends on which zone the reader assumes, and this lane
+    has already read one wrong -- `2026-11-15T04:17:23Z` glossed as a host clock
+    running ahead when the host is UTC-06:00. So the offset is required rather
+    than defaulted, and "no offset" is a refusal and not an assumption.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise RunFault(
+            "free_disk_asof must be an ISO 8601 instant WITH an offset (e.g. "
+            "2026-11-15T15:24:00-06:00 or ...Z), got %r." % (value,))
+    s = value.strip()
+    if s.endswith("Z") or s.endswith("z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+    except ValueError:
+        raise RunFault(
+            "free_disk_asof %r is not an ISO 8601 instant. It is parsed, not "
+            "stored as prose, because a timestamp nothing parses cannot be "
+            "compared to anything." % (value,))
+    if dt.tzinfo is None or dt.tzinfo.utcoffset(dt) is None:
+        raise RunFault(
+            "free_disk_asof %r carries no UTC offset. A naive timestamp's age "
+            "depends on the zone the reader assumes; this lane has already "
+            "misread one. Pass the offset." % (value,))
+    return dt
+
+
+def _check_free_disk_asof(free_disk_asof, now_epoch=None):
+    """Ruling 14 item 4: the figure must be a FRESH read, and its age is recorded.
+
+    Returns (iso, age_seconds). The age goes in the header whether it passes or
+    not -- a freshness gate that records nothing leaves no way to see how close a
+    passing run was to the edge.
+    """
+    dt = _parse_asof(free_disk_asof)
+    now = time.time() if now_epoch is None else now_epoch
+    age = now - dt.timestamp()
+    if age < -MAX_FREE_DISK_SKEW_S:
+        raise RunFault(
+            "free_disk_asof is %.0f s in the FUTURE (%s). That is a clock "
+            "mismatch between the operator's reading and this host, not a fresh "
+            "measurement, and an age computed across it is meaningless."
+            % (-age, free_disk_asof))
+    if age > MAX_FREE_DISK_AGE_S:
+        raise RunFault(
+            "free_disk_asof %s is %.0f s old, over the %d s freshness limit. "
+            "Ruling 14 item 4, Chris 2026-11-15: the free-disk figure is a fresh "
+            "operator read at rung start. The rung-1 canary ran on a figure ~7 "
+            "hours old and that is what this refuses."
+            % (free_disk_asof, age, MAX_FREE_DISK_AGE_S))
+    return free_disk_asof.strip(), round(age, 1)
+
+
+def build_arm_plan(orders, item_count, null_draws, null_order_index):
+    """Ruling 14 item 2: the cell plan, as a sum over NAMED arms.
+
+    The old plan was `len(orders) * item_count` with no null in it at all, beside
+    a lock that planned one extra draw per item. Both are withdrawn. The arms are
+    MATCHED: the same number of draws each, so that "not all draws agree" means
+    the same thing on both sides and the only difference between them is whether
+    the order varied.
+
+    `null_draws` is a required argument with no default, because an implicit
+    number is exactly how the unmatched plan survived three documents.
+    """
+    k = len(orders)
+    if not isinstance(null_draws, int) or isinstance(null_draws, bool) or null_draws <= 0:
+        raise RunFault(
+            "null_draws must be a positive int, got %r. It is the null arm's "
+            "draws per item and it is not inferred." % (null_draws,))
+    if null_draws != k:
+        raise RunFault(
+            "null_draws=%d against k=%d. Ruling 14 item 2 approved MATCHED arms: "
+            "'not all draws agree' is monotone in the number of draws, so an "
+            "unmatched null is a smaller sample of the same thing and not a "
+            "floor -- it confirmed P1 by noise at 2.6x to 3.9x across every noise "
+            "level. If the arms are to be unmatched again, that is a ruling and "
+            "not a default." % (null_draws, k))
+    if not isinstance(null_order_index, int) or isinstance(null_order_index, bool):
+        raise RunFault("null_order_index must be an int, got %r" % (null_order_index,))
+    if not (0 <= null_order_index < k):
+        raise RunFault(
+            "null_order_index %r is not in range(%d)." % (null_order_index, k))
+    arms = [
+        {"arm": "order",
+         "order_indices": list(range(k)),
+         "draws_per_item": k,
+         "draws_per_item_per_order": 1,
+         "cells": k * item_count,
+         "what_varies": "the order. One draw at each of the k presentations."},
+        {"arm": "null",
+         "order_indices": [null_order_index],
+         "draws_per_item": null_draws,
+         "draws_per_item_per_order": null_draws,
+         "cells": null_draws * item_count,
+         "what_varies": ("nothing. %d draws at order %d, identical config, so the "
+                         "disagreement it measures is the server's and not the "
+                         "order's." % (null_draws, null_order_index))},
+    ]
+    total = sum(a["cells"] for a in arms)
+    plan = {
+        "arms": arms,
+        "cells_planned": total,
+        "matched": True,
+        "basis": ("ruling 14 item 2, Chris 2026-11-15: option A, 944 cells per "
+                  "rung at k=8 and 59 items; arms disjoint, because a null that "
+                  "shares an arm with the effect it bounds biases toward silence"),
+    }
+    if total != sum(a["draws_per_item"] for a in arms) * item_count:
+        raise RunFault("arm plan does not sum: %r" % (plan,))
+    return plan
+
+
 def _check_free_disk(free_disk_gb, free_disk_basis):
     if isinstance(free_disk_gb, bool) or not isinstance(free_disk_gb, (int, float)):
         raise RunFault(
@@ -259,8 +421,9 @@ def _check_orders(orders):
 
 def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
                       free_disk_gb=_UNSET, free_disk_basis=_UNSET,
-                      ps_before=_UNSET, ps_after=_UNSET, canary=_UNSET,
-                      item_list_sha256=_UNSET, item_count=_UNSET, notes=None):
+                      free_disk_asof=_UNSET, ps_before=_UNSET, ps_after=_UNSET,
+                      canary=_UNSET, item_list_sha256=_UNSET, item_count=_UNSET,
+                      null_draws=_UNSET, notes=None, _now=None):
     """Assemble the rung header. Makes NO network calls. Every input required.
 
     `ps_before` is the start-of-rung read; `ps_after` is read AFTER the canary,
@@ -279,6 +442,11 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         _require(free_disk_gb, "free_disk_gb",
                  "gpu-servers.md requires it from the operator, never estimated."),
         free_disk_basis)
+    free_disk_asof, free_disk_age_s = _check_free_disk_asof(
+        _require(free_disk_asof, "free_disk_asof",
+                 "Ruling 14 item 4: the figure must be a FRESH read, and an age "
+                 "cannot be computed from prose."),
+        now_epoch=_now)
     ps_before = _check_ps(_require(
         ps_before, "ps_before", "/api/ps at the START of the rung, ruling 9 item 5."),
         "ps_before")
@@ -292,6 +460,10 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         "It pins WHICH 59 items the rung ran over.")
     item_count = _require(item_count, "item_count",
                           "The cell count is checked against it, not inferred.")
+    null_draws = _require(
+        null_draws, "null_draws",
+        "Ruling 14 item 2: the null arm's draws per item. An implicit number is "
+        "how the unmatched plan survived three documents.")
     if not isinstance(item_count, int) or isinstance(item_count, bool) or item_count <= 0:
         raise RunFault("item_count must be a positive int, got %r" % (item_count,))
 
@@ -308,6 +480,7 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
     realized = entry.get("context_length") if entry else None
     requested = client.num_ctx
     blocking = []
+    arm_plan = build_arm_plan(orders, item_count, null_draws, NULL_ARM_ORDER_INDEX)
     if not bal["balanced"]:
         blocking.append(
             "positional_imbalance: the %d orders do not put each label in each "
@@ -346,16 +519,22 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         "context_length_realized": realized,
         "context_length_matches": (realized == requested),
         "context_length_basis": cl_basis,
-        "context_length_gated": False,
+        "context_length_gated": True,
         "context_length_gate_note": (
-            "RECORDED, NOT GATED. A mismatch appears in `blocking` and sets "
-            "rung_may_start False for the advisor to rule on; it is not converted "
-            "into a local refusal, because whether this field reports the window "
-            "the server granted or the window the model was trained with has never "
-            "been read once on this host. A gate whose input semantics are "
-            "unverified refuses the wrong runs."),
+            "HARD REFUSAL, ruling 14 item 3 (Chris, 2026-11-15). A mismatch or "
+            "an absent field goes in `refusals`, and `enforce_rung_gate` raises on "
+            "it: realized must equal requested or the rung does not start. It was "
+            "recorded and not gated until 2026-11-14 because the field's semantics "
+            "had never been read on this host; the rung-1 canary read them -- 4096 "
+            "requested, 4096 realized, top-level, on a load this code made itself "
+            "with options.num_ctx sent explicitly -- and the gate rests on that "
+            "reading and on nothing else. One reading on one model is what licenses "
+            "it, and that is stated rather than implied."),
         "free_disk_gb": free_disk_gb,
         "free_disk_basis": free_disk_basis,
+        "free_disk_asof": free_disk_asof,
+        "free_disk_age_s": free_disk_age_s,
+        "free_disk_max_age_s": MAX_FREE_DISK_AGE_S,
         "free_disk_min_gb": MIN_FREE_DISK_GB,
         "free_disk_source": "operator-supplied; the Ollama API exposes no disk field",
         "ps_at_start": ps_before,
@@ -368,8 +547,12 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         "positional_balance": bal,
         "item_list_sha256": item_list_sha256,
         "item_count": item_count,
-        "cells_planned": len(orders) * item_count,
+        "arm_plan": arm_plan,
+        "cells_planned": arm_plan["cells_planned"],
+        "null_arm_order_index": NULL_ARM_ORDER_INDEX,
         "blocking": blocking,
+        "refusals": [b for b in blocking
+                     if b.split(":", 1)[0] in REFUSAL_CLASSES],
         "rung_may_start": not blocking,
         "notes": notes or [],
     }
@@ -380,7 +563,43 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         "item_list_sha256": item_list_sha256,
         "free_disk_gb": free_disk_gb,
         "free_disk_basis": free_disk_basis,
+        "free_disk_asof": free_disk_asof,
+        # Ruling 14 item 2: the arm plan is IN the hash. Without it a rung run
+        # with the null arm and one run without it hash identically -- the same
+        # defect `think` and `seed` were each already fixed for: a hash that does
+        # not move across a change in what is sent records nothing.
+        "arm_plan": json.dumps(arm_plan["arms"], sort_keys=True),
+        "cells_planned": arm_plan["cells_planned"],
     })
+    return header
+
+
+def enforce_rung_gate(header):
+    """Ruling 14 item 3: raise on a hard refusal. Call this AFTER writing.
+
+    Order matters and it is the whole design. The header is written first so that
+    a refused rung still leaves the record of what it refused and why; what a
+    refused rung must not leave behind is RESULTS, and it leaves none, because
+    this raises before the first cell.
+
+    A gate nobody calls is a flag with no consumer, which on this project is its
+    own named defect -- so this is called by the canary entry point and by the
+    runner, and the born-tests assert the refusal, not merely that the field was
+    populated.
+    """
+    if not isinstance(header, dict) or "refusals" not in header:
+        raise RunFault(
+            "enforce_rung_gate needs a header built by build_rung_header (no "
+            "`refusals` key in %r). A gate handed the wrong object would pass "
+            "every time." % (type(header),))
+    bad = header["refusals"]
+    if bad:
+        raise RunFault(
+            "RUNG REFUSED, %d hard refusal(s): %s\n"
+            "Ruling 14 item 3, Chris 2026-11-15: the realized context_length must "
+            "equal the requested num_ctx or the rung does not start. The header "
+            "has been written; no cell has run."
+            % (len(bad), " | ".join(bad)))
     return header
 
 
@@ -400,7 +619,11 @@ def write_header(header, path):
 # ends the run silently, and a partial run that printed no failure looks exactly
 # like a pass (this project has lost 40 assertions that way, twice).
 # ---------------------------------------------------------------------------
-EXPECTED_CHECKS = 46
+# 46 before ruling 14 (Chris, 2026-11-15); +39 for items 2, 3 and 4. The
+# constant is bumped DELIBERATELY, in the same commit as the checks it counts:
+# a count that is recomputed from the suite could not catch the thing it
+# exists for (an exception ending the run early and reading as a pass).
+EXPECTED_CHECKS = 85
 
 
 class _FakeClient(object):
@@ -443,6 +666,12 @@ def _ps(names, context_length=4096, field="name"):
             "resident_names": [m.get("name") for m in models]}
 
 
+def _fresh_asof(age_s=60):
+    """An ISO instant `age_s` seconds ago, with an explicit UTC offset."""
+    return (datetime.datetime.fromtimestamp(
+        time.time() - age_s, datetime.timezone.utc).isoformat())
+
+
 def _kw(**over):
     base = dict(rung="rung1-e4b-thinkoff", client=_FakeClient(),
                 orders=RUNG_ORDERS, free_disk_gb=67,
@@ -455,9 +684,54 @@ def _kw(**over):
                 ps_before=_ps(["someone-elses:70b"]),
                 ps_after=_ps(["gemma4:e4b"]),
                 canary=_ok_canary(), item_list_sha256="f5b91eac61fe4bda",
-                item_count=59)
+                item_count=59,
+                # The default must be FRESH, and it must be fresh in a way that
+                # does not rot: a literal timestamp here would pass today and
+                # refuse tomorrow, turning the whole suite red for a reason that
+                # has nothing to do with the code. Computed, and the staleness and
+                # future cases are passed explicitly by the checks that NAME them,
+                # so no check depends on the fixture being the special case.
+                free_disk_asof=_fresh_asof())
     base.update(over)
+    # null_draws DEFAULTS TO MATCHED, derived from whatever `orders` the caller
+    # ended up with -- so a check that varies k (the balance and subset checks
+    # do) does not trip the matched-arms refusal for a reason it is not about.
+    # The checks that NAME that refusal pass null_draws explicitly, which is the
+    # rule this suite has already learned twice: the fixture is the ordinary
+    # case, never the special case a check names.
+    #  may be a sentinel here (the check that names the unset-orders
+    # refusal passes one). A len() on it would raise TypeError from inside the
+    # FIXTURE, and an exception in a test helper ends the run instead of
+    # failing a check -- this suite has lost 40 assertions that way before.
+    _o = base["orders"]
+    base.setdefault("null_draws",
+                    len(_o) if isinstance(_o, (list, tuple)) else len(RUNG_ORDERS))
     return base
+
+
+def _iso_epoch(s):
+    """An ISO instant -> epoch seconds, for pinning `_now` in a check."""
+    return datetime.datetime.fromisoformat(
+        s.replace("Z", "+00:00")).timestamp()
+
+
+def _raises(name, names, fn, msg):
+    """A callable must raise RunFault AND say why.
+
+    Separate from `_refuses`, which builds a header. These check a function that
+    is handed an already-built header, and the message is required because a
+    refusal for the wrong reason is how a gate passes for free.
+    """
+    try:
+        fn()
+    except RunFault as e:
+        if msg not in str(e):
+            raise AssertionError(
+                "%s: raised, but the message does not contain %r: %s"
+                % (name, msg, e))
+        names.append(name)
+        return
+    raise AssertionError("%s: did NOT raise" % name)
 
 
 def _refuses(name, names, exc=RunFault, msg=None, **over):
@@ -545,13 +819,118 @@ def selftest():
     _refuses("item_count zero refuses", names, item_count=0)
 
 
+    # ---- ruling 14 item 4: the free-disk figure must be FRESH ----
+    _refuses("free_disk_asof unset refuses", names, msg="was not passed",
+             free_disk_asof=_UNSET)
+    _refuses("free_disk_asof blank refuses", names, free_disk_asof="   ")
+    _refuses("free_disk_asof non-ISO refuses", names,
+             free_disk_asof="yesterday afternoon", msg="not an ISO 8601")
+    _refuses("free_disk_asof WITHOUT an offset refuses", names,
+             free_disk_asof="2026-11-15T15:24:00", msg="no UTC offset")
+    _refuses("free_disk_asof over the age limit refuses", names,
+             free_disk_asof=_fresh_asof(MAX_FREE_DISK_AGE_S + 60),
+             msg="over the %d s freshness limit" % MAX_FREE_DISK_AGE_S)
+    _refuses("free_disk_asof ~7 h old -- the canary's own figure -- refuses", names,
+             free_disk_asof=_fresh_asof(7 * 3600), msg="freshness limit")
+    _refuses("free_disk_asof in the FUTURE beyond the skew refuses", names,
+             free_disk_asof=_fresh_asof(-(MAX_FREE_DISK_SKEW_S + 60)),
+             msg="in the FUTURE")
+    hf = build_rung_header(**_kw(free_disk_asof=_fresh_asof(90)))
+    assert 80 <= hf["free_disk_age_s"] <= 100, hf["free_disk_age_s"]
+    names.append("a fresh figure is accepted and its AGE is recorded, not just its pass")
+    assert hf["free_disk_max_age_s"] == MAX_FREE_DISK_AGE_S
+    names.append("the freshness limit the run was judged against is in the header")
+    hz = build_rung_header(**_kw(free_disk_asof=_fresh_asof(-30)))
+    assert hz["free_disk_age_s"] < 0
+    names.append("a small negative skew is accepted and recorded as negative, not clamped")
+    hl = build_rung_header(**_kw(free_disk_asof="2026-11-15T15:24:00-06:00",
+                                 _now=_iso_epoch("2026-11-15T15:30:00-06:00")))
+    assert hl["free_disk_age_s"] == 360.0, hl["free_disk_age_s"]
+    names.append("the age is computed across the OFFSET, not off the naive digits")
+    assert build_rung_header(**_kw(
+        free_disk_asof="2026-11-15T21:24:00Z",
+        _now=_iso_epoch("2026-11-15T15:30:00-06:00")))["free_disk_age_s"] == 360.0
+    names.append("a Z stamp and the same instant with an offset give the same age")
+
+    # ---- ruling 14 item 2: the arm plan ----
+    _refuses("null_draws unset refuses", names, msg="was not passed", null_draws=_UNSET)
+    _refuses("null_draws zero refuses", names, null_draws=0)
+    _refuses("null_draws bool refuses", names, null_draws=True)
+    _refuses("the LOCK's unmatched null (1 draw) is REFUSED", names,
+             null_draws=1, msg="approved MATCHED arms")
+    _refuses("an over-matched null (k+1) is refused too, not just an under-matched one",
+             names, null_draws=len(RUNG_ORDERS) + 1, msg="MATCHED arms")
+    ha = build_rung_header(**_kw())
+    assert ha["cells_planned"] == 944, ha["cells_planned"]
+    names.append("cells_planned is 944 -- ruling 14 item 2, NOT 472 and NOT 531")
+    assert ha["cells_planned"] == sum(a["cells"] for a in ha["arm_plan"]["arms"])
+    names.append("cells_planned is the SUM OVER ARMS, not k * item_count")
+    assert [a["arm"] for a in ha["arm_plan"]["arms"]] == ["order", "null"]
+    names.append("both arms are NAMED in the plan, so a plan with no null cannot "
+                 "present itself as a complete plan")
+    nullarm = [a for a in ha["arm_plan"]["arms"] if a["arm"] == "null"][0]
+    orderarm = [a for a in ha["arm_plan"]["arms"] if a["arm"] == "order"][0]
+    assert nullarm["draws_per_item"] == orderarm["draws_per_item"] == 8
+    names.append("the arms are MATCHED at 8 draws per item each")
+    assert nullarm["order_indices"] == [NULL_ARM_ORDER_INDEX] == [0]
+    names.append("the null arm sits at the PRE-REGISTERED order 0, from a constant")
+    assert ha["null_arm_order_index"] == 0
+    names.append("the null arm's order index is in the header, not only in the plan")
+    h4a = build_rung_header(**_kw(orders=orders8[:4], null_draws=4))
+    assert h4a["cells_planned"] == 4 * 59 + 4 * 59 == 472
+    names.append("k=4 gives a matched 472, so the ceiling rung's plan is matched too")
+    assert h4a["config"]["config_sha256"] != ha["config"]["config_sha256"]
+    names.append("a different arm plan MOVES config_sha256")
+    assert json.dumps(ha["arm_plan"]["arms"], sort_keys=True) == ha["config"]["arm_plan"]
+    names.append("the arm plan is INSIDE the config hash, not only beside it")
+
+    # ---- ruling 14 item 3: context_length is a hard refusal ----
+    assert ha["context_length_gated"] is True
+    names.append("context_length_gated is True -- the field says the gate is live")
+    assert ha["refusals"] == [] and ha["rung_may_start"] is True
+    names.append("a matching window produces NO refusal and the rung may start")
+    assert enforce_rung_gate(ha) is ha
+    names.append("enforce_rung_gate PASSES a clean header through unchanged")
+    hm = build_rung_header(**_kw(ps_after=_ps(["gemma4:e4b"], context_length=2048)))
+    assert len(hm["refusals"]) == 1 and hm["refusals"][0].startswith(
+        "context_length_mismatch"), hm["refusals"]
+    names.append("a realized window that differs from the requested one is a REFUSAL")
+    _raises("enforce_rung_gate RAISES on a context_length mismatch", names,
+            lambda: enforce_rung_gate(hm), "RUNG REFUSED")
+    _raises("the refusal names the ruling that licensed it", names,
+            lambda: enforce_rung_gate(hm), "Ruling 14 item 3")
+    hx = build_rung_header(**_kw(ps_after=_ps(["someone-elses:70b"])))
+    assert any(r.startswith("context_length_absent") for r in hx["refusals"])
+    names.append("the model NOT being resident after the canary is a refusal too")
+    _raises("enforce_rung_gate RAISES when the model was not resident", names,
+            lambda: enforce_rung_gate(hx), "RUNG REFUSED")
+    hn = build_rung_header(**_kw(ps_after=_ps(["gemma4:e4b"], context_length=None)))
+    assert any(r.startswith("context_length_absent") for r in hn["refusals"])
+    names.append("an ABSENT context_length field is a refusal, distinct from a mismatch")
+    hb = build_rung_header(**_kw(orders=orders8[:3], null_draws=3))
+    assert hb["blocking"] and hb["refusals"] == [], (hb["blocking"], hb["refusals"])
+    names.append("positional imbalance BLOCKS but does not REFUSE -- ruling 14 "
+                 "named context_length and a guard is not widened past its ruling")
+    assert enforce_rung_gate(hb) is hb
+    names.append("so enforce_rung_gate lets an imbalanced set through to the advisor")
+    _raises("enforce_rung_gate refuses an object that is not a header", names,
+            lambda: enforce_rung_gate({"blocking": []}), "no `refusals` key")
+
     # ---- the prompt sha, per order and per rung ----
     h8 = build_rung_header(**_kw(orders=orders8))
     shas = [p["prompt_sha256"] for p in h8["prompt_sha256_per_order"]]
     assert len(shas) == 8 and len(set(shas)) == 8, shas
     names.append("eight orders give eight DISTINCT per-order prompt shas")
-    assert h8["k"] == 8 and h8["cells_planned"] == 8 * 59
-    names.append("k and cells_planned come from the arguments, not a constant")
+    assert h8["k"] == 8
+    names.append("k comes from the arguments, not a constant")
+    # This check used to read "cells_planned == 8 * 59". Ruling 14 item 2
+    # (Chris, 2026-11-15) withdrew that plan: cells_planned is a SUM OVER
+    # NAMED ARMS, so the assertion has to be the decomposition. An assertion
+    # over the total alone would pass for a plan with no null arm in it.
+    assert h8["cells_planned"] == sum(a["cells"] for a in h8["arm_plan"]["arms"])
+    assert sorted(a["arm"] for a in h8["arm_plan"]["arms"]) == ["null", "order"]
+    assert h8["cells_planned"] == 8 * 59 + 8 * 59
+    names.append("cells_planned is the arm DECOMPOSITION at k=8, not k * item_count")
     h8r = build_rung_header(**_kw(orders=list(reversed(orders8))))
     assert h8r["prompt_sha256_rung"] == h8["prompt_sha256_rung"]
     names.append("the rung sha is over the SORTED set, so argument order cannot move it")
@@ -585,9 +964,17 @@ def selftest():
     h = build_rung_header(**_kw(ps_after=_ps(["gemma4:e4b-q4"])))
     assert h["context_length_realized"] is None
     names.append("a PREFIX of the requested tag does NOT match (no loose matching)")
-    assert h["context_length_gated"] is False and "RECORDED, NOT GATED" in h[
-        "context_length_gate_note"]
-    names.append("the header says in words that the context check is recorded, not gated")
+    # This check USED to assert the opposite: gated is False, the note says
+    # RECORDED, NOT GATED. Ruling 14 item 3 (Chris, 2026-11-15) made the
+    # context_length check a HARD REFUSAL, so a check pinned to the old
+    # behaviour fails the day the behaviour is fixed -- which is what it just
+    # did. It is rewritten to the new contract rather than deleted, so the
+    # words in the header are still asserted to match what the code does.
+    assert h["context_length_gated"] is True
+    assert "HARD REFUSAL" in h["context_length_gate_note"]
+    assert "ruling 14 item 3" in h["context_length_gate_note"].lower()
+    names.append("the header says IN WORDS that the context check is a hard "
+                 "refusal, and names the ruling that licensed it")
 
     # ---- the builder makes no network calls ----
     # Patched through globals(), NOT through `import rung_header as _self`. Run as
@@ -631,6 +1018,10 @@ def selftest():
     finally:
         _g["_get_json"] = real
 
+    assert len(set(names)) == len(names), (
+        "two checks share a name: %r -- a duplicate name means one of them is "
+        "not the check the count thinks it is"
+        % sorted(n for n in set(names) if names.count(n) > 1))
     assert len(names) == EXPECTED_CHECKS, (
         "ran %d checks, expected %d -- the count is asserted because an exception "
         "in a hand-rolled suite ends the run silently and a partial run looks like "

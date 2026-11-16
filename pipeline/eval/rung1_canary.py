@@ -32,7 +32,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from systemone_client import RunFault, _git_dirty, _git_head, code_repo_root, eval_out_root
 from rubric_chat import ChatClassifier, canary_thinking_off, CANARY_SENTENCE
-from rung_header import RUNG_ORDERS, build_rung_header, ps_snapshot, write_header
+from rung_header import (RUNG_ORDERS, build_rung_header, enforce_rung_gate,
+                         ps_snapshot, write_header)
 
 RUNG = "rung1-gemma4-e4b-thinkoff"
 ENDPOINT = "http://192.168.1.198:11434"   # B3 (LXC 116 on landinator, Vulkan)
@@ -44,6 +45,11 @@ SEED = 7
 THINK = False
 ITEM_LIST_SHA256 = "f5b91eac61fe4bda"
 ITEM_COUNT = 59
+# Ruling 14 item 2 (Chris, 2026-11-15): the null arm gets the SAME number of
+# draws as the order arm, all at RUNG_ORDERS[0]. 8 x 59 + 8 x 59 = 944 cells
+# per rung. Written here rather than defaulted inside the builder, because an
+# implicit number is how the unmatched 531-cell plan survived three documents.
+NULL_DRAWS = len(RUNG_ORDERS)
 
 
 def arg(name):
@@ -57,6 +63,11 @@ def arg(name):
                                   "or not at all.",
                 "--free-disk-basis": "Who measured it and when. A bare number with "
                                      "no as-of time reads as a live measurement.",
+                "--free-disk-asof": "The ISO instant the figure was read, WITH a "
+                                    "UTC offset. Ruling 14 item 4: it must be a "
+                                    "fresh read at rung start -- this canary's "
+                                    "own figure was ~7 hours old. A naive "
+                                    "timestamp is refused, not assumed.",
             }.get(flag, "")))
     i = sys.argv.index(flag)
     if i + 1 >= len(sys.argv):
@@ -67,6 +78,7 @@ def arg(name):
 def main():
     free_disk_gb = float(arg("free_disk_gb"))
     free_disk_basis = arg("free_disk_basis")
+    free_disk_asof = arg("free_disk_asof")
 
     repo = code_repo_root(__file__)
     dirty = _git_dirty(repo)
@@ -108,8 +120,10 @@ def main():
     header = build_rung_header(
         rung=RUNG, client=cl, orders=RUNG_ORDERS,
         free_disk_gb=free_disk_gb, free_disk_basis=free_disk_basis,
+        free_disk_asof=free_disk_asof,
         ps_before=ps_before, ps_after=ps_after, canary=canary,
         item_list_sha256=ITEM_LIST_SHA256, item_count=ITEM_COUNT,
+        null_draws=NULL_DRAWS,
         notes=["canary sentence: %s" % CANARY_SENTENCE,
                "num_predict=%d, seed=%d, think=%r" % (NUM_PREDICT, SEED, THINK),
                "git_head=%s git_dirty=%s" % (_git_head(repo)[:12], dirty),
@@ -119,8 +133,21 @@ def main():
         out_root, "rung1_header_%s.json" % stamp))
     print(json.dumps(header, indent=2, sort_keys=True))
     print("\nheader -> %s" % path)
-    print("rung_may_start=%r blocking=%r"
-          % (header["rung_may_start"], header["blocking"]))
+    print("rung_may_start=%r blocking=%r refusals=%r"
+          % (header["rung_may_start"], header["blocking"], header["refusals"]))
+    print("cells_planned=%d (%s)"
+          % (header["cells_planned"],
+             ", ".join("%s:%d" % (a["arm"], a["cells"])
+                       for a in header["arm_plan"]["arms"])))
+
+    # The gate fires AFTER the header is written and its path printed. A
+    # refused rung must leave no RESULTS; it must still leave its HEADER, or
+    # the refusal itself is unauditable. This is the gate's live caller today:
+    # a flag with no consumer is its own named defect, and `refusals` was a
+    # field nothing read until this line existed.
+    enforce_rung_gate(header)
+    print("gate: passed -- no hard refusals. (Still no cell ran: this is the "
+          "canary, not the rung.)")
 
 
 if __name__ == "__main__":
