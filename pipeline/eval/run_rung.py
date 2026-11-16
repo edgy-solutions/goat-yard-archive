@@ -68,14 +68,55 @@ from rung_header import (NULL_ARM_ORDER_INDEX, RUNG_ORDERS, build_rung_header,
                          tags_snapshot, ASOF_UNKNOWN,
                          write_header)
 
-RUNG = "rung1-gemma4-e4b-thinkoff"
 ENDPOINT = "http://192.168.1.198:11434"   # B3 (LXC 116 on landinator, Vulkan)
-MODEL = "gemma4:e4b"
 TEMPERATURE = 0.0
 NUM_CTX = 4096
 NUM_PREDICT = 64
 SEED = 7
-THINK = False
+
+# The rung registry. LOCK_ladder_20261114.md:188-191 names each rung model and
+# thinking state; this is that table. The runner RESOLVES the pair from a rung
+# id rather than accepting a --model string beside a --rung label: two free
+# inputs that can disagree is how a run_id ends up naming one model while the
+# request names another, and the id is what every artifact is filed under.
+#
+# Before 2026-11-16 the model and the rung were module CONSTANTS. Running rung 2
+# meant editing them, which makes the tree dirty at run time and every rung after
+# the first provisional by Chris own rule -- the edit that enables the run is the
+# edit that invalidates it.
+RUNGS = {
+    "rung1": {"model": "gemma4:e4b", "think": False},
+    "rung2": {"model": "gemma4:31b", "think": False},
+    "rung3": {"model": "qwen3.8:27b", "think": False},
+}
+
+# Rung 4, the CEILING (gemma4:31b with thinking ON), is deliberately ABSENT.
+# Chris ruling of 2026-11-16 item 3 defers it until rungs 2 and 3 report, and a
+# registry entry is a licence to spend 472 cells. Naming it refuses by the same
+# path an unknown id refuses, so the deferral is executable rather than a note.
+
+
+def rung_slug(rung_id, model, think):
+    """The run_id rung component, DERIVED from the pair it names.
+
+    A hand-written label can read thinkoff over a thinking run. This cannot:
+    the thinking state in the slug is the one that is sent.
+    """
+    return "%s-%s-think%s" % (rung_id, model.replace(":", "-").replace(".", "-"),
+                              "on" if think else "off")
+
+
+def resolve_rung(rung_id):
+    """Rung id -> {model, think, slug}. An unlisted id is refused, not run."""
+    spec = RUNGS.get(rung_id)
+    if spec is None:
+        raise RunFault(
+            "%r is not a rung this runner will run. The lock names %s. Rung 4, "
+            "the thinking-ON ceiling, is deferred by the ruling of 2026-11-16 "
+            "item 3 and is absent on purpose: a registry entry is a licence to "
+            "spend 472 cells." % (rung_id, ", ".join(sorted(RUNGS))))
+    return {"model": spec["model"], "think": spec["think"],
+            "slug": rung_slug(rung_id, spec["model"], spec["think"])}
 
 # The full digest, not the 16-char prefix. The prefix is what the header and the
 # lock quote; the verification compares the whole thing, because a prefix match is
@@ -117,6 +158,11 @@ UNPARSED = "unparsed"
 _TRAILING = " \t\r\n.,;:!?\"')]}*"
 
 ARG_HELP = {
+    "--rung": "Which rung to run: one of the ids in RUNGS, which resolves the "
+              "model and the thinking state from the lock table. There is no "
+              "--model flag on purpose -- a label and a model as separate "
+              "inputs can disagree, and the label is what the artifacts are "
+              "filed under.",
     "--items": "Path to ladder_items.json. The list is VERIFIED against "
                "ITEM_LIST_SHA256_FULL, not trusted -- the 59-item list behind "
                "the config hash lived only in a session temp directory until "
@@ -574,6 +620,13 @@ def summarise(rows, items):
 # ------------------------------------------------------------------------- the run
 
 def main():
+    # First, because it is the cheapest gate in the function: an unlisted rung
+    # id is refused before a file is opened or a socket is created.
+    rung_id = arg("rung")
+    spec = resolve_rung(rung_id)
+    print("rung: %s -> model %s, think %r"
+          % (rung_id, spec["model"], spec["think"]))
+
     items_path = arg("items")
     free_disk_gb = float(arg("free_disk_gb"))
     free_disk_basis = arg("free_disk_basis")
@@ -616,7 +669,7 @@ def main():
 
     out_root = eval_out_root(__file__)
     stamp = time.strftime("%Y%m%dT%H%M%S")
-    run_id = "laneA1-%s-%s" % (RUNG, stamp)
+    run_id = "laneA1-%s-%s" % (spec["slug"], stamp)
 
     ps_before = ps_snapshot(ENDPOINT)
     print("ps before: %d resident %r" % (ps_before["resident_count"],
@@ -633,11 +686,22 @@ def main():
              "UNCHANGED" if tags_diff["equal"] else "MOVED"))
     enforce_tags_invariant(tags_diff)
 
+    # The resolved model must be IN the library just read. The canary would
+    # discover an absent model one model call later; this costs nothing and
+    # names the model instead of reporting a status code from a request.
+    if spec["model"] not in tags_now["names"]:
+        raise RunFault(
+            "%s is not installed on %s. Present: %r. This runner does not "
+            "pull -- gpu-servers.md forbids pulling or creating models through "
+            "these endpoints, so an absent model is a refusal, not a download."
+            % (spec["model"], ENDPOINT, tags_now["names"]))
+
     client = ChatClassifier(
-        endpoint=ENDPOINT, model=MODEL, temperature=TEMPERATURE,
-        num_ctx=NUM_CTX, num_predict=NUM_PREDICT, think=THINK, seed=SEED,
-        repo=repo, run_id=run_id,
-        trace_path=os.path.join(out_root, "rung1_trace_%s.jsonl" % stamp))
+        endpoint=ENDPOINT, model=spec["model"], temperature=TEMPERATURE,
+        num_ctx=NUM_CTX, num_predict=NUM_PREDICT, think=spec["think"],
+        seed=SEED, repo=repo, run_id=run_id,
+        trace_path=os.path.join(out_root,
+                                "%s_trace_%s.jsonl" % (rung_id, stamp)))
 
     canary = canary_thinking_off(client)
     print("canary: %r" % canary)
@@ -647,7 +711,7 @@ def main():
                                         ps_after["resident_names"]))
 
     header = build_rung_header(
-        rung=RUNG, client=client, orders=RUNG_ORDERS,
+        rung=spec["slug"], client=client, orders=RUNG_ORDERS,
         free_disk_gb=free_disk_gb, free_disk_basis=free_disk_basis,
         free_disk_asof=free_disk_asof, free_disk_validity=free_disk_validity,
         tags_at_start=tags_now, tags_diff=tags_diff,
@@ -655,7 +719,8 @@ def main():
         item_list_sha256=ITEM_LIST_SHA256, item_count=ITEM_COUNT,
         null_draws=NULL_DRAWS,
         notes=["canary sentence: %s" % CANARY_SENTENCE,
-               "num_predict=%d, seed=%d, think=%r" % (NUM_PREDICT, SEED, THINK),
+               "num_predict=%d, seed=%d, think=%r"
+               % (NUM_PREDICT, SEED, spec["think"]),
                "git_head=%s git_dirty=%s" % (_git_head(repo)[:12], dirty),
                "item list VERIFIED from %s (sha recomputed, not trusted)" % items_path,
                "parse rule: addendum 2 §3, strict exact match; the client's looser "
@@ -665,7 +730,7 @@ def main():
                % (free_disk_validity, tags_baseline_path)])
 
     header_path = write_header(header, os.path.join(
-        out_root, "rung1_header_%s.json" % stamp))
+        out_root, "%s_header_%s.json" % (rung_id, stamp)))
     print("header -> %s" % header_path)
     print("cells_planned=%d (%s)"
           % (header["cells_planned"],
@@ -688,11 +753,11 @@ def main():
     rows = run_cells(client, items, plan, RUNG_ORDERS, on_progress=progress)
 
     summary = summarise(rows, items)
-    rows_path = os.path.join(out_root, "rung1_cells_%s.jsonl" % stamp)
+    rows_path = os.path.join(out_root, "%s_cells_%s.jsonl" % (rung_id, stamp))
     with io.open(rows_path, "w", encoding="utf-8") as fh:
         for r in rows:
             fh.write(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n")
-    res_path = os.path.join(out_root, "rung1_results_%s.json" % stamp)
+    res_path = os.path.join(out_root, "%s_results_%s.json" % (rung_id, stamp))
     with io.open(res_path, "w", encoding="utf-8") as fh:
         fh.write(json.dumps({"header": header, "summary": summary,
                              "run_id": run_id, "cells_path": rows_path},
@@ -750,7 +815,7 @@ def _raises(name, names, fn, msg):
 # Bumped DELIBERATELY, in the same commit as the checks it counts: a count
 # recomputed from the suite could not catch the thing it exists for (an
 # exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 55
+EXPECTED_CHECKS = 63
 
 
 def selftest():
@@ -942,6 +1007,39 @@ def selftest():
                  "rung still leaves its header")
     assert body.index("enforce_rung_gate(") < body.index("run_cells(")
     names.append("the gate fires BEFORE the first cell")
+
+    # ---- the rung registry: one input, resolved, ceiling still deferred ----
+    assert resolve_rung("rung1")["slug"] == "rung1-gemma4-e4b-thinkoff"
+    names.append("rung 1 resolves to the EXACT slug the executed rung 1 ran "
+                 "under, so the derivation cannot rename a run that happened")
+    _r2 = resolve_rung("rung2")
+    assert _r2["model"] == "gemma4:31b" and _r2["think"] is False
+    names.append("rung 2 resolves to the lock row: gemma4:31b, thinking off")
+    _r3 = resolve_rung("rung3")
+    assert _r3["model"] == "qwen3.8:27b" and _r3["think"] is False
+    names.append("rung 3 resolves to the lock row: qwen3.8:27b, thinking off")
+    _raises("an unlisted rung id refuses instead of running something", names,
+            lambda: resolve_rung("rung9"), "is not a rung")
+    _raises("rung 4, the thinking-ON ceiling, refuses while it is deferred",
+            names, lambda: resolve_rung("rung4"), "deferred")
+    assert rung_slug("rungX", "gemma4:31b", True).endswith("-thinkon")
+    names.append("the slug carries the thinking state that is SENT, so a "
+                 "thinking rung cannot be filed under thinkoff")
+    for _rid in RUNGS:
+        assert _rid.isalnum() and _rid == _rid.lower(), (
+            "rung id %r is not a bare lowercase alphanumeric token. The id "
+            "BECOMES a filename, so 'rung1 ' would write "
+            "'rung1 _cells_*.jsonl' while reading as rung1 to a human."
+            % (_rid,))
+    names.append("every rung id is a bare lowercase token -- the id becomes a "
+                 "filename, and a slug-uniqueness assert could not catch that: "
+                 "the slug embeds the id, so distinct keys are distinct slugs "
+                 "by construction and that check could never fail")
+    assert "rung1_" not in body, (
+        "main() still builds an output path from the literal 'rung1_'. Rung 2 "
+        "cells would land in a file whose NAME says rung 1.")
+    names.append("no output path in main() is the literal rung1_ -- every "
+                 "artifact is named for the rung that produced it")
 
     # ---- the item list is verified, not trusted ----
     _raises("a missing item list refuses", names,
