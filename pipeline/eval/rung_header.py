@@ -99,9 +99,41 @@ MAX_FREE_DISK_SKEW_S = 120
 # so it cannot be chosen after seeing which order behaved most conveniently.
 NULL_ARM_ORDER_INDEX = 0
 
+# Ruling of 2026-11-15 (overnight), Chris, item 5: "if Chris gave a
+# free-disk figure tonight, it is valid provided /api/tags on B3 shows the
+# same model list at rung start; record both."
+#
+# Two ways a free-disk figure can be valid, and the run says WHICH:
+#   "asof"            -- an instant is known, and MAX_FREE_DISK_AGE_S judges it.
+#   "tags-invariant"  -- no instant is known, and the figure rests on the
+#                        installed model list being unchanged at rung start.
+# The second is not a weaker version of the first, it is a different claim,
+# and it is recorded as one. Disk on B3 moves when models are pulled or
+# deleted: the library is 69.4 GB of the 74 GB used. An unchanged library is
+# therefore evidence ABOUT THE FIGURE, where a timestamp I invented for a
+# paste that carried none would be evidence about nothing.
+FREE_DISK_VALIDITIES = ("asof", "tags-invariant")
+
+# The sentinel a tags-invariant run passes for free_disk_asof. It is a
+# required, explicit statement that no read-instant is known -- not an empty
+# string, not None, and not a timestamp. A real stamp in this mode is
+# REFUSED (see _check_asof_for_validity): the mode exists for a figure whose
+# instant is unknown, never as a way around the age gate for one whose
+# instant is known.
+ASOF_UNKNOWN = "unknown-no-timestamp-in-source"
+
+# /api/tags carries a 64-char digest per model. The BASELINE this lane has
+# (gpu-servers.md, B3 library table, read 2026-11-14) recorded 16 characters
+# of each. So the comparison is over the 16-char prefix, and that is a WEAKER
+# claim than a full-digest match -- named here rather than implied. The full
+# observed digests go in the header, which is what a later baseline can be
+# ratified from; this code does not promote its own read to a baseline.
+TAGS_DIGEST_PREFIX = 16
+
 # Which `blocking` entries are hard refusals rather than advisory. Ruling 14 item
 # 3 named context_length and nothing else.
-REFUSAL_CLASSES = ("context_length_absent", "context_length_mismatch")
+REFUSAL_CLASSES = ("context_length_absent", "context_length_mismatch",
+                   "tags_changed")
 
 # The rung's eight presentations, exactly as the ladder lock section 3 fixes them:
 # two disjoint cyclic Latin squares, so each label appears in each of the four
@@ -284,8 +316,157 @@ def _check_free_disk_asof(free_disk_asof, now_epoch=None):
     return free_disk_asof.strip(), round(age, 1)
 
 
+def tags_snapshot(endpoint, timeout=30, now=None):
+    """GET /api/tags: the INSTALLED library. Fails loud, like ps_snapshot.
+
+    /api/ps is what is resident in VRAM; /api/tags is what is on disk. The
+    free-disk figure depends on the second and not the first, so the ruling's
+    "same model list" is read from here.
+    """
+    url = endpoint.rstrip("/") + "/api/tags"
+    try:
+        body = _get_json(url, timeout=timeout)
+    except Exception as e:
+        raise RunFault(
+            "cannot read %s (%s). The free-disk figure for this rung is valid "
+            "only while the installed library is unchanged, so a library that "
+            "cannot be read is a rung that does not start."
+            % (url, e.__class__.__name__))
+    if not isinstance(body, dict) or not isinstance(body.get("models"), list):
+        raise ShapeChanged(
+            "/api/tags at %s did not return {'models': [...]} (got keys %r)."
+            % (endpoint, sorted(body.keys()) if isinstance(body, dict) else type(body)))
+    models, total = [], 0
+    for m in body["models"]:
+        if not isinstance(m, dict):
+            raise ShapeChanged("/api/tags returned a non-dict entry: %r" % (m,))
+        name, digest = m.get("name"), m.get("digest")
+        if not name or not digest:
+            raise ShapeChanged(
+                "/api/tags entry carries no name or no digest: keys=%r. The "
+                "comparison is name -> digest; an entry missing either cannot "
+                "be compared, and skipping it would shrink the very list the "
+                "check is over." % (sorted(m.keys()),))
+        size = m.get("size")
+        total += size if isinstance(size, int) else 0
+        models.append({"name": name, "digest": digest,
+                       "digest16": digest[:TAGS_DIGEST_PREFIX],
+                       "size": size, "modified_at": m.get("modified_at")})
+    models.sort(key=lambda r: r["name"])
+    return {"endpoint": endpoint.rstrip("/"),
+            "read_at": now or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "models": models, "model_count": len(models),
+            "names": [r["name"] for r in models],
+            "library_bytes": total,
+            "library_gb": round(total / 1e9, 2)}
+
+
+def load_tags_baseline(path):
+    """The recorded library this rung's free-disk figure belongs to.
+
+    A required FILE, not a constant in this module: the baseline is an
+    operator record (gpu-servers.md), and a baseline the checking code also
+    carries would agree with itself by construction.
+    """
+    if not path or not os.path.isfile(path):
+        raise RunFault(
+            "tags baseline %r does not exist. The rung's free-disk figure is "
+            "valid only against a RECORDED library, so there is no default and "
+            "no skip." % (path,))
+    with io.open(path, "r", encoding="utf-8") as fh:
+        payload = json.load(fh)
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list) or not models:
+        raise RunFault(
+            "tags baseline %s has no non-empty `models` list. An empty baseline "
+            "would compare EQUAL to an empty library and pass a host with "
+            "nothing installed." % (path,))
+    rows = []
+    for m in models:
+        if not isinstance(m, dict) or not m.get("name") or not m.get("digest"):
+            raise RunFault(
+                "tags baseline entry %r needs both `name` and `digest`." % (m,))
+        rows.append({"name": m["name"],
+                     "digest16": m["digest"][:TAGS_DIGEST_PREFIX],
+                     "size_gb": m.get("size_gb")})
+    rows.sort(key=lambda r: r["name"])
+    return {"path": path, "models": rows, "model_count": len(rows),
+            "names": [r["name"] for r in rows],
+            "recorded": payload.get("recorded"),
+            "source": payload.get("source")}
+
+
+def compare_tags(baseline, observed):
+    """name -> digest prefix, both ways. Returns the DIFF, raises nothing."""
+    b = dict((r["name"], r["digest16"]) for r in baseline["models"])
+    o = dict((r["name"], r["digest16"]) for r in observed["models"])
+    added = sorted(set(o) - set(b))
+    removed = sorted(set(b) - set(o))
+    changed = sorted((n, b[n], o[n]) for n in (set(b) & set(o)) if b[n] != o[n])
+    return {"equal": not (added or removed or changed),
+            "added": added, "removed": removed,
+            "changed": [list(c) for c in changed],
+            "baseline_count": len(b), "observed_count": len(o),
+            "baseline_path": baseline.get("path"),
+            "baseline_recorded": baseline.get("recorded"),
+            "basis": ("name -> %d-char digest prefix; the baseline recorded "
+                      "16 characters, so this is a weaker claim than a "
+                      "full-digest match and is named as one"
+                      % TAGS_DIGEST_PREFIX)}
+
+
+def enforce_tags_invariant(diff):
+    """Raise unless the installed library is the one the figure belongs to.
+
+    Called BEFORE the canary: a library that has moved invalidates the disk
+    figure, and refusing after the canary would mean the refusal had already
+    cost a model call and another lane its resident model.
+    """
+    if not isinstance(diff, dict) or "equal" not in diff:
+        raise RunFault(
+            "enforce_tags_invariant needs a compare_tags() diff, got %r. A gate "
+            "handed the wrong object would pass every time." % (type(diff),))
+    if diff["equal"]:
+        return diff
+    raise RunFault(
+        "THE INSTALLED LIBRARY HAS MOVED since the baseline (%s, %s). "
+        "added=%r removed=%r changed=%r. Ruling of 2026-11-15 item 5: the "
+        "free-disk figure is valid provided /api/tags shows the same model "
+        "list at rung start. A pull or a delete is exactly what moves free "
+        "disk on this host, so the figure no longer describes the disk this "
+        "rung would start on. Get a fresh figure."
+        % (diff.get("baseline_path"), diff.get("baseline_recorded"),
+           diff["added"], diff["removed"], diff["changed"]))
+
+
+def _check_validity(validity):
+    if validity not in FREE_DISK_VALIDITIES:
+        raise RunFault(
+            "free_disk_validity %r is not one of %r. The run says on what "
+            "basis its disk figure is valid; it is not inferred from whether "
+            "the timestamp happened to parse." % (validity, FREE_DISK_VALIDITIES))
+    return validity
+
+
+def _check_asof_for_validity(free_disk_asof, validity, now_epoch=None):
+    """The age gate, or the explicit statement that no instant is known."""
+    _check_validity(validity)
+    if validity == "tags-invariant":
+        if (free_disk_asof or "").strip() != ASOF_UNKNOWN:
+            raise RunFault(
+                "validity is tags-invariant but free_disk_asof is %r, not the "
+                "sentinel %r. This mode is for a figure whose read-instant is "
+                "UNKNOWN. If you have an instant, pass --free-disk-validity "
+                "asof and let the %d s age gate judge it: a known instant "
+                "routed through this mode would be a way around that gate, "
+                "which is the opposite of what the ruling licensed."
+                % (free_disk_asof, ASOF_UNKNOWN, MAX_FREE_DISK_AGE_S))
+        return ASOF_UNKNOWN, None
+    return _check_free_disk_asof(free_disk_asof, now_epoch=now_epoch)
+
+
 def precheck_free_disk(free_disk_gb, free_disk_basis, free_disk_asof,
-                       now_epoch=None):
+                       validity=_UNSET, now_epoch=None):
     """Both free-disk refusals, callable BEFORE anything touches the server.
 
     STANDING LAW: a gate belongs at the earliest point its inputs exist. These
@@ -299,10 +480,19 @@ def precheck_free_disk(free_disk_gb, free_disk_basis, free_disk_asof,
     that call: the header is where the figure and its age are RECORDED, and a
     guard moved out of the recording path would leave the record ungated.
     """
+    if validity is _UNSET:
+        raise RunFault(
+            "free_disk_validity is required and has no default. The asof gate "
+            "and the tags invariant are different claims about the same "
+            "number, and a run that does not say which one it stands on has "
+            "made neither.")
+    validity = _check_validity(validity)
     fd = _check_free_disk(free_disk_gb, free_disk_basis)
-    iso, age = _check_free_disk_asof(free_disk_asof, now_epoch=now_epoch)
+    iso, age = _check_asof_for_validity(free_disk_asof, validity,
+                                        now_epoch=now_epoch)
     return {"free_disk_gb": fd, "free_disk_asof": iso,
-            "free_disk_age_s": age, "free_disk_basis": free_disk_basis}
+            "free_disk_age_s": age, "free_disk_basis": free_disk_basis,
+            "free_disk_validity": validity}
 
 
 def build_arm_plan(orders, item_count, null_draws, null_order_index):
@@ -444,7 +634,9 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
                       free_disk_gb=_UNSET, free_disk_basis=_UNSET,
                       free_disk_asof=_UNSET, ps_before=_UNSET, ps_after=_UNSET,
                       canary=_UNSET, item_list_sha256=_UNSET, item_count=_UNSET,
-                      null_draws=_UNSET, notes=None, _now=None):
+                      null_draws=_UNSET, free_disk_validity=_UNSET,
+                      tags_at_start=_UNSET, tags_diff=_UNSET,
+                      notes=None, _now=None):
     """Assemble the rung header. Makes NO network calls. Every input required.
 
     `ps_before` is the start-of-rung read; `ps_after` is read AFTER the canary,
@@ -463,11 +655,32 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         _require(free_disk_gb, "free_disk_gb",
                  "gpu-servers.md requires it from the operator, never estimated."),
         free_disk_basis)
-    free_disk_asof, free_disk_age_s = _check_free_disk_asof(
+    free_disk_validity = _check_validity(_require(
+        free_disk_validity, "free_disk_validity",
+        "Ruling of 2026-11-15 item 5: a header records WHICH basis its disk "
+        "figure stands on, because the two are different claims."))
+    free_disk_asof, free_disk_age_s = _check_asof_for_validity(
         _require(free_disk_asof, "free_disk_asof",
                  "Ruling 14 item 4: the figure must be a FRESH read, and an age "
                  "cannot be computed from prose."),
-        now_epoch=_now)
+        free_disk_validity, now_epoch=_now)
+    tags_at_start = _require(
+        tags_at_start, "tags_at_start",
+        "Ruling of 2026-11-15 item 5: RECORD BOTH. A rung whose header cannot "
+        "say what was installed cannot be judged later against the figure it "
+        "ran on.")
+    tags_diff = _require(
+        tags_diff, "tags_diff",
+        "The comparison against the baseline, not only the observed list: a "
+        "record of what was installed, with nothing it was compared to, "
+        "asserts nothing about the disk figure.")
+    if not isinstance(tags_at_start, dict) or "models" not in tags_at_start:
+        raise RunFault(
+            "tags_at_start must be a tags_snapshot() record, got %r."
+            % (type(tags_at_start),))
+    if not isinstance(tags_diff, dict) or "equal" not in tags_diff:
+        raise RunFault(
+            "tags_diff must be a compare_tags() diff, got %r." % (type(tags_diff),))
     ps_before = _check_ps(_require(
         ps_before, "ps_before", "/api/ps at the START of the rung, ruling 9 item 5."),
         "ps_before")
@@ -527,6 +740,15 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         cl_basis = "read from /api/ps %s after the canary" % (
             entry.get("context_length_from"),)
 
+    # Ruling of 2026-11-15 item 5. The runner also raises on this BEFORE the
+    # canary, which is where the model call is saved; this second net is in
+    # the RECORD, so a header can never say a rung may start while its own
+    # tags comparison says the library moved.
+    if not tags_diff["equal"]:
+        blocking.append(
+            "tags_changed: added=%r removed=%r changed=%r"
+            % (tags_diff["added"], tags_diff["removed"], tags_diff["changed"]))
+
     header = {
         "header": "rung",
         "rung": rung,
@@ -558,6 +780,16 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         "free_disk_max_age_s": MAX_FREE_DISK_AGE_S,
         "free_disk_min_gb": MIN_FREE_DISK_GB,
         "free_disk_source": "operator-supplied; the Ollama API exposes no disk field",
+        "free_disk_validity": free_disk_validity,
+        "free_disk_validity_note": (
+            "asof: an instant is known and the %d s age gate judged it. "
+            "tags-invariant: no instant is known, and the figure stands on "
+            "/api/tags being unchanged from the recorded baseline at rung "
+            "start -- ruling of 2026-11-15 item 5, Chris."
+            % MAX_FREE_DISK_AGE_S),
+        "tags_at_start": tags_at_start,
+        "tags_diff": tags_diff,
+        "tags_baseline_path": tags_diff.get("baseline_path"),
         "ps_at_start": ps_before,
         "ps_after_canary": ps_after,
         "canary": canary,
@@ -568,6 +800,7 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         "positional_balance": bal,
         "item_list_sha256": item_list_sha256,
         "item_count": item_count,
+        "library_gb": tags_at_start.get("library_gb"),
         "arm_plan": arm_plan,
         "cells_planned": arm_plan["cells_planned"],
         "null_arm_order_index": NULL_ARM_ORDER_INDEX,
@@ -585,6 +818,13 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         "free_disk_gb": free_disk_gb,
         "free_disk_basis": free_disk_basis,
         "free_disk_asof": free_disk_asof,
+        "free_disk_validity": free_disk_validity,
+        # The observed library, by name and digest prefix, is IN the hash: a
+        # rung that ran against a moved library must not hash identically to
+        # one that ran against the baseline.
+        "tags_at_start": json.dumps(
+            [[r["name"], r["digest16"]] for r in tags_at_start["models"]],
+            sort_keys=True),
         # Ruling 14 item 2: the arm plan is IN the hash. Without it a rung run
         # with the null arm and one run without it hash identically -- the same
         # defect `think` and `seed` were each already fixed for: a hash that does
@@ -640,11 +880,14 @@ def write_header(header, path):
 # ends the run silently, and a partial run that printed no failure looks exactly
 # like a pass (this project has lost 40 assertions that way, twice).
 # ---------------------------------------------------------------------------
-# 46 before ruling 14 (Chris, 2026-11-15); +39 for items 2, 3 and 4. The
+# 46 before ruling 14 (Chris, 2026-11-15); +39 for items 2, 3 and 4; +27 for
+# the tags invariant (ruling of 2026-11-15 overnight, item 5), of which 4
+# came from the mutation run reporting load_tags_baseline's guards unnamed.
+# The
 # constant is bumped DELIBERATELY, in the same commit as the checks it counts:
 # a count that is recomputed from the suite could not catch the thing it
 # exists for (an exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 90
+EXPECTED_CHECKS = 121
 
 
 class _FakeClient(object):
@@ -687,6 +930,38 @@ def _ps(names, context_length=4096, field="name"):
             "resident_names": [m.get("name") for m in models]}
 
 
+def _tags(pairs=None, now="t"):
+    """A tags_snapshot()-shaped record. Default = the gpu-servers.md baseline."""
+    pairs = _BASELINE_PAIRS if pairs is None else pairs
+    models = [{"name": n, "digest": d + "0" * 48, "digest16": d,
+               "size": 1000000000, "modified_at": "2026-11-14T00:00:00"}
+              for n, d in pairs]
+    models.sort(key=lambda r: r["name"])
+    return {"endpoint": "http://192.168.1.198:11434", "read_at": now,
+            "models": models, "model_count": len(models),
+            "names": [r["name"] for r in models],
+            "library_bytes": 1000000000 * len(models),
+            "library_gb": round(len(models), 2)}
+
+
+_BASELINE_PAIRS = [("clef-flash:9b", "73e026ff389b2846"),
+                   ("gemma4:31b", "17ba34c06c801ba2"),
+                   ("gemma4:e4b", "dc35e8d9c6061baa"),
+                   ("nimble:9b", "6aa3fde96874d5d9"),
+                   ("qwen3.8:27b", "aaee06c39dcf2437"),
+                   ("tev1:4b", "7954dce22bc6c29c")]
+
+
+def _base(pairs=None):
+    """A load_tags_baseline()-shaped record, without touching the disk."""
+    pairs = _BASELINE_PAIRS if pairs is None else pairs
+    rows = sorted(({"name": n, "digest16": d, "size_gb": 1.0}
+                   for n, d in pairs), key=lambda r: r["name"])
+    return {"path": "<fixture>", "models": rows, "model_count": len(rows),
+            "names": [r["name"] for r in rows],
+            "recorded": "2026-11-14", "source": "gpu-servers.md B3 library"}
+
+
 def _fresh_asof(age_s=60):
     """An ISO instant `age_s` seconds ago, with an explicit UTC offset."""
     return (datetime.datetime.fromtimestamp(
@@ -712,7 +987,13 @@ def _kw(**over):
                 # has nothing to do with the code. Computed, and the staleness and
                 # future cases are passed explicitly by the checks that NAME them,
                 # so no check depends on the fixture being the special case.
-                free_disk_asof=_fresh_asof())
+                free_disk_asof=_fresh_asof(),
+                # The ordinary case is a library that MATCHES its baseline,
+                # and an asof figure. The checks that name the tags refusal
+                # and the sentinel mode pass theirs explicitly.
+                free_disk_validity="asof",
+                tags_at_start=_tags(),
+                tags_diff=compare_tags(_base(), _tags()))
     base.update(over)
     # null_draws DEFAULTS TO MATCHED, derived from whatever `orders` the caller
     # ended up with -- so a check that varies k (the balance and subset checks
@@ -1009,6 +1290,9 @@ def selftest():
 
     def _boom(*a, **k):
         raise AssertionError("build_rung_header made a network call")
+
+    def _boom_rt(*a, **k):
+        raise IOError("unreachable")
     _g["_get_json"] = _boom
     try:
         build_rung_header(**_kw())
@@ -1036,25 +1320,186 @@ def selftest():
         assert snap["models"][0]["context_length"] == 8192
         assert snap["models"][0]["context_length_from"] == "details"
         names.append("ps_snapshot reads a NESTED context_length and records which place answered")
+        # ---- tags_snapshot: the library read, same fail-loud discipline ----
+        _g["_get_json"] = _boom_rt
+        try:
+            tags_snapshot("http://192.168.1.198:11434")
+            raise AssertionError("tags_snapshot did not fail loud")
+        except RunFault:
+            names.append("tags_snapshot FAILS LOUD on an unreadable endpoint -- an "
+                         "unreadable library is a rung that does not start")
+        _g["_get_json"] = lambda *a, **k: {"tags": []}
+        try:
+            tags_snapshot("http://192.168.1.198:11434")
+            raise AssertionError("tags_snapshot accepted a changed shape")
+        except ShapeChanged:
+            names.append("tags_snapshot refuses a body with no 'models' list")
+        _g["_get_json"] = lambda *a, **k: {"models": [{"name": "a:1", "size": 2}]}
+        try:
+            tags_snapshot("http://192.168.1.198:11434")
+            raise AssertionError("tags_snapshot accepted an entry with no digest")
+        except ShapeChanged:
+            names.append("tags_snapshot refuses an entry with NO DIGEST rather than "
+                         "skipping it -- a skip would shrink the compared list")
+        _g["_get_json"] = lambda *a, **k: {"models": [
+            {"name": "b:2", "digest": "b" * 64, "size": 2000000000},
+            {"name": "a:1", "digest": "a" * 64, "size": 1000000000}]}
+        snap = tags_snapshot("http://192.168.1.198:11434", now="T")
+        assert snap["names"] == ["a:1", "b:2"], snap["names"]
+        names.append("tags_snapshot SORTS by name, so the record does not depend "
+                     "on the order the server happened to list them in")
+        assert snap["library_bytes"] == 3000000000 and snap["library_gb"] == 3.0
+        assert snap["models"][0]["digest16"] == "a" * 16
+        names.append("tags_snapshot records the FULL digest and the prefix, and "
+                     "sums the library -- 69.4 GB of B3's 74 GB used is models")
     finally:
         _g["_get_json"] = real
 
     # ---- precheck_free_disk: the same two refusals, before the network ----
-    pre = precheck_free_disk(67.0, "Chris, measured now", _fresh_asof(30))
+    pre = precheck_free_disk(67.0, "Chris, measured now", _fresh_asof(30),
+                             validity="asof")
     assert pre["free_disk_gb"] == 67.0 and pre["free_disk_age_s"] <= 31
     names.append("precheck_free_disk accepts a fresh figure and returns its AGE")
     _raises("precheck refuses a figure under the 10 GB floor", names,
-            lambda: precheck_free_disk(5.0, "Chris", _fresh_asof(30)),
+            lambda: precheck_free_disk(5.0, "Chris", _fresh_asof(30), validity="asof"),
             "under the %d GB floor" % MIN_FREE_DISK_GB)
     _raises("precheck refuses a tz-NAIVE stamp before any network call", names,
-            lambda: precheck_free_disk(67.0, "Chris", "2026-11-15T12:00:00"),
+            lambda: precheck_free_disk(67.0, "Chris", "2026-11-15T12:00:00",
+                                       validity="asof"),
             "carries no UTC offset")
     _raises("precheck refuses a STALE figure before any network call", names,
-            lambda: precheck_free_disk(67.0, "Chris", _fresh_asof(99999)),
+            lambda: precheck_free_disk(67.0, "Chris", _fresh_asof(99999),
+                                       validity="asof"),
             "over the %d s freshness limit" % MAX_FREE_DISK_AGE_S)
     _raises("precheck refuses an empty basis", names,
-            lambda: precheck_free_disk(67.0, "  ", _fresh_asof(30)),
+            lambda: precheck_free_disk(67.0, "  ", _fresh_asof(30), validity="asof"),
             "non-empty string")
+
+    # ---- ruling of 2026-11-15 item 5: the tags invariant ----
+    _raises("precheck refuses an UNKNOWN validity rather than guessing one", names,
+            lambda: precheck_free_disk(67.0, "Chris", _fresh_asof(30),
+                                       validity="whatever"),
+            "is not one of")
+    _raises("precheck refuses a MISSING validity -- the basis is never defaulted",
+            names,
+            lambda: precheck_free_disk(67.0, "Chris", _fresh_asof(30)),
+            "free_disk_validity is required")
+    pre = precheck_free_disk(67.0, "Chris, df -h / pasted, no timestamp",
+                             ASOF_UNKNOWN, validity="tags-invariant")
+    assert pre["free_disk_age_s"] is None and pre["free_disk_asof"] == ASOF_UNKNOWN
+    names.append("tags-invariant mode records age None and the UNKNOWN sentinel "
+                 "-- it does not invent an instant for a paste that carried none")
+    assert pre["free_disk_validity"] == "tags-invariant"
+    names.append("the validity basis comes back from the precheck, so the caller "
+                 "records the claim it actually made")
+    _raises("tags-invariant REFUSES a real timestamp -- the mode is for an "
+            "unknown instant, not a way around the age gate", names,
+            lambda: precheck_free_disk(67.0, "Chris", _fresh_asof(99999),
+                                       validity="tags-invariant"),
+            "If you have an instant")
+    _raises("tags-invariant still refuses a figure under the 10 GB floor", names,
+            lambda: precheck_free_disk(5.0, "Chris", ASOF_UNKNOWN,
+                                       validity="tags-invariant"),
+            "under the %d GB floor" % MIN_FREE_DISK_GB)
+
+    assert compare_tags(_base(), _tags())["equal"] is True
+    names.append("an unchanged library compares EQUAL on the 16-char prefix basis")
+    d = compare_tags(_base(), _tags(_BASELINE_PAIRS + [("new:7b", "ffffffffffffffff")]))
+    assert d["equal"] is False and d["added"] == ["new:7b"]
+    names.append("a PULLED model is named in `added` -- a pull is what moves free "
+                 "disk on this host, which is what the figure rests on")
+    d = compare_tags(_base(), _tags(_BASELINE_PAIRS[:-1]))
+    assert d["equal"] is False and d["removed"] == ["tev1:4b"]
+    names.append("a DELETED model is named in `removed`, and a delete is caught "
+                 "even though it makes free disk LARGER, not smaller")
+    d = compare_tags(_base(), _tags([(n, ("0" * 16) if n == "gemma4:e4b" else g)
+                                     for n, g in _BASELINE_PAIRS]))
+    assert d["equal"] is False and d["changed"] == [["gemma4:e4b", "dc35e8d9c6061baa",
+                                                     "0" * 16]]
+    names.append("a RE-PULLED tag at the same name is caught by its DIGEST, both "
+                 "values reported, not by the name alone")
+    assert compare_tags(_base(), _tags())["basis"].startswith("name -> 16-char")
+    names.append("the diff NAMES its own basis as a prefix match, which is a "
+                 "weaker claim than a full-digest match")
+    _raises("enforce_tags_invariant RAISES on a moved library and says what moved",
+            names,
+            lambda: enforce_tags_invariant(compare_tags(_base(), _tags(_BASELINE_PAIRS[:-1]))),
+            "THE INSTALLED LIBRARY HAS MOVED")
+    _raises("enforce_tags_invariant refuses an object that is not a diff -- a "
+            "gate handed the wrong thing would pass every time", names,
+            lambda: enforce_tags_invariant({"models": []}),
+            "needs a compare_tags() diff")
+    assert enforce_tags_invariant(compare_tags(_base(), _tags()))["equal"] is True
+    names.append("enforce_tags_invariant PASSES an equal comparison through")
+
+    h7 = build_rung_header(**_kw(
+        tags_diff=compare_tags(_base(), _tags(_BASELINE_PAIRS[:-1]))))
+    assert any(b.startswith("tags_changed:") for b in h7["refusals"])
+    assert h7["rung_may_start"] is False
+    names.append("a MOVED library is a hard refusal in the header too, so a "
+                 "header cannot say the rung may start while its own "
+                 "comparison says the library moved")
+    _raises("enforce_rung_gate REFUSES that header -- the second net is a "
+            "gate, not a flag with no consumer", names,
+            lambda: enforce_rung_gate(h7), "RUNG REFUSED")
+    h5 = build_rung_header(**_kw(free_disk_validity="tags-invariant",
+                                 free_disk_asof=ASOF_UNKNOWN))
+    assert h5["free_disk_validity"] == "tags-invariant"
+    assert h5["free_disk_asof"] == ASOF_UNKNOWN and h5["free_disk_age_s"] is None
+    assert h5["rung_may_start"] is True
+    names.append("a tags-invariant header is startable with NO instant, and says "
+                 "in words which basis it stood on")
+    assert h5["tags_at_start"]["model_count"] == 6 and h5["tags_diff"]["equal"]
+    names.append("RECORD BOTH: the observed library AND its comparison are in the "
+                 "header, not only the figure they license")
+    h6 = build_rung_header(**_kw(
+        tags_at_start=_tags(_BASELINE_PAIRS[:-1]),
+        tags_diff=compare_tags(_base(_BASELINE_PAIRS[:-1]), _tags(_BASELINE_PAIRS[:-1]))))
+    assert (h6["config"]["config_sha256"]
+            != build_rung_header(**_kw())["config"]["config_sha256"])
+    names.append("the observed library is INSIDE config_sha256 -- a rung run "
+                 "against a different library cannot hash the same")
+    _raises("the header refuses a tags record that is not a snapshot", names,
+            lambda: build_rung_header(**_kw(tags_at_start={"nope": 1})),
+            "must be a tags_snapshot() record")
+    _raises("the header refuses a MISSING tags record -- record both is not "
+            "optional", names,
+            lambda: build_rung_header(**_kw(tags_at_start=_UNSET)),
+            "tags_at_start was not passed to build_rung_header")
+    # load_tags_baseline reads a FILE, so these three write one. The suite
+    # writes into the eval-out root, never the repo.
+    _bdir = eval_out_root(__file__)
+    _bad = os.path.join(_bdir, "_selftest_baseline_empty.json")
+    with io.open(_bad, "w", encoding="utf-8") as _fh:
+        _fh.write(u'{"models": []}')
+    _raises("load_tags_baseline refuses an EMPTY baseline -- an empty list "
+            "compares EQUAL to an empty library and would pass a host with "
+            "nothing installed", names,
+            lambda: load_tags_baseline(_bad), "no non-empty `models` list")
+    _raises("load_tags_baseline refuses a MISSING file rather than treating an "
+            "absent baseline as nothing to check", names,
+            lambda: load_tags_baseline(os.path.join(_bdir, "_no_such_baseline.json")),
+            "does not exist")
+    _bad2 = os.path.join(_bdir, "_selftest_baseline_nodigest.json")
+    with io.open(_bad2, "w", encoding="utf-8") as _fh:
+        _fh.write(u'{"models": [{"name": "a:1"}]}')
+    _raises("load_tags_baseline refuses an entry with no digest -- a name-only "
+            "baseline would compare equal to a re-pulled tag", names,
+            lambda: load_tags_baseline(_bad2), "needs both `name` and `digest`")
+    _good = os.path.join(_bdir, "_selftest_baseline_ok.json")
+    with io.open(_good, "w", encoding="utf-8") as _fh:
+        _fh.write(u'{"recorded": "r", "models": [{"name": "b:2", "digest": "%s"}, '
+                  u'{"name": "a:1", "digest": "%s"}]}' % ("b" * 64, "a" * 64))
+    _b = load_tags_baseline(_good)
+    assert _b["names"] == ["a:1", "b:2"] and _b["models"][0]["digest16"] == "a" * 16
+    names.append("load_tags_baseline sorts by name and truncates to the prefix "
+                 "the baseline table recorded, so the two sides compare like "
+                 "for like")
+
+    _raises("the header refuses an observed list with NO comparison behind it",
+            names,
+            lambda: build_rung_header(**_kw(tags_diff=_UNSET)),
+            "tags_diff was not passed to build_rung_header")
 
     assert len(set(names)) == len(names), (
         "two checks share a name: %r -- a duplicate name means one of them is "

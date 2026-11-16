@@ -63,7 +63,9 @@ from systemone_client import (RunFault, _git_dirty, _git_head, code_repo_root,
 from rubric_chat import (ChatClassifier, CANARY_SENTENCE, canary_thinking_off,
                          LABELS)
 from rung_header import (NULL_ARM_ORDER_INDEX, RUNG_ORDERS, build_rung_header,
-                         enforce_rung_gate, precheck_free_disk, ps_snapshot,
+                         compare_tags, enforce_rung_gate, enforce_tags_invariant,
+                         load_tags_baseline, precheck_free_disk, ps_snapshot,
+                         tags_snapshot, ASOF_UNKNOWN,
                          write_header)
 
 RUNG = "rung1-gemma4-e4b-thinkoff"
@@ -125,7 +127,16 @@ ARG_HELP = {
     "--free-disk-basis": "Who measured it and when, in words.",
     "--free-disk-asof": "The ISO instant the figure was read, WITH a UTC offset. "
                         "Ruling 14 item 4: a figure over the freshness limit is "
-                        "refused and a naive timestamp is refused, not assumed.",
+                        "refused and a naive timestamp is refused, not assumed. "
+                        "In tags-invariant mode, the literal sentinel "
+                        "'" + ASOF_UNKNOWN + "'.",
+    "--free-disk-validity": "asof | tags-invariant. Ruling of 2026-11-15 item 5: "
+                            "a figure with no read-instant is valid provided "
+                            "/api/tags shows the same model list at rung start. "
+                            "The basis is stated, never inferred.",
+    "--tags-baseline": "Path to the recorded /api/tags baseline this rung's disk "
+                       "figure belongs to. REQUIRED IN BOTH MODES: a pull since "
+                       "an asof figure was read would falsify that figure too.",
 }
 
 
@@ -567,14 +578,28 @@ def main():
     free_disk_gb = float(arg("free_disk_gb"))
     free_disk_basis = arg("free_disk_basis")
     free_disk_asof = arg("free_disk_asof")
+    free_disk_validity = arg("free_disk_validity")
+    tags_baseline_path = arg("tags_baseline")
+
+    # The baseline is a FILE READ, so it is gated here with the rest of the
+    # pre-network checks: a missing or empty baseline is found before B3 is
+    # touched, not after the canary has spent a model call.
+    baseline = load_tags_baseline(tags_baseline_path)
+    print("tags baseline: %d models from %s (recorded %s)"
+          % (baseline["model_count"], tags_baseline_path, baseline["recorded"]))
 
     # The free-disk refusals fire HERE, before ps_snapshot and before the
     # canary. A gate belongs at the earliest point its inputs exist, and these
     # three exist now: refused any later and a stale figure would already have
     # cost another lane its resident model and this rung a model call.
-    pre = precheck_free_disk(free_disk_gb, free_disk_basis, free_disk_asof)
-    print("free disk: %.1f GB, %.0f s old (basis: %s)"
-          % (pre["free_disk_gb"], pre["free_disk_age_s"], free_disk_basis))
+    pre = precheck_free_disk(free_disk_gb, free_disk_basis, free_disk_asof,
+                             validity=free_disk_validity)
+    age = pre["free_disk_age_s"]
+    print("free disk: %.1f GB, %s (basis: %s)"
+          % (pre["free_disk_gb"],
+             ("%.0f s old" % age) if age is not None
+             else "no read-instant; valid on the tags invariant",
+             free_disk_basis))
 
     repo = code_repo_root(__file__)
     dirty = _git_dirty(repo)
@@ -597,6 +622,17 @@ def main():
     print("ps before: %d resident %r" % (ps_before["resident_count"],
                                          ps_before["resident_names"]))
 
+    # Ruling of 2026-11-15 item 5. The library read, the comparison, and the
+    # refusal -- all three BEFORE the canary, because a library that has moved
+    # invalidates the disk figure this rung was authorised on, and a refusal
+    # that arrives after the canary has already cost a model call.
+    tags_now = tags_snapshot(ENDPOINT)
+    tags_diff = compare_tags(baseline, tags_now)
+    print("tags at start: %d models, %.2f GB installed; vs baseline: %s"
+          % (tags_now["model_count"], tags_now["library_gb"],
+             "UNCHANGED" if tags_diff["equal"] else "MOVED"))
+    enforce_tags_invariant(tags_diff)
+
     client = ChatClassifier(
         endpoint=ENDPOINT, model=MODEL, temperature=TEMPERATURE,
         num_ctx=NUM_CTX, num_predict=NUM_PREDICT, think=THINK, seed=SEED,
@@ -613,7 +649,8 @@ def main():
     header = build_rung_header(
         rung=RUNG, client=client, orders=RUNG_ORDERS,
         free_disk_gb=free_disk_gb, free_disk_basis=free_disk_basis,
-        free_disk_asof=free_disk_asof,
+        free_disk_asof=free_disk_asof, free_disk_validity=free_disk_validity,
+        tags_at_start=tags_now, tags_diff=tags_diff,
         ps_before=ps_before, ps_after=ps_after, canary=canary,
         item_list_sha256=ITEM_LIST_SHA256, item_count=ITEM_COUNT,
         null_draws=NULL_DRAWS,
@@ -623,7 +660,9 @@ def main():
                "item list VERIFIED from %s (sha recomputed, not trusted)" % items_path,
                "parse rule: addendum 2 §3, strict exact match; the client's looser "
                "extractor is recorded beside it and the disagreement counted",
-               "arms interleaved per item, so time is not what differs between them"])
+               "arms interleaved per item, so time is not what differs between them",
+               "free-disk validity: %s; library at start compared to %s"
+               % (free_disk_validity, tags_baseline_path)])
 
     header_path = write_header(header, os.path.join(
         out_root, "rung1_header_%s.json" % stamp))
@@ -711,7 +750,7 @@ def _raises(name, names, fn, msg):
 # Bumped DELIBERATELY, in the same commit as the checks it counts: a count
 # recomputed from the suite could not catch the thing it exists for (an
 # exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 52
+EXPECTED_CHECKS = 55
 
 
 def selftest():
@@ -876,19 +915,28 @@ def selftest():
     code = "\n".join(l.split("#")[0] for l in src.splitlines())
     body = code.split("def main(")[1].split("def selftest")[0]
     required = ("precheck_free_disk(", "ps_snapshot(", "canary_thinking_off(",
-                "write_header(", "enforce_rung_gate(", "run_cells(")
+                "write_header(", "enforce_rung_gate(", "run_cells(",
+                "load_tags_baseline(", "tags_snapshot(", "enforce_tags_invariant(")
     missing = [c for c in required if c not in body]
     assert not missing, (
         "main() does not call %r. Every ordering check below is a body.index() "
         "pair, and .index() on an absent call RAISES -- which ends a hand-rolled "
         "suite silently instead of failing a named check, so the liveness "
         "count has to cover every name the pairs use." % (missing,))
-    names.append("main() calls every one of the six stages the ordering checks "
+    names.append("main() calls every one of the nine stages the ordering checks "
                  "compare -- an absent call would ABORT the suite, not fail it")
     assert body.index("precheck_free_disk(") < body.index("ps_snapshot(")
     names.append("the free-disk gate fires BEFORE the first network call")
     assert body.index("precheck_free_disk(") < body.index("canary_thinking_off(")
     names.append("the free-disk gate fires BEFORE the canary spends a model call")
+    assert body.index("load_tags_baseline(") < body.index("ps_snapshot(")
+    names.append("the tags BASELINE is loaded before the first network call -- a "
+                 "missing baseline file is a file-system fault, found for free")
+    assert body.index("tags_snapshot(") < body.index("canary_thinking_off(")
+    names.append("the library is READ before the canary spends a model call")
+    assert body.index("enforce_tags_invariant(") < body.index("canary_thinking_off(")
+    names.append("a MOVED library refuses the rung before the canary, not after "
+                 "-- ruling of 2026-11-15 item 5 is a gate, not a note")
     assert body.index("write_header(") < body.index("enforce_rung_gate(")
     names.append("the header is WRITTEN before the gate refuses, so a refused "
                  "rung still leaves its header")
