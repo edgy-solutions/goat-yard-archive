@@ -69,7 +69,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from systemone_client import (RunFault, ShapeChanged, _get_json, _git_dirty,
-                              _git_head, code_repo_root, eval_out_root)
+                              _git_head, code_repo_root, eval_out_root,
+                              check_rate_floor, prompt_rate_tok_s)
 from rubric_chat import LABELS, build_rubric, _sha
 
 # gpu-servers.md, Chris: "A run started with under 10 GB free is refused."
@@ -494,6 +495,110 @@ def precheck_free_disk(free_disk_gb, free_disk_basis, free_disk_asof,
             "free_disk_age_s": age, "free_disk_basis": free_disk_basis,
             "free_disk_validity": validity}
 
+# ------------------------------------------------- the device witness
+# Chris 2026-11-22 item 3: "refuse unless a device probe shows a physical
+# GPU. Chris pastes the vulkaninfo line at the start of a session."
+#
+# The HTTP API has no device field -- /api/version returns a version,
+# /api/tags disk sizes, /api/ps model memory. So the device has exactly the
+# standing free disk has: it comes from the operator or not at all, it is a
+# required argument that fails loud when absent, never a default and never
+# an estimate.
+
+# A POSITIVE device type is required, not merely the absence of a known bad
+# name: a blocklist passes on the next rasterizer nobody has heard of.
+#
+# Matched against a SEPARATOR-NORMALISED copy of the witness, because
+# vulkaninfo prints `deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU` with
+# underscores while a human writes `discrete GPU` with a space. The first
+# version of this gate accepted the human paraphrase and refused the actual
+# probe output -- a gate on the summary of the evidence rather than on the
+# evidence. Both spellings are born-tested below.
+PHYSICAL_DEVICE_TOKENS = ("discrete gpu", "integrated gpu")
+
+
+def _normalise_device_line(s):
+    """Lowercase, and underscores/hyphens to spaces, so one token matches
+    both `PHYSICAL_DEVICE_TYPE_DISCRETE_GPU` and `discrete GPU`."""
+    return s.lower().replace("_", " ").replace("-", " ")
+
+# ...and the known bad names are refused as well, because "llvmpipe" has
+# appeared in a line that also said "GPU".
+SOFTWARE_RASTERIZERS = ("llvmpipe", "lavapipe", "softpipe", "swiftshader",
+                        "swrast")
+
+# Tighter than MAX_FREE_DISK_AGE_S, and for a different reason. The vzdump
+# of VM 206 runs every Saturday at 23:00 CST and claims the card; a witness
+# read on the Friday would have passed on every one of the eight llvmpipe
+# days. The witness bounds the START of the run and nothing more -- the
+# per-request rate floor in systemone_client is what bounds the rest of it.
+# POLICY, nothing computes it, moved on Chris's word.
+MAX_DEVICE_WITNESS_AGE_S = 3600
+
+
+def precheck_device_witness(device_witness, device_basis, device_asof,
+                            now_epoch=None):
+    """Refuse unless an operator-supplied probe shows a PHYSICAL GPU.
+
+    Returns the witness, its age, and the device type it matched, all three
+    for the record: a gate that records nothing leaves no way to see what it
+    passed on.
+
+    This gate cannot be derived from anything on the wire. That is the whole
+    reason it exists -- see the llvmpipe note in systemone_client: /api/ps
+    said "100.0% on GPU" for eight days while a CPU answered every request.
+    """
+    if not isinstance(device_witness, str) or not device_witness.strip():
+        raise RunFault(
+            "device_witness is required and has no default. Paste the "
+            "vulkaninfo line: the HTTP API exposes no device field, so this "
+            "comes from the operator or not at all.")
+    if not isinstance(device_basis, str) or not device_basis.strip():
+        raise RunFault(
+            "device_basis must be a non-empty string -- who read the probe "
+            "and on what host. An unattributed witness is a sentence, not "
+            "evidence.")
+    w = device_witness.strip()
+    low = _normalise_device_line(w)
+    bad = [r for r in SOFTWARE_RASTERIZERS if r in low]
+    if bad:
+        raise RunFault(
+            "device_witness names a SOFTWARE RASTERIZER (%s): %r. That is "
+            "the state this gate exists to refuse -- B3 served eight days "
+            "on llvmpipe at 1.21 tok/s with /api/ps reporting 100%% on GPU."
+            % (", ".join(bad), w[:200]))
+    hit = [t for t in PHYSICAL_DEVICE_TOKENS if t in low]
+    if not hit:
+        raise RunFault(
+            "device_witness does not state a physical device type. It must "
+            "contain one of %r (vulkaninfo prints deviceType). Got: %r. A "
+            "witness is refused for not SAYING the device, rather than "
+            "passed for not saying anything wrong."
+            % (list(PHYSICAL_DEVICE_TOKENS), w[:200]))
+    # _parse_asof's messages are written for free_disk_asof. Re-raised with
+    # the right field named: a bad device stamp reported as a disk problem
+    # sends the operator to the wrong gate.
+    try:
+        dt = _parse_asof(device_asof)
+    except RunFault as e:
+        raise RunFault(str(e).replace("free_disk_asof", "device_asof"))
+    now = time.time() if now_epoch is None else now_epoch
+    age = now - dt.timestamp()
+    if age < -MAX_FREE_DISK_SKEW_S:
+        raise RunFault(
+            "device_asof is %.0f s in the FUTURE (%s): a clock mismatch, not "
+            "a fresh probe." % (-age, device_asof))
+    if age > MAX_DEVICE_WITNESS_AGE_S:
+        raise RunFault(
+            "device_asof %s is %.0f s old, over the %d s limit. The card can "
+            "be claimed between a probe and a run: the vzdump of VM 206 took "
+            "it at 2026-11-14 23:00:06 CST and a witness read earlier that "
+            "day would have passed on every llvmpipe run that followed."
+            % (device_asof, age, MAX_DEVICE_WITNESS_AGE_S))
+    return {"device_witness": w, "device_basis": device_basis,
+            "device_asof": device_asof.strip(),
+            "device_age_s": round(age, 1), "device_type": hit[0]}
+
 
 def build_arm_plan(orders, item_count, null_draws, null_order_index):
     """Ruling 14 item 2: the cell plan, as a sum over NAMED arms.
@@ -887,7 +992,7 @@ def write_header(header, path):
 # constant is bumped DELIBERATELY, in the same commit as the checks it counts:
 # a count that is recomputed from the suite could not catch the thing it
 # exists for (an exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 121
+EXPECTED_CHECKS = 138
 
 
 class _FakeClient(object):
@@ -1374,6 +1479,78 @@ def selftest():
     _raises("precheck refuses an empty basis", names,
             lambda: precheck_free_disk(67.0, "  ", _fresh_asof(30), validity="asof"),
             "non-empty string")
+
+
+    # ---- precheck_device_witness: Chris 2026-11-22 item 3 ----
+    # Born-tested in BOTH directions. A gate asserted only on the happy
+    # path asserts that it does not crash, which is not what it is for.
+    # The RAW probe output, underscores and all. The first version of this
+    # gate refused exactly this string while accepting the prose summary.
+    GOOD = "GPU0: deviceName = AMD Radeon RX 7900 XT (RADV NAVI31), deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"
+    dev = precheck_device_witness(GOOD, "Chris, vulkaninfo on the LXC",
+                                  _fresh_asof(30))
+    assert dev["device_type"] == "discrete gpu" and dev["device_age_s"] <= 31
+    names.append("precheck_device_witness accepts RAW vulkaninfo output (PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) and records its AGE and the matched type")
+    dev2 = precheck_device_witness(
+        "AMD Radeon RX 7900 XT (RADV NAVI31), discrete GPU",
+        "Chris, pasted at session start", _fresh_asof(30))
+    assert dev2["device_type"] == "discrete gpu"
+    names.append("...and the spaced spelling a human pastes, so the gate is not a gate on one transcription")
+    _raises("the witness that was TRUE for eight days is refused by name", names,
+            lambda: precheck_device_witness(
+                "GPU0: deviceName = llvmpipe (LLVM 17.0.6, 256 bits), deviceType = PHYSICAL_DEVICE_TYPE_CPU",
+                "Chris", _fresh_asof(30)),
+            "SOFTWARE RASTERIZER")
+    _raises("a rasterizer is refused even in a line that also says GPU", names,
+            lambda: precheck_device_witness(
+                "GPU0: deviceName = llvmpipe, deviceType = DISCRETE_GPU",
+                "Chris", _fresh_asof(30)),
+            "SOFTWARE RASTERIZER")
+    _raises("a witness that states NO device type is refused, not passed", names,
+            lambda: precheck_device_witness("Vulkan 1.3.255", "Chris",
+                                            _fresh_asof(30)),
+            "does not state a physical device type")
+    _raises("an ABSENT witness is refused, never defaulted", names,
+            lambda: precheck_device_witness("", "Chris", _fresh_asof(30)),
+            "required and has no default")
+    _raises("an unattributed witness is refused", names,
+            lambda: precheck_device_witness(GOOD, "   ", _fresh_asof(30)),
+            "non-empty string")
+    _raises("a STALE witness is refused -- the card can go between probe and run", names,
+            lambda: precheck_device_witness(GOOD, "Chris", _fresh_asof(99999)),
+            "over the %d s limit" % MAX_DEVICE_WITNESS_AGE_S)
+    _raises("a tz-NAIVE witness stamp is refused", names,
+            lambda: precheck_device_witness(GOOD, "Chris",
+                                            "2026-11-22T12:00:00"),
+            "carries no UTC offset")
+
+    # ---- check_rate_floor: the floor must be able to discriminate ----
+    assert abs(check_rate_floor(18.1) - 18.1) < 1e-9
+    names.append("check_rate_floor accepts a value between the two measured modes")
+    _raises("a floor at the llvmpipe mode is refused: it gates nothing", names,
+            lambda: check_rate_floor(1.0), "gates nothing")
+    _raises("a floor above the slowest GPU reading is refused: it would abort a healthy rung", names,
+            lambda: check_rate_floor(400.0), "abort a healthy rung")
+    _raises("a non-numeric floor is refused", names,
+            lambda: check_rate_floor("fast"), "must be a number")
+
+    # ---- prompt_rate_tok_s: "no signal" is not "passed" ----
+    _r, _n, _why = prompt_rate_tok_s({"prompt_eval_count": 355,
+                                      "prompt_eval_duration": 738000000})
+    assert _why is None and 470 < _r < 490 and _n == 355
+    names.append("prompt_rate_tok_s computes the B4 reading (355 tok / 0.738 s = 481 tok/s)")
+    _r, _n, _why = prompt_rate_tok_s({"prompt_eval_count": 2,
+                                      "prompt_eval_duration": 1000})
+    assert _r is None and "sample floor" in _why
+    names.append("a cache hit yields NO rate and a stated reason, not a pass")
+    _r, _n, _why = prompt_rate_tok_s({"prompt_eval_count": 355,
+                                      "prompt_eval_duration": 0})
+    assert _r is None and "non-positive" in _why
+    names.append("a zero duration yields no rate instead of dividing by it")
+    _r, _n, _why = prompt_rate_tok_s({"prompt_eval_count": 355,
+                                      "prompt_eval_duration": 293000000000})
+    assert _r is not None and _r < 1.3
+    names.append("the LLVMPIPE reading (355 tok / 293 s) is computed, and is under every admissible floor")
 
     # ---- ruling of 2026-11-15 item 5: the tags invariant ----
     _raises("precheck refuses an UNKNOWN validity rather than guessing one", names,

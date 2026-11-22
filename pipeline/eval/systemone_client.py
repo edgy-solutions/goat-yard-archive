@@ -99,11 +99,101 @@ RETIRED_HOSTS = {
         "retired 2026-11-14. This address served TWO different machines in turn: "
         "the ai1 Thunderbolt eGPU host (died 11-12/13, enclosure failure, pciehp "
         "'Card present / No link') and then a Windows VM, which is now powered off. "
-        "Both are retired; the current endpoint is B3 at 192.168.1.198, "
+        "Both are retired; the current endpoint is B4 at 192.168.1.198, "
         "under its OWN id because ids are never reused. Any result produced "
         "against .100 belongs to "
         "one of two dead machines and is not comparable to .198."),
 }
+
+# ---------------------------------------------------------- rate floor
+# Chris 2026-11-22 item 3: "a per-request rate far below the measured GPU
+# rate aborts the rung."
+#
+# WHY A RATE AND NOT A RESIDENCY FLAG. B3 served eight days on llvmpipe, a
+# software rasterizer, and /api/ps reported `size_vram == size` and
+# "100.0% on GPU" throughout:
+#   llvmpipe  qwen3.8:27b  16.27 GB == 16.27 GB  100.0%    1.21 tok/s
+#   GPU       qwen3.8:27b  17.31 GB == 17.31 GB  100.0%     484 tok/s
+#   GPU       gemma4:31b    1.99 GB ==  1.99 GB  100.0%     278 tok/s
+# The first two differ by 400x with an identical flag, so a gate on that
+# flag passes in exactly the state it exists to catch. The third is a
+# 30.7B model reporting 1.99 GB resident while running at full speed, so
+# `size_vram` is not the trustworthy field either -- it reproduces the
+# same wrong number. The device appears in the server log and nowhere in
+# the HTTP API. What IS measurable per request is the token rate.
+
+# The two MEASURED modes a floor has to sit between. Both on .198, both
+# with the rung's own options, both on NOVEL 355-362 token prompts (the
+# cheap path on this host is an exact match with the immediately preceding
+# request, so a repeat reads as a GPU rate whatever the device):
+#   llvmpipe  1.21, 1.21, 1.25, 1.25 tok/s   2026-11-22 17:39-17:59Z
+#   GPU       269.5 ... 547.9 tok/s          2026-11-22 18:11-18:13Z
+# These bound what a floor can DISCRIMINATE. They are not the floor.
+RATE_LLVMPIPE_MAX_OBSERVED = 1.25
+RATE_GPU_MIN_OBSERVED = 269.5
+
+# Below this many prompt tokens a cell says nothing about the rate, so it
+# is counted as unmeasured rather than scored. Those cells are COUNTED and
+# reported: a gate that abstains without saying so is a gate that cannot
+# be seen to have fired on nothing.
+MIN_RATE_SAMPLE_TOKENS = 32
+
+
+def prompt_rate_tok_s(body):
+    """(rate, n_tokens, why) from one /api/chat body.
+
+    rate is None when the cell cannot speak to the rate, and `why` says
+    which reason -- never a bare None, because "no signal" and "slow" are
+    different findings and only one of them is a fault.
+    """
+    n = body.get("prompt_eval_count")
+    d = body.get("prompt_eval_duration")
+    if not isinstance(n, int) or isinstance(n, bool):
+        return None, None, "prompt_eval_count absent or not an int"
+    if n < MIN_RATE_SAMPLE_TOKENS:
+        return None, n, ("only %d prompt tokens, under the %d-token sample "
+                         "floor -- a cache hit or a trivial prompt"
+                         % (n, MIN_RATE_SAMPLE_TOKENS))
+    if not isinstance(d, (int, float)) or d <= 0:
+        return None, n, "prompt_eval_duration absent or non-positive"
+    return n / (d / 1e9), n, None
+
+
+def check_rate_floor(min_prompt_rate_tok_s):
+    """Validate the FLOOR, before a run leans on it.
+
+    A floor at or below the llvmpipe mode would never fire; a floor at or
+    above the slowest real GPU reading would abort every healthy request.
+    Either way the run would carry a gate that cannot discriminate while
+    reporting that it was gated, so the floor is checked against both
+    measured modes rather than merely being positive.
+
+    The VALUE is not chosen here. It is a required argument so that the
+    lock owns it: a threshold the code picks for itself is a threshold
+    nobody signed. For the record, the geometric midpoint of the two modes
+    is sqrt(1.21 * 269.5) = 18.1 tok/s -- geometric because the quantity is
+    ratio-scaled and the modes are 223x apart, which puts it ~15x clear of
+    both. Chris registers the number.
+    """
+    try:
+        f = float(min_prompt_rate_tok_s)
+    except (TypeError, ValueError):
+        raise RunFault("min_prompt_rate_tok_s must be a number, got %r"
+                       % (min_prompt_rate_tok_s,))
+    if not (f > RATE_LLVMPIPE_MAX_OBSERVED):
+        raise RunFault(
+            "a floor of %.3f tok/s is at or below the measured llvmpipe mode "
+            "(%.2f tok/s). It would have passed every cell of the eight-day "
+            "software-rasterizer window, so it gates nothing while reporting "
+            "that the run was gated."
+            % (f, RATE_LLVMPIPE_MAX_OBSERVED))
+    if not (f < RATE_GPU_MIN_OBSERVED):
+        raise RunFault(
+            "a floor of %.3f tok/s is at or above the SLOWEST measured GPU "
+            "rate (%.1f tok/s, gemma4:31b with 5 layers spilled to CPU). It "
+            "would abort a healthy rung on its canary."
+            % (f, RATE_GPU_MIN_OBSERVED))
+    return f
 
 # Endpoint IDs as gpu-servers.md numbers them, so a result can name its substrate.
 # Models MEASURED to take a route down. Not "slow", not "bad at the task" --
@@ -209,7 +299,17 @@ ENDPOINT_IDS = {
     # indistinguishable in every artifact that stores it, which storing hostport
     # makes detectable and never reusing the letter makes impossible. Both are
     # done. See gpu-servers.md, "RETIRED IDS -- NEVER REUSED".
-    "192.168.1.198:11434": "B3",  # LXC 116, Ubuntu 24.04, Vulkan, RX 7900 XT 20.0 GiB
+    # B4, not B3. Same container, same hostport, same Ollama -- and a
+    # NEW ID, because for eight days the requests were served by a
+    # SOFTWARE RASTERIZER. The card was bound to vfio-pci on the Proxmox
+    # host when the weekly vzdump of VM 206 claimed it at 2026-11-14
+    # 23:00:06 CST (= 2026-11-15T05:00:06Z; kernel log and task index,
+    # read by Chris), and it was restored 2026-11-22 ~12:00 CST. Prompt
+    # eval over that window: 1.21 tok/s, against 481-548 tok/s on the
+    # card -- 223x to 400x. /api/ps reported size_vram == size, "100.0%
+    # on GPU", in BOTH states. Runs inside the window are labelled
+    # "B3 on llvmpipe" and rung 1 of 2026-11-15 is one of them.
+    "192.168.1.198:11434": "B4",  # LXC 116, Ubuntu 24.04, Vulkan, RX 7900 XT 20.0 GiB
     "192.168.1.169:11434": "C",
     "192.168.1.169:11435": "D",
 }
@@ -784,8 +884,8 @@ if __name__ == "__main__":
     # B's address lives in ENDPOINT_IDS and nowhere else. The label "B" has
     # named three machines; a second copy of the address in this file is a
     # second thing to forget to move.
-    _b = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "B3")
-    assert len(_b) == 1, "ENDPOINT_IDS must label exactly one host B3: %r" % (_b,)
+    _b = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "B4")
+    assert len(_b) == 1, "ENDPOINT_IDS must label exactly one host B4: %r" % (_b,)
     B_URL = "http://" + _b[0]
     REPO = r"C:\Users\cnogr\git\goat-yard-archive"
     say("")
@@ -851,7 +951,7 @@ if __name__ == "__main__":
     cfg = b.config_hash(extra={"purpose": "layer3-attribution-classifier-bakeoff"})
     for k in sorted(cfg):
         say("   %-22s %s" % (k, cfg[k]))
-    assert cfg["endpoint_id"] == "B3"
+    assert cfg["endpoint_id"] == "B4"
     assert cfg["ollama_version"] == "0.40.16", cfg["ollama_version"]
     say("")
 

@@ -55,6 +55,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # The guards live in one module and are imported, never re-typed. A second copy of
 # a refusal list is a second thing to forget to update.
 from systemone_client import (ENDPOINT_IDS, ROUTE_CRASHERS, EndpointRefused,
+                             MIN_RATE_SAMPLE_TOKENS, check_rate_floor,
+                             prompt_rate_tok_s,
                               ModelIneligible, RunFault, ShapeChanged,
                               _check_endpoint, _get_json, _git_dirty, _git_head,
                               _post, code_repo_root, eval_out_root)
@@ -256,7 +258,8 @@ class ChatClassifier(object):
 
     def __init__(self, endpoint, model, temperature, num_ctx=None,
                  num_predict=None, repo=None, timeout=300, trace_path=None,
-                 run_id=None, think=None, seed=_UNSET):
+                 run_id=None, think=None, seed=_UNSET,
+                 min_prompt_rate=_UNSET):
         # The fault trace is a SEPARATE artifact from the results, appended as the
         # run goes. "A run-level fault writes nothing" is a rule about DATA -- a
         # partial result set must never be spliced -- and it was over-applied: the
@@ -386,6 +389,37 @@ class ChatClassifier(object):
             raise ModelIneligible(
                 "%s on endpoint %s (%s) is REFUSED: %s"
                 % (model, self.endpoint_id, self.hostport, crasher))
+
+        # ---- min_prompt_rate: Chris 2026-11-22 item 3 ----
+        # Required and never defaulted, for the reason temperature, num_ctx
+        # and repo are: this is the ONLY gate that can see a software
+        # rasterizer. /api/ps reported "100.0% on GPU" through eight days of
+        # llvmpipe at 1.21 tok/s, so a client constructed without a floor is
+        # a client that cannot tell the card from the CPU, and a default here
+        # would be a number nobody signed, applied silently.
+        #
+        # LAST in __init__, and that position is load-bearing in two
+        # directions. Downward: every requirement above is tested by a call
+        # site that omits one argument and expects a RunFault, and most of
+        # those catch the exception bare -- a new refusal placed earlier
+        # makes them pass for THIS reason instead of the one they name, which
+        # is how a suite goes green while testing nothing. Upward: the
+        # ROUTE_CRASHERS refusal stays ahead of it, because that one is about
+        # damage to the host and this one is only about whether the run would
+        # be valid. The dedicated check asserts the message text, so this one
+        # cannot pass for someone else's reason either.
+        if min_prompt_rate is _UNSET:
+            raise RunFault(
+                "min_prompt_rate is required and has no default. It is the only\n"
+                "witness to the DEVICE this endpoint is using: /api/ps reports\n"
+                "size_vram == size and '100%% on GPU' on a software rasterizer\n"
+                "too, and B3 served eight days that way at 1.21 tok/s. The\n"
+                "value is registered in the run lock, not defaulted here.")
+        self.min_prompt_rate = check_rate_floor(min_prompt_rate)
+        # Counted, not inferred at the end: cells the gate could not score.
+        self.rate_measured = 0
+        self.rate_unmeasured = 0
+        self.rate_min_seen = None
 
     def version(self):
         if self._version is None:
@@ -547,6 +581,13 @@ class ChatClassifier(object):
                 # and it was the one term not written down.
                 "prompt_eval_duration", "eval_duration",
                 "total_duration",
+                # The gate's own reading, per cell, recorded whether it
+                # passed or not: a floor that records nothing leaves no way
+                # to see how close a passing run was to the edge, and no way
+                # to tell a run that was never measured from one that was.
+                # None with a reason in prompt_rate_basis means the cell
+                # could not speak to the rate -- a cache hit, not a pass.
+                "prompt_rate_tok_s", "prompt_rate_basis",
                 "retries", "fault")
 
     def _row(self, **fields):
@@ -647,6 +688,31 @@ class ChatClassifier(object):
                               json.dumps(body)[:300]))
         self.consecutive_failures = 0
 
+        # ---- the rate gate (Chris 2026-11-22 item 3) ----
+        # BEFORE the body is interpreted. A label computed on a software
+        # rasterizer is not a slow label, it is a label from a different
+        # machine, and rung 1's 944 results are void for that reason rather
+        # than merely expensive. So this raises RunFault -- a run-level
+        # abort that writes nothing -- and never an item row.
+        rate, rate_n, rate_why = prompt_rate_tok_s(body)
+        if rate is None:
+            self.rate_unmeasured += 1
+        else:
+            self.rate_measured += 1
+            if self.rate_min_seen is None or rate < self.rate_min_seen:
+                self.rate_min_seen = rate
+            if rate < self.min_prompt_rate:
+                raise RunFault(
+                    "prompt eval ran at %.2f tok/s (%d tokens) on %s/%s, under "
+                    "the %.2f tok/s floor. The measured GPU rates on this "
+                    "endpoint are 269.5-547.9 tok/s and the measured llvmpipe "
+                    "rate is 1.21 tok/s, so this is most likely NOT RUNNING ON "
+                    "THE CARD -- check that the vzdump of VM 206 has not "
+                    "claimed it again (it fires every Saturday 23:00 CST). The "
+                    "run is invalid; rerun from the top, never splice."
+                    % (rate, rate_n, self.endpoint_id, self.model,
+                       self.min_prompt_rate))
+
         msg = body.get("message")
         if not isinstance(msg, dict) or "content" not in msg:
             raise ShapeChanged("no message.content in /api/chat response: keys=%r"
@@ -689,6 +755,10 @@ class ChatClassifier(object):
             prompt_eval_duration=body.get("prompt_eval_duration"),
             eval_duration=body.get("eval_duration"),
             total_duration=body.get("total_duration"),
+            # The gate's reading for THIS cell. Exactly one of the two is
+            # set: a rate, or the reason there is none.
+            prompt_rate_tok_s=(round(rate, 3) if rate is not None else None),
+            prompt_rate_basis=rate_why,
         )
 
 
@@ -997,7 +1067,7 @@ def _check_transport_fault(check):
           "transport fault" in ((body or {}).get("error") or ""))
 
 
-EXPECTED_CHECKS = 108
+EXPECTED_CHECKS = 111
 
 
 def selftest():
@@ -1015,9 +1085,9 @@ def selftest():
     # places; when B moved, those lines would have gone on testing a dead host while
     # appearing to test B. Deriving it means the next relocation retargets the suite
     # or fails loudly, instead of passing against nothing.
-    _b_hostports = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "B3")
+    _b_hostports = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "B4")
     assert len(_b_hostports) == 1, \
-        "ENDPOINT_IDS must label exactly one host B3, found %r" % (_b_hostports,)
+        "ENDPOINT_IDS must label exactly one host B4, found %r" % (_b_hostports,)
     B_HOSTPORT = _b_hostports[0]
     B_URL = "http://" + B_HOSTPORT
     _d_hostports = sorted(hp for hp, lab in ENDPOINT_IDS.items() if lab == "D")
@@ -1036,6 +1106,10 @@ def selftest():
         kw.setdefault("seed", None)
         kw.setdefault("repo", SELFTEST_REPO)
         kw.setdefault("run_id", "selftest")
+        # The floor CC supplies is the geometric midpoint of the two measured
+        # modes (sqrt(1.21 * 269.5)); the dedicated checks below call the
+        # constructor directly to prove the requirement is live.
+        kw.setdefault("min_prompt_rate", 18.1)
         return ChatClassifier(endpoint, model, temperature, **kw)
 
     _b_crashers = sorted(ROUTE_CRASHERS.get(B_HOSTPORT, {}))
@@ -1249,7 +1323,7 @@ def selftest():
     ck("trace appends one line per attempt", len(lines) == 2)
     ck("trace records the attempt number and endpoint",
        [l["attempt"] for l in lines] == [1, 2]
-       and all(l["endpoint_id"] == "B3" for l in lines))
+       and all(l["endpoint_id"] == "B4" for l in lines))
     # The endpoint LABEL is a role: it has named three machines, and a stale row
     # from a retired one is field-identical to a live row without these two.
     ck("every trace row carries hostport and run_id",
@@ -1299,6 +1373,33 @@ def selftest():
         ck("num_ctx must be a positive int", False)
     except RunFault:
         ck("num_ctx must be a positive int", True)
+
+    # -- min_prompt_rate is required too (Chris 2026-11-22 item 3) -------------
+    # Asserts the MESSAGE, not merely that something was raised: this check
+    # sits last in the constructor precisely so the others keep failing for
+    # their own reasons, and a bare `except RunFault` here would be the same
+    # mistake in the other direction.
+    try:
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096,
+                       num_predict=3072, think=True, seed=None,
+                       repo=SELFTEST_REPO, run_id="selftest")
+        ck("min_prompt_rate must be explicit", False)
+    except RunFault as e:
+        ck("min_prompt_rate must be explicit, and says so by name",
+           "min_prompt_rate is required" in str(e))
+    try:
+        ChatClassifier(B_URL, NONCRASHER_B, 0.0, num_ctx=4096,
+                       num_predict=3072, think=True, seed=None,
+                       min_prompt_rate=1.0,
+                       repo=SELFTEST_REPO, run_id="selftest")
+        ck("a floor inside the llvmpipe mode is refused at construction", False)
+    except RunFault as e:
+        ck("a floor inside the llvmpipe mode is refused at construction",
+           "gates nothing" in str(e))
+    _mr = CC(B_URL, NONCRASHER_B, 0.0, min_prompt_rate=42.0)
+    ck("the floor is carried on the instance, with the counters zeroed",
+       _mr.min_prompt_rate == 42.0 and _mr.rate_measured == 0
+       and _mr.rate_unmeasured == 0 and _mr.rate_min_seen is None)
 
     # -- num_ctx reaches the record --------------------------------------------
     _c = CC(B_URL, NONCRASHER_B, 0.0, num_ctx=8192)
@@ -1372,8 +1473,8 @@ def selftest():
     # WHICH label, which is what the 2026-11-14 ruling is about: "B" named the
     # Thunderbolt enclosure on ai1 and then the Windows VM at .100, so a result
     # stored under the bare letter cannot say which machine produced it.
-    ck("ENDPOINT_IDS labels .198 as B3, a letter that has never named another host",
-       ENDPOINT_IDS.get(B_HOSTPORT) == "B3")
+    ck("ENDPOINT_IDS labels .198 as B4, a letter that has never named another host",
+       ENDPOINT_IDS.get(B_HOSTPORT) == "B4")
 
     # -- the crasher table is keyed by machine, not by label -------------------
     # A bare label key is the defect this guard had: it matches nothing after a

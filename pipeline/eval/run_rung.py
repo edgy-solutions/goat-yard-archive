@@ -65,10 +65,14 @@ from rubric_chat import (ChatClassifier, CANARY_SENTENCE, canary_thinking_off,
 from rung_header import (NULL_ARM_ORDER_INDEX, RUNG_ORDERS, build_rung_header,
                          compare_tags, enforce_rung_gate, enforce_tags_invariant,
                          load_tags_baseline, precheck_free_disk, ps_snapshot,
+                         precheck_device_witness, check_rate_floor,
                          tags_snapshot, ASOF_UNKNOWN,
                          write_header)
 
-ENDPOINT = "http://192.168.1.198:11434"   # B3 (LXC 116 on landinator, Vulkan)
+ENDPOINT = "http://192.168.1.198:11434"   # B4 (LXC 116 on landinator, Vulkan)
+# B4, not B3: the card was bound to vfio-pci on the Proxmox host from
+# 2026-11-14 23:00:06 CST to 2026-11-22 ~12:00 CST and Ollama ran on
+# llvmpipe. Rung 1 of 2026-11-15 is inside that window. See gpu-servers.md.
 TEMPERATURE = 0.0
 NUM_CTX = 4096
 NUM_PREDICT = 64
@@ -183,6 +187,21 @@ ARG_HELP = {
     "--tags-baseline": "Path to the recorded /api/tags baseline this rung's disk "
                        "figure belongs to. REQUIRED IN BOTH MODES: a pull since "
                        "an asof figure was read would falsify that figure too.",
+    "--device-witness": "Chris 2026-11-22 item 3: the vulkaninfo line, pasted. "
+                        "The HTTP API exposes no device field, so the device "
+                        "comes from the operator or not at all. B3 served eight "
+                        "days on llvmpipe at 1.21 tok/s with /api/ps reporting "
+                        "100%% on GPU, so no on-the-wire check can replace it.",
+    "--device-basis": "Who read the probe, and on what host, in words.",
+    "--device-asof": "The ISO instant the probe was read, WITH a UTC offset. "
+                     "Limit is tighter than free disk: the vzdump of VM 206 "
+                     "claims the card every Saturday 23:00 CST, so a witness "
+                     "from earlier in the day proves nothing about now.",
+    "--min-prompt-rate": "Chris 2026-11-22 item 3: the per-request prompt-eval "
+                         "floor in tok/s. Below it the rung ABORTS. Registered "
+                         "in the lock, never defaulted here. Measured modes: "
+                         "llvmpipe 1.21-1.25, GPU 269.5-547.9; the geometric "
+                         "midpoint is 18.1 tok/s.",
 }
 
 
@@ -639,6 +658,23 @@ def main():
     free_disk_asof = arg("free_disk_asof")
     free_disk_validity = arg("free_disk_validity")
     tags_baseline_path = arg("tags_baseline")
+    device_witness = arg("device_witness")
+    device_basis = arg("device_basis")
+    device_asof = arg("device_asof")
+    min_prompt_rate = check_rate_floor(arg("min_prompt_rate"))
+
+    # Chris 2026-11-22 item 3, and FIRST of the gates for the same reason the
+    # free-disk one moved here: its inputs exist as soon as the command line
+    # is parsed, and it is the only gate that can see a software rasterizer.
+    # /api/ps reported size_vram == size and "100.0% on GPU" through eight
+    # days of llvmpipe, so a run that reaches the network before checking the
+    # device has already spent another lane's resident model to learn nothing.
+    dev = precheck_device_witness(device_witness, device_basis, device_asof)
+    print("device: %s (%s, %.0f s old, basis: %s)"
+          % (dev["device_type"], dev["device_witness"][:60],
+             dev["device_age_s"], dev["device_basis"]))
+    print("rate floor: %.2f tok/s per request; below it the rung aborts"
+          % min_prompt_rate)
 
     # The baseline is a FILE READ, so it is gated here with the rest of the
     # pre-network checks: a missing or empty baseline is found before B3 is
@@ -706,6 +742,7 @@ def main():
         endpoint=ENDPOINT, model=spec["model"], temperature=TEMPERATURE,
         num_ctx=NUM_CTX, num_predict=NUM_PREDICT, think=spec["think"],
         seed=SEED, repo=repo, run_id=run_id,
+        min_prompt_rate=min_prompt_rate,
         trace_path=os.path.join(out_root,
                                 "%s_trace_%s.jsonl" % (rung_id, stamp)))
 
@@ -725,6 +762,16 @@ def main():
         item_list_sha256=ITEM_LIST_SHA256, item_count=ITEM_COUNT,
         null_draws=NULL_DRAWS,
         notes=["canary sentence: %s" % CANARY_SENTENCE,
+               # The witness is recorded in notes rather than as a typed
+               # header field: build_rung_header's signature and its own
+               # suite are a separate change and this is the honest
+               # placement until it is made. NAMED LIMIT, not a silent one.
+               "device_witness: %s" % dev["device_witness"],
+               "device_type: %s, basis: %s, asof: %s (%.0f s old)"
+               % (dev["device_type"], dev["device_basis"],
+                  dev["device_asof"], dev["device_age_s"]),
+               "min_prompt_rate_tok_s: %.2f (per request; RunFault below it)"
+               % min_prompt_rate,
                "num_predict=%d, seed=%d, think=%r"
                % (NUM_PREDICT, SEED, spec["think"]),
                "git_head=%s git_dirty=%s" % (_git_head(repo)[:12], dirty),
@@ -824,7 +871,7 @@ def _raises(name, names, fn, msg):
 # Bumped DELIBERATELY, in the same commit as the checks it counts: a count
 # recomputed from the suite could not catch the thing it exists for (an
 # exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 64
+EXPECTED_CHECKS = 67
 
 
 def selftest():
@@ -998,7 +1045,8 @@ def selftest():
     body = code.split("def main(")[1].split("def selftest")[0]
     required = ("precheck_free_disk(", "ps_snapshot(", "canary_thinking_off(",
                 "write_header(", "enforce_rung_gate(", "run_cells(",
-                "load_tags_baseline(", "tags_snapshot(", "enforce_tags_invariant(")
+                "load_tags_baseline(", "tags_snapshot(", "enforce_tags_invariant(",
+                "precheck_device_witness(", "check_rate_floor(")
     missing = [c for c in required if c not in body]
     assert not missing, (
         "main() does not call %r. Every ordering check below is a body.index() "
@@ -1009,6 +1057,15 @@ def selftest():
                  "compare -- an absent call would ABORT the suite, not fail it")
     assert body.index("precheck_free_disk(") < body.index("ps_snapshot(")
     names.append("the free-disk gate fires BEFORE the first network call")
+    assert body.index("precheck_device_witness(") < body.index("ps_snapshot(")
+    names.append("the DEVICE gate fires BEFORE the first network call -- it is "
+                 "the only gate that can see a software rasterizer, and no "
+                 "on-the-wire check can replace it")
+    assert body.index("precheck_device_witness(") < body.index("canary_thinking_off(")
+    names.append("the DEVICE gate fires BEFORE the canary spends a model call")
+    assert body.index("check_rate_floor(") < body.index("canary_thinking_off(")
+    names.append("the rate FLOOR is validated before the canary -- a floor that "
+                 "cannot discriminate is refused before it is relied on")
     assert body.index("precheck_free_disk(") < body.index("canary_thinking_off(")
     names.append("the free-disk gate fires BEFORE the canary spends a model call")
     assert body.index("load_tags_baseline(") < body.index("ps_snapshot(")
