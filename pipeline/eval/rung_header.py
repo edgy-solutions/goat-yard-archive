@@ -536,6 +536,32 @@ SOFTWARE_RASTERIZERS = ("llvmpipe", "lavapipe", "softpipe", "swiftshader",
 MAX_DEVICE_WITNESS_AGE_S = 3600
 
 
+def _parse_device_entries(witness):
+    """[(name, type_string)] from a vulkaninfo-style blob, or [] for prose.
+
+    Devices are delimited by a REPEATED key rather than by blank lines or
+    indentation: `vulkaninfo --summary` piped through grep loses the blank
+    lines, and the surviving order of deviceName/deviceType is not fixed --
+    Chris's paste has Type before Name. Repetition is the one structural fact
+    that survives both.
+    """
+    out = []
+    cur = {}
+    for raw in witness.splitlines():
+        if "=" not in raw:
+            continue
+        key, _, val = raw.partition("=")
+        key = key.strip().lower()
+        if key not in ("devicename", "devicetype"):
+            continue
+        if key in cur:
+            out.append(cur)
+            cur = {}
+        cur[key] = val.strip()
+    if cur:
+        out.append(cur)
+    return [(d.get("devicename", ""), d.get("devicetype", "")) for d in out]
+
 def precheck_device_witness(device_witness, device_basis, device_asof,
                             now_epoch=None):
     """Refuse unless an operator-supplied probe shows a PHYSICAL GPU.
@@ -559,22 +585,54 @@ def precheck_device_witness(device_witness, device_basis, device_asof,
             "and on what host. An unattributed witness is a sentence, not "
             "evidence.")
     w = device_witness.strip()
-    low = _normalise_device_line(w)
-    bad = [r for r in SOFTWARE_RASTERIZERS if r in low]
-    if bad:
+    entries = _parse_device_entries(w)
+    if not entries:
+        # PROSE: one device described in words. There is nothing else the text
+        # could be describing, so a rasterizer name in it is a refusal.
+        entries = [(w, w)]
+    physical = []
+    rasterizers = []
+    for name, typ in entries:
+        nlow = _normalise_device_line(name)
+        tlow = _normalise_device_line(typ)
+        raster = [r for r in SOFTWARE_RASTERIZERS if r in nlow]
+        hit = [t for t in PHYSICAL_DEVICE_TOKENS if t in tlow]
+        if raster:
+            # Named after a rasterizer. Recorded either way, because a device
+            # that claims a GPU type under such a name is a fabrication and the
+            # refusal message should be able to say so.
+            rasterizers.append((name, typ, hit))
+        elif hit:
+            physical.append((name, typ, hit[0]))
+    if not physical:
+        liars = [(n, t) for n, t, h in rasterizers if h]
+        if liars:
+            raise RunFault(
+                "device_witness claims a physical device type under a SOFTWARE "
+                "RASTERIZER name: %r. No device in the probe is both typed as a "
+                "GPU and named as hardware." % (liars[:2],))
+        if rasterizers:
+            raise RunFault(
+                "device_witness enumerates ONLY software rasterizers (%s). This "
+                "is what the eight-day window looked like from inside the "
+                "container: the card was bound to vfio-pci on the host, so it "
+                "was absent from the enumeration entirely and llvmpipe was all "
+                "that remained -- at 1.21 tok/s, with /api/ps still reporting "
+                "100%% on GPU."
+                % ", ".join(repr(n) for n, _, _ in rasterizers[:3]))
         raise RunFault(
-            "device_witness names a SOFTWARE RASTERIZER (%s): %r. That is "
-            "the state this gate exists to refuse -- B3 served eight days "
-            "on llvmpipe at 1.21 tok/s with /api/ps reporting 100%% on GPU."
-            % (", ".join(bad), w[:200]))
-    hit = [t for t in PHYSICAL_DEVICE_TOKENS if t in low]
-    if not hit:
-        raise RunFault(
-            "device_witness does not state a physical device type. It must "
-            "contain one of %r (vulkaninfo prints deviceType). Got: %r. A "
-            "witness is refused for not SAYING the device, rather than "
-            "passed for not saying anything wrong."
-            % (list(PHYSICAL_DEVICE_TOKENS), w[:200]))
+            "no device in device_witness is typed as a physical GPU. One "
+            "deviceType must contain %r (vulkaninfo prints it as "
+            "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU). Parsed %d device(s): %r. A "
+            "witness is refused for not SAYING the device, rather than passed "
+            "for not saying anything wrong."
+            % (list(PHYSICAL_DEVICE_TOKENS), len(entries), entries[:3]))
+    # A rasterizer ALSO being enumerated is normal and carries no information:
+    # Mesa's software fallback is listed whether or not the card is present. The
+    # first version of this gate refused on its mere appearance, which would
+    # have refused the real `vulkaninfo --summary` output and accepted only a
+    # hand-trimmed line -- a gate on the operator's editing, not on the probe.
+    hit = [physical[0][2]]
     # _parse_asof's messages are written for free_disk_asof. Re-raised with
     # the right field named: a bad device stamp reported as a disk problem
     # sends the operator to the wrong gate.
@@ -597,7 +655,13 @@ def precheck_device_witness(device_witness, device_basis, device_asof,
             % (device_asof, age, MAX_DEVICE_WITNESS_AGE_S))
     return {"device_witness": w, "device_basis": device_basis,
             "device_asof": device_asof.strip(),
-            "device_age_s": round(age, 1), "device_type": hit[0]}
+            "device_age_s": round(age, 1), "device_type": hit[0],
+            # WHICH device passed, and how many were enumerated. A gate
+            # that records only its verdict cannot be audited against the
+            # probe it read.
+            "device_name": physical[0][0],
+            "device_count": len(entries),
+            "device_rasterizers": [n for n, _, _ in rasterizers]}
 
 
 def build_arm_plan(orders, item_count, null_draws, null_order_index):
@@ -992,7 +1056,7 @@ def write_header(header, path):
 # constant is bumped DELIBERATELY, in the same commit as the checks it counts:
 # a count that is recomputed from the suite could not catch the thing it
 # exists for (an exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 138
+EXPECTED_CHECKS = 143
 
 
 class _FakeClient(object):
@@ -1500,7 +1564,7 @@ def selftest():
             lambda: precheck_device_witness(
                 "GPU0: deviceName = llvmpipe (LLVM 17.0.6, 256 bits), deviceType = PHYSICAL_DEVICE_TYPE_CPU",
                 "Chris", _fresh_asof(30)),
-            "SOFTWARE RASTERIZER")
+            "ONLY software rasterizers")
     _raises("a rasterizer is refused even in a line that also says GPU", names,
             lambda: precheck_device_witness(
                 "GPU0: deviceName = llvmpipe, deviceType = DISCRETE_GPU",
@@ -1509,7 +1573,7 @@ def selftest():
     _raises("a witness that states NO device type is refused, not passed", names,
             lambda: precheck_device_witness("Vulkan 1.3.255", "Chris",
                                             _fresh_asof(30)),
-            "does not state a physical device type")
+            "typed as a physical GPU")
     _raises("an ABSENT witness is refused, never defaulted", names,
             lambda: precheck_device_witness("", "Chris", _fresh_asof(30)),
             "required and has no default")
@@ -1523,6 +1587,49 @@ def selftest():
             lambda: precheck_device_witness(GOOD, "Chris",
                                             "2026-11-22T12:00:00"),
             "carries no UTC offset")
+
+    # ---- the REAL probe output, which the first version of this gate refused -
+    # Chris's paste, 2026-11-22T18:36:37Z, verbatim. Vulkan enumerates the card
+    # AND Mesa's software fallback; scanning the blob for "llvmpipe" refused the
+    # true witness and would have accepted only a hand-trimmed one.
+    REAL = ("        deviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\n"
+            "        deviceName         = AMD Radeon RX 7900 XT (RADV NAVI31)\n"
+            "        deviceType         = PHYSICAL_DEVICE_TYPE_CPU\n"
+            "        deviceName         = llvmpipe (LLVM 20.1.2, 256 bits)")
+    rp = precheck_device_witness(REAL, "Chris, vulkaninfo --summary on the LXC",
+                                 _fresh_asof(30))
+    assert rp["device_type"] == "discrete gpu", rp
+    assert "7900 XT" in rp["device_name"], rp
+    assert rp["device_count"] == 2 and rp["device_rasterizers"], rp
+    names.append("precheck_device_witness accepts the REAL two-device probe: "
+                 "the card passes and the software fallback beside it is "
+                 "recorded, not refused")
+    # Type-before-Name in the paste, so the parser must not assume an order.
+    rp2 = precheck_device_witness(
+        "deviceName = AMD Radeon RX 7900 XT (RADV NAVI31)\n"
+        "deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
+        "Chris", _fresh_asof(30))
+    assert rp2["device_type"] == "discrete gpu" and rp2["device_count"] == 1
+    names.append("...in either key order, since grep does not fix it")
+    _raises("a probe enumerating ONLY rasterizers is refused -- that is what "
+            "the eight-day window looked like from inside the container", names,
+            lambda: precheck_device_witness(
+                "        deviceType         = PHYSICAL_DEVICE_TYPE_CPU\n"
+                "        deviceName         = llvmpipe (LLVM 20.1.2, 256 bits)",
+                "Chris", _fresh_asof(30)),
+            "ONLY software rasterizers")
+    _raises("a device claiming a GPU type under a rasterizer NAME is refused",
+            names,
+            lambda: precheck_device_witness(
+                "deviceName = llvmpipe (LLVM 20.1.2)\n"
+                "deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
+                "Chris", _fresh_asof(30)),
+            "under a SOFTWARE RASTERIZER name")
+    _raises("a structured probe with no GPU-typed device is refused", names,
+            lambda: precheck_device_witness(
+                "deviceName = Some Thing\ndeviceType = PHYSICAL_DEVICE_TYPE_OTHER",
+                "Chris", _fresh_asof(30)),
+            "typed as a physical GPU")
 
     # ---- check_rate_floor: the floor must be able to discriminate ----
     assert abs(check_rate_floor(18.1) - 18.1) < 1e-9

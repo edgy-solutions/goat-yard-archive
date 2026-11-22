@@ -670,8 +670,10 @@ def main():
     # days of llvmpipe, so a run that reaches the network before checking the
     # device has already spent another lane's resident model to learn nothing.
     dev = precheck_device_witness(device_witness, device_basis, device_asof)
-    print("device: %s (%s, %.0f s old, basis: %s)"
-          % (dev["device_type"], dev["device_witness"][:60],
+    print("device: %s -- %s (%d device(s) enumerated%s, %.0f s old, basis: %s)"
+          % (dev["device_type"], dev["device_name"], dev["device_count"],
+             (", also " + ", ".join(dev["device_rasterizers"])
+              if dev["device_rasterizers"] else ""),
              dev["device_age_s"], dev["device_basis"]))
     print("rate floor: %.2f tok/s per request; below it the rung aborts"
           % min_prompt_rate)
