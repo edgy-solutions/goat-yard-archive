@@ -327,6 +327,85 @@ def cell_plan(items, orders, null_draws, null_order_index=NULL_ARM_ORDER_INDEX):
 
 # ------------------------------------------------------------------- the cell loop
 
+# ---- every client field must be ROUTED, or dropped on purpose ---------
+# run_cells copies fields out of the client's row by hand. The two fields the
+# rate gate added in 8c5b00e went into rubric_chat.ROW_KEYS and never reached
+# this file: the gate compared a live value on all 2832 cells of rungs 1-3 and
+# persisted none of the readings, and the defect was invisible because the
+# RETURN value carried them and rubric_chat's suite asserts the return value.
+# A measurement not persisted is a comment.
+#
+# So every ROW_KEYS entry is declared here with the name it is persisted under,
+# or None to drop it deliberately. A new client field that nobody has routed is
+# a decision nobody made, and it fails loud before the run spends anything.
+CLIENT_FIELD_DESTINATION = {
+    # The client's looser reading, recorded BESIDE the lock's rule and never
+    # instead of it -- hence the rename rather than a straight copy.
+    "outcome": "client_outcome",
+    "label": "client_label",
+    "raw": "raw",
+    "http": "http",
+    "elapsed_s": "elapsed_s",
+    "t_start_iso": "t_start_iso",
+    "order": None,              # taken from the PLAN, not from the reply: the
+                                # order a cell was planned at is the fact, and a
+                                # reply echoing it back is not independent.
+    "rubric_sha256": "rubric_sha256",
+    "draw_index": None,         # likewise from the plan.
+    "eval_count": "eval_count",
+    "prompt_eval_count": "prompt_eval_count",
+    "done_reason": "done_reason",
+    "load_duration": "load_duration",
+    "prompt_eval_duration": "prompt_eval_duration",
+    "eval_duration": "eval_duration",
+    "total_duration": "total_duration",
+    "thinking_chars": "thinking_chars",
+    "note": None,               # subsumed by raw.
+    "thinking": None,           # thinking_chars is the recorded fact and the
+                                # rung aborts on any of it; the text is not kept.
+    "fault": "fault",
+    # The gate's own reading, per cell, passing or not. Absent from rungs 1-3.
+    # Found UNROUTED by this gate on its very first run, 2026-11-22: retries was
+    # in ROW_KEYS and in no persisted row of rungs 1-3 either. It is 0 by
+    # construction today -- the client has no retry loop and RETRIES_BASIS says
+    # so -- which is precisely why it has to be written down. A column that is
+    # always 0 because nothing retried is a different artifact from a column
+    # that is absent because nobody looked, and only one of the two can be
+    # checked afterwards. Count every retry.
+    "retries": "retries",
+    "prompt_rate_tok_s": "prompt_rate_tok_s",
+    "prompt_rate_basis": "prompt_rate_basis",
+}
+
+
+def check_client_fields_routed():
+    """Refuse before the run if any client field is unrouted. Returns the map.
+
+    Both directions, because each is a different silent failure: an unrouted
+    ROW_KEYS entry is a field that vanishes, and a destination for a field the
+    client no longer produces is a column of Nones that reads as measured-and-
+    empty.
+    """
+    unrouted = [k for k in ChatClassifier.ROW_KEYS
+                if k not in CLIENT_FIELD_DESTINATION]
+    if unrouted:
+        raise RunFault(
+            "client row field(s) %r are in rubric_chat.ROW_KEYS and are not "
+            "routed in CLIENT_FIELD_DESTINATION. Declare the name each is "
+            "persisted under, or None to drop it on purpose. This is the defect "
+            "that cost rungs 1-3 their per-cell rate readings: the field existed "
+            "on the returned row, the suite asserted the returned row, and the "
+            "file got nothing." % (unrouted,))
+    stale = [k for k in CLIENT_FIELD_DESTINATION
+             if k not in ChatClassifier.ROW_KEYS]
+    if stale:
+        raise RunFault(
+            "CLIENT_FIELD_DESTINATION routes %r, which the client no longer "
+            "produces. A destination for a field nobody sends is a column of "
+            "Nones that reads as measured and empty." % (stale,))
+    return CLIENT_FIELD_DESTINATION
+
+
 def run_cells(client, items, plan, orders, on_progress=None):
     """Execute the plan. Returns rows; raises RunFault on a RUN-level fault.
 
@@ -376,8 +455,30 @@ def run_cells(client, items, plan, orders, on_progress=None):
             "rubric_sha256": r.get("rubric_sha256"),
             "fault": r.get("fault"),
             "raw": r.get("raw"),
+            # The rate gate's own reading, per cell, passing or not.
+            # Absent from every row of rungs 1-3: the gate compared it live
+            # and the file kept no trace, so the readings had to be derived
+            # back out of prompt_eval_count/prompt_eval_duration after the
+            # fact. None with a reason in prompt_rate_basis means the cell
+            # could not speak to the rate -- a cache hit, not a pass.
+            "prompt_rate_tok_s": r.get("prompt_rate_tok_s"),
+            "prompt_rate_basis": r.get("prompt_rate_basis"),
+            # 0 by construction, and recorded anyway: see the note on retries
+            # in CLIENT_FIELD_DESTINATION.
+            "retries": r.get("retries"),
         })
         if cell["cell_seq"] == 0:
+            # The declaration can be right while the copy is missing, which
+            # is exactly how rungs 1-3 lost their rate readings. Checked on
+            # the first row actually built, against the declared map.
+            dropped = [dst for dst in CLIENT_FIELD_DESTINATION.values()
+                       if dst is not None and dst not in row]
+            if dropped:
+                raise RunFault(
+                    "the cell row is MISSING %r, which CLIENT_FIELD_DESTINATION "
+                    "says is persisted. The declaration and the copy have drifted "
+                    "apart; the run aborts before writing 944 rows with a hole "
+                    "in them." % (dropped,))
             if row["http"] != 200 or row["done_reason"] is None:
                 raise RunFault(
                     "the FIRST cell faulted (http=%r done_reason=%r outcome=%r). A "
@@ -805,6 +906,9 @@ def main():
               % (done, total, time.time() - t0, row["arm"],
                  row["order_index"], row["ladder_label"]))
 
+    # Before the spend, not after it: a field that will not be persisted is
+    # knowable the moment the client class is imported.
+    check_client_fields_routed()
     rows = run_cells(client, items, plan, RUNG_ORDERS, on_progress=progress)
 
     summary = summarise(rows, items)
@@ -873,7 +977,7 @@ def _raises(name, names, fn, msg):
 # Bumped DELIBERATELY, in the same commit as the checks it counts: a count
 # recomputed from the suite could not catch the thing it exists for (an
 # exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 67
+EXPECTED_CHECKS = 72
 
 
 def selftest():
@@ -925,6 +1029,58 @@ def selftest():
         ["order"] * 8 + ["null"] * 8
     names.append("the arms are INTERLEAVED per item, so lateness is not what "
                  "differs between them")
+    # ---- the persisted row, not the returned row ----------------------
+    # The defect this replaces: prompt_rate_tok_s was in ROW_KEYS, rubric_chat's
+    # suite asserted it was on the row the client RETURNS, and run_cells' hand
+    # list never copied it -- so 2832 cells of rungs 1-3 carry no rate reading.
+    # These checks are about the row that reaches the FILE.
+    assert set(CLIENT_FIELD_DESTINATION) == set(ChatClassifier.ROW_KEYS), (
+        sorted(set(CLIENT_FIELD_DESTINATION) ^ set(ChatClassifier.ROW_KEYS)))
+    names.append("every client ROW_KEYS field is ROUTED: persisted under a "
+                 "declared name or dropped on purpose, never by omission")
+    assert check_client_fields_routed() is CLIENT_FIELD_DESTINATION
+    names.append("check_client_fields_routed passes on the shipped map")
+    _real = ChatClassifier.ROW_KEYS
+    try:
+        ChatClassifier.ROW_KEYS = _real + ("a_field_nobody_routed",)
+        try:
+            check_client_fields_routed()
+            raise AssertionError("an unrouted client field was accepted")
+        except RunFault as e:
+            assert "a_field_nobody_routed" in str(e), str(e)
+            assert "ROW_KEYS" in str(e), str(e)
+        ChatClassifier.ROW_KEYS = tuple(k for k in _real
+                                        if k != "prompt_rate_tok_s")
+        try:
+            check_client_fields_routed()
+            raise AssertionError("a stale destination was accepted")
+        except RunFault as e:
+            assert "prompt_rate_tok_s" in str(e), str(e)
+            assert "no longer" in str(e), str(e)
+    finally:
+        ChatClassifier.ROW_KEYS = _real
+    names.append("a NEW client field with no destination is refused, and a "
+                 "destination for a field the client stopped sending is too -- "
+                 "both before the run spends anything")
+    assert CLIENT_FIELD_DESTINATION["prompt_rate_tok_s"] == "prompt_rate_tok_s"
+    assert CLIENT_FIELD_DESTINATION["prompt_rate_basis"] == "prompt_rate_basis"
+    names.append("the rate gate's two fields are routed to the persisted row, "
+                 "which is the specific thing rungs 1-3 did not have")
+    # Read UNCONDITIONALLY, and slice on anchors asserted to exist: a guarded
+    # source check that quietly skips is a check that passes on nothing, the
+    # same class of defect as the one it is here to protect against.
+    _src = io.open(os.path.abspath(__file__), encoding="utf-8").read()
+    assert "def run_cells(" in _src and "def _median(" in _src
+    _body = _src[_src.index("def run_cells("):_src.index("def _median(")]
+    _body = "\n".join(l for l in _body.splitlines()
+                       if not l.lstrip().startswith("#"))
+    for _k in ("prompt_rate_tok_s", "prompt_rate_basis"):
+        assert '"%s": r.get("%s")' % (_k, _k) in _body, _k
+    assert "CLIENT_FIELD_DESTINATION.values()" in _body
+    names.append("run_cells COPIES both fields into the row and asserts the "
+                 "declared destinations are present on the first one -- the "
+                 "declaration being right is not the copy being there")
+
     assert [c["cell_seq"] for c in plan] == list(range(944))
     names.append("cell_seq is dense and ordered, so 'after the first' is well defined")
     _raises("an unmatched plan is refused by the planner too", names,
