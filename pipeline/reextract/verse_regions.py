@@ -804,6 +804,72 @@ def analyze_page_s1(ink, geom_record, gutter_window=GUTTER_WINDOW_W):
 
 def ink_components(mask):
     """8-connected components of a 2-D bool array as half-open (x0, y0, x1, y1) boxes in mask
+    coordinates, sorted by (y0, x0, y1, x1). Row runs joined when runs [s,e) on row r and [s2,e2)
+    on row r+1 satisfy s2 <= e and s <= e2 (diagonal touch included). Vectorised (numpy only):
+    run extraction by one diff, adjacent-row run pairs by searchsorted, components by
+    min-label hooking with pointer jumping. Same output as _ink_components_ref."""
+    m = np.asarray(mask, dtype=bool)
+    if m.ndim != 2 or not m.any():
+        return []
+    H, W = m.shape
+    pad = np.zeros((H, W + 2), dtype=np.int8)
+    pad[:, 1:W + 1] = m
+    d = np.diff(pad, axis=1)
+    rs, cs = np.nonzero(d == 1)
+    _, ce = np.nonzero(d == -1)
+    n = len(rs)
+    rs = rs.astype(np.int64); cs = cs.astype(np.int64); ce = ce.astype(np.int64)
+    K = W + 3
+    startkey = rs * K + cs            # sorted: row-major, starts ascending within a row
+    endkey = rs * K + ce              # sorted likewise (runs in a row are disjoint)
+    lo = np.searchsorted(endkey, (rs + 1) * K + cs, side="left")     # first next-row run with e2 >= s
+    hi = np.searchsorted(startkey, (rs + 1) * K + ce, side="right")  # first run with s2 > e
+    cnt = np.maximum(hi - lo, 0)
+    tot = int(cnt.sum())
+    lab = np.arange(n, dtype=np.int64)
+    if tot:
+        ea = np.repeat(np.arange(n, dtype=np.int64), cnt)
+        off = np.cumsum(cnt) - cnt
+        eb = np.arange(tot, dtype=np.int64) - np.repeat(off, cnt) + np.repeat(lo, cnt)
+        while True:
+            la, lb = lab[ea], lab[eb]
+            if not (la != lb).any():
+                break
+            mn = np.minimum(la, lb)
+            np.minimum.at(lab, la, mn)
+            np.minimum.at(lab, lb, mn)
+            while True:
+                nl_ = lab[lab]
+                if (nl_ == lab).all():
+                    break
+                lab = nl_
+    order = np.argsort(lab, kind="stable")
+    sl = lab[order]
+    starts = np.flatnonzero(np.concatenate(([True], sl[1:] != sl[:-1])))
+    x0 = np.minimum.reduceat(cs[order], starts)
+    y0 = np.minimum.reduceat(rs[order], starts)
+    x1 = np.maximum.reduceat(ce[order], starts)
+    y1 = np.maximum.reduceat(rs[order], starts) + 1
+    o = np.lexsort((x1, y1, x0, y0))   # primary y0, then x0, y1, x1
+    return list(zip(x0[o].tolist(), y0[o].tolist(), x1[o].tolist(), y1[o].tolist()))
+
+
+def stroke_w(ink, x0, y0, x1, y1):
+    """Median, over every row of ink[y0:y1, x0:x1] that has any ink, of the horizontal run lengths
+    of ink in that row (page ink inside the bbox, not only the component's pixels). 0.0 if no runs.
+    Definition of measure_stroke.py / measure_stroke_bands.py. Vectorised: one diff over the
+    whole sub-array; rows without ink contribute no runs. Same value as _stroke_w_ref."""
+    win = ink[y0:y1, x0:x1]
+    sub = np.zeros((win.shape[0], win.shape[1] + 2), dtype=np.int8)
+    sub[:, 1:-1] = win
+    d = np.diff(sub, axis=1)
+    _, starts = np.nonzero(d == 1)
+    _, ends = np.nonzero(d == -1)
+    return float(np.median(ends - starts)) if starts.size else 0.0
+
+
+def _ink_components_ref(mask):
+    """8-connected components of a 2-D bool array as half-open (x0, y0, x1, y1) boxes in mask
     coordinates, sorted by (y0, x0, y1, x1). Row runs + union-find; runs [s,e) on row r and
     [s2,e2) on row r+1 join when s2 <= e and s <= e2 (diagonal touch included)."""
     m = np.asarray(mask, dtype=bool)
@@ -853,7 +919,7 @@ def ink_components(mask):
     return sorted((tuple(b) for b in boxes.values()), key=lambda b: (b[1], b[0], b[3], b[2]))
 
 
-def stroke_w(ink, x0, y0, x1, y1):
+def _stroke_w_ref(ink, x0, y0, x1, y1):
     """Median, over every row of ink[y0:y1, x0:x1] that has any ink, of the horizontal run lengths
     of ink in that row (page ink inside the bbox, not only the component's pixels). 0.0 if no runs.
     Definition of measure_stroke.py / measure_stroke_bands.py."""
