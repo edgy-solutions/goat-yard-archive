@@ -35,6 +35,7 @@ from .bible_api import router as bible_router
 from .auth import get_optional_user_id, security
 from .bible_mapping import format_book_ranges
 from . import stage_health
+from . import answer_failure
 from . import debug_gate
 
 # Rate Limiting
@@ -370,6 +371,17 @@ class SearchResponse(BaseModel):
     # model varying its refusal wording because it's based on a structural
     # property (citation count), not a string match.
     refused: bool = False
+    # D-006. True when the answer-generation stage raised and the `answer`
+    # field therefore carries a fixed refusal from backend/answer_failure.py
+    # instead of a produced answer. Declared because a 200 is not evidence
+    # that an answer exists, and the alternative is what the eval harness had
+    # to do: match on the text. backend/bot.py's No-Free-Lunch guard records
+    # the same lesson -- branch on the deterministic signal, never on a
+    # lexical guess about stochastic output. The failure KIND is deliberately
+    # not exposed here: /api/search has no auth dependency on the handler and
+    # the http middleware rejects nothing, so this body is reachable
+    # unauthenticated. The kind goes to the operator channels only.
+    answer_unavailable: bool = False
     # The model's reasoning text. Always returned so the frontend can
     # surface it when refused=True — the reasoning often names specific
     # SIDs the model considered but chose not to commit to, which turns
@@ -787,6 +799,11 @@ async def search(request: Request, req: SearchRequest):
     verified = False
     unverified_sentence_ids: List[str] = []
     refused: bool = False
+    # D-006. None means the generation stage did not raise. Set to one of
+    # answer_failure.KIND_* in the except block below, and read in three
+    # places afterwards: the stage_health reason, the declared response field,
+    # and nothing user-visible.
+    _answer_failure_kind: Optional[str] = None
     reasoning_text: Optional[str] = None
     partial_match_sids: List[str] = []
     
@@ -1093,12 +1110,25 @@ async def search(request: Request, req: SearchRequest):
                         lf_client.flush()
 
         except Exception as e:
-            if "Assert" in type(e).__name__ or isinstance(e, AssertionError):
-                  answer = f"Generated answer could not be verified against sources.\nError: {e}"
-                  verified = False
-            else:
-                  answer = f"Error generating answer: {e}"
-                  verified = False
+            # D-006. The user-facing text comes from a closed set of fixed
+            # sentences in backend/answer_failure.py and has no interpolation
+            # site; the exception reaches the operator channels below and
+            # nowhere else. Both branches leaked before this -- the assertion
+            # branch appended "\nError: {e}" to an otherwise honest refusal,
+            # so fixing only the `else` would have left half the leak.
+            # docs/defects/D-006-provider-error-text-returned-as-the-answer.md
+            _answer_failure_kind = answer_failure.classify(e)
+            _answer_failure_detail = answer_failure.operator_detail(e)
+            answer = answer_failure.user_text(_answer_failure_kind)
+            verified = False
+            # Loud for the operator. Removing the leak must not make the
+            # failure silent: before this, the response body was the ONLY
+            # place the diagnostic appeared at all.
+            print("ANSWER STAGE FAILED (%s): %s"
+                  % (_answer_failure_kind, _answer_failure_detail))
+            if stages_capture is not None:
+                stages_capture["answer_error"] = _answer_failure_detail
+                stages_capture["answer_failure_kind"] = _answer_failure_kind
 
     tf = time.perf_counter()
     print(f"[TIMING] Total request: {tf-t0:.3f}s")
@@ -1119,7 +1149,13 @@ async def search(request: Request, req: SearchRequest):
         expansion_error=locals().get("_expansion_error", None),
         expansion_fallback=locals().get("fallback_kind", None),
         entity_lookup_mode=locals().get("entity_lookup_mode", None),
-        answer_degraded=stage_health.UNOBSERVABLE,
+        # D-006. When generation raised we KNOW the answer stage was
+        # degraded and we know which of the two reasons applies, so the
+        # honest value is that reason, not UNOBSERVABLE. UNOBSERVABLE still
+        # covers the path where generation returned normally and this build
+        # has no way to read whether the answer was degraded.
+        answer_degraded=(_answer_failure_kind if _answer_failure_kind
+                         else stage_health.UNOBSERVABLE),
         verification_failure=stage_health.UNOBSERVABLE,
         answer_ran=bot is not None,
         verifier_ran=bot is not None,
@@ -1129,6 +1165,7 @@ async def search(request: Request, req: SearchRequest):
         citations=final_citations,
         evidence=evidence_objects,
         verified=verified,
+        answer_unavailable=_answer_failure_kind is not None,
         unverified_sentence_ids=unverified_sentence_ids,
         refused=locals().get("refused", False),
         reasoning=locals().get("reasoning_text", None),

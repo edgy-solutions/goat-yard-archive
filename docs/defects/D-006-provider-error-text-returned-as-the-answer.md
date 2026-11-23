@@ -74,6 +74,75 @@ flag-independent.
    authentication; whether middleware gates the route I did **not** verify, and
    that is the one open question in this entry rather than a claim.
 
+## Fixed in 0.3.4 (Lane A1, 2026-11-22)
+
+`backend/answer_failure.py`, with `backend/test_d006_no_provider_error_in_answer.py`
+as the born-test (23 checks, every one proved live by mutation -- 8 mutations,
+8 caught, each by its named check).
+
+What was decided, against the four bullets below:
+
+1. **The user-facing string is a refusal, drawn from a closed set of two fixed
+   sentences** with no interpolation site. Not a sanitizer and not a denylist:
+   the module cannot emit text that is not written in it, whatever the provider
+   says. The assertion branch keeps its 0.3.3 wording byte-for-byte and simply
+   loses the `\nError: {e}` tail. **Both** branches leaked -- the entry above
+   indicts the second, but the first appended the exception to an otherwise
+   honest refusal, so fixing only the `else` would have left half the leak.
+2. **The diagnostic goes to three operator channels**: the request log, the
+   twice-gated `stages_capture`, and `stage_health`'s bucketed reason -- which
+   is now `assertion_failed` / `generation_error` instead of `UNOBSERVABLE`,
+   because on this path the stage demonstrably ran and the cause is known.
+   `answer_failure.operator_detail()` is documented as never permitted in a
+   response body, and a born-test asserts it appears nowhere after the response
+   is constructed.
+3. **The status code stays 200 and remains undecided.** Chris's ruling scoped
+   this item to "no raw provider error in the answer". A 200 with a refusal is
+   defensible; whether this path should be a 5xx is still a decision with
+   client impact, and it was not taken in passing.
+4. **The eval harness's abort stays, and stays a denylist** -- it has a job the
+   product fix cannot do, namely catching the strings emitted by a deployment
+   that predates the fix. It gained the 0.3.4 sentence, and it now checks the
+   **declared field first**, so it no longer has to read the answer text to know
+   an answer was not produced.
+
+The response now declares `answer_unavailable: bool`. That is the point: a 200
+was never evidence that an answer existed, and the harness had to match on
+prose to find out. `backend/bot.py`'s No-Free-Lunch guard records the same
+lesson from the other direction -- branch on the deterministic signal, never on
+a lexical guess about stochastic output.
+
+### The open question in the entry above is now answered, in the worse direction
+
+The entry says the route "declares **no auth dependency** on the handler" and
+that whether middleware gates it was not verified. It does not.
+`backend/main.py`'s only HTTP middleware parses a Bearer token if one is
+present, sets `request.state.user_id` (None otherwise), swallows every failure
+with a bare `except: pass`, and calls `call_next` unconditionally. **There is no
+rejection path anywhere in the application**, so the leaking body was reachable
+unauthenticated. CORS restricts browsers, not direct HTTP clients. Whether a
+layer in front of the app (ingress, Cloudflare) gates it is not established by
+reading this repo, and is not assumed here.
+
+That is why the failure **kind** is deliberately NOT exposed on the response
+and lives only in the operator channels.
+
+### What this fix does NOT solve
+
+- **The status code.** Still 200. Named above as a decision, not an oversight.
+- **A second, unruled leak of the same family.** `backend/main.py`'s feedback
+  endpoint raises `HTTPException(status_code=500, detail=f"Failed to record
+  feedback: {e}")`. It is a 500 rather than a 200 dressed as an answer, and it
+  is not the answer path, so it is outside this item's scope and outside the
+  ruling. Reported, not touched.
+- **`answer = "LLM Generation disabled (No Key)."`** is still the initial value
+  of `answer` on the generation path. It leaks nothing, but it is a diagnostic
+  rather than a refusal, and no ruling covers it.
+- **Frequency is still unmeasured.** Nothing here establishes how often
+  production takes this branch; the fix changes what a user sees when it does,
+  not how often it happens.
+- **Nothing was deployed, tagged or built.** No model call and nothing on prod.
+
 ## What the fix has to decide (not decided here)
 
 - The user-facing string must be a **refusal**, not a diagnostic. The product

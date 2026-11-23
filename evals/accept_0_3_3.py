@@ -75,8 +75,22 @@ SID_RE = re.compile(r"\[([A-Z0-9_]+_S\d+)\]")
 # D-006: a provider exception is interpolated into the `answer` field and
 # returned at HTTP 200. A 200 is therefore not evidence that an answer was
 # produced, and the witness below has to look at the text.
+#
+# 0.3.4 fixed the product side: the generation except block now emits a fixed
+# sentence from backend/answer_failure.py and declares `answer_unavailable` on
+# the response, so the witness below checks that field FIRST and no longer has
+# to read the text to know. The list stays, and stays a DENYLIST, for one
+# reason the product fix cannot address: a cluster mid-upgrade, or a pinned
+# older image, still emits the 0.3.3 strings. Both are kept for that, and the
+# 0.3.4 sentence is added for the window where the field is not yet deployed.
+#
+# These are COPIES, by the same rule as SID_RE above: this script must run
+# without the backend importable. test_accept_0_3_3.py asserts the copies have
+# not drifted, and backend/test_d006_no_provider_error_in_answer.py asserts
+# from the other side that every sentence the product can emit is caught here.
 D006_SIGNATURES = ("Error generating answer:",
-                   "could not be verified against sources")
+                   "could not be verified against sources",
+                   "The answer could not be generated for this question.")
 
 results = []
 
@@ -271,6 +285,15 @@ def witness_draw(doc):
     obs = {"cited": sorted(cited), "n_context": len(ctx),
            "verified": doc.get("verified"), "refused": doc.get("refused"),
            "unverified": sorted(doc.get("unverified_sentence_ids") or [])}
+
+    # The declared signal first. backend/bot.py's No-Free-Lunch guard records
+    # why: branch on the deterministic field, never on a lexical guess about
+    # stochastic output. False/absent on an older build, which is what the
+    # signature loop below is still for.
+    if doc.get("answer_unavailable"):
+        return ("D-006: answer_unavailable=True -- the generation stage raised "
+                "and the answer field carries a fixed refusal, not a produced "
+                "answer. A 200 here is not an answer."), obs
 
     for sig in D006_SIGNATURES:
         if sig in answer:
