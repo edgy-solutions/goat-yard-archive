@@ -20,11 +20,29 @@ api:
     # work for their own query -- that is the trade this namespace accepts.
     GYA_DEBUG_STAGES: "1"
   
+    # ADR-0009 structured answer path ON for the one-week gya-test soak
+    # (ruling, Chris 2026-10-11). Production stays "0" in values.yaml until the
+    # release after 0.3.2, and only if the paired gate holds -- with one replicate
+    # pair the gate's EFFECT clause abstains, so the RATCHET decides that flip.
+    GILL_STRUCTURED_ANSWER: "1"
+
   image:
+    # Pinned to the exact 0.3.3 artefact smoked here on 2026-10-18
+    # (docs/releases/0.3.3.md). digest WINS over tag, so the tag below is inert
+    # while this is set; it is kept only as the fallback for a deliberate un-pin.
+    # `:latest` is never a deploy target again (ruling, Chris 2026-10-18).
+    digest: "sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433"
     tag: "latest"
     
 ui:
   image:
+    # The frontend digest gya-test is ACTUALLY serving, read 2026-10-25.
+    # Labelled honestly: as-running, NOT smoked as a release artefact.
+    # 0.3.3 smoked the backend; this only records what the ui pod
+    # resolved, so a helm upgrade stops moving it silently. Pinning
+    # records what runs; the paired 0.3.3 gate run is what verifies it.
+    # digest WINS over tag, so the tag below is inert while this is set.
+    digest: "sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4"
     tag: "latest"
 
 # 2. Postgres Configuration
