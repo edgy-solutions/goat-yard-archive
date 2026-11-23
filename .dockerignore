@@ -1,0 +1,133 @@
+# The api build context. The root Dockerfile is built with `context: .`
+# (.github/workflows/build-containers.yml) and does `COPY . /app/`, so without
+# this file every docs commit, audit file and chart edit sits in the context of
+# any api rebuild. Ruled 2026-11-15; docs/releases/0.3.4.md section 1.
+#
+# THIS FILE PROTECTS ONE IMAGE. The ui image is built with `context: frontend`,
+# so a root .dockerignore never reaches it; `frontend/.dockerignore` does not
+# exist, and frontend/node_modules and frontend/dist are in the ui context on
+# any machine that has built the frontend. Named in 0.3.4's record, not fixed
+# here -- a second image's context is a second digest to measure.
+#
+# Every group below says why it is here. The danger in this file is not what it
+# excludes, it is what it excludes BY ACCIDENT: `COPY . /app/` means a pattern
+# that reaches one path too far removes a file the image runs on, and the
+# failure shows up at container start or at the first request. What the build
+# needs is listed at the bottom and asserted by test_build_context.py, which
+# derives part of that list from the Dockerfile rather than pinning it.
+#
+# No `!` exception lines. The checker in test_build_context.py approximates
+# docker's matcher and does not implement exception precedence; it refuses the
+# file if one appears.
+
+# ---- documentation and records. The ruled reason this file exists. ----
+docs/
+features/
+*.md
+llms.txt
+
+# ---- deployment description and CI. A chart edit must not change an image. ----
+charts/
+.github/
+
+# ---- harnesses and sources that never run inside the api image ----
+# evals/ -- the eval workflow (.github/workflows/eval.yml) runs from a
+#   checkout, never from this image. Covers the ruled evals/baselines/.
+# test/ -- pipeline-era tests; the backend's own suites live under backend/.
+# frontend/ -- its own image and its own context, 17 MB of it under public/.
+#   Nothing under backend/ mounts StaticFiles or serves a file from it.
+# baml_src/ -- the image uses the GENERATED client; baml_client/inlinedbaml.py
+#   carries the .baml source inline, so the runtime never reads baml_src/.
+#
+# pipeline/ is NOT here, and the reason is the whole point of this file.
+# Nothing under backend/ imports it and no chart template deploys this image
+# as a pipeline worker, so it reads like an obvious exclusion -- but the
+# project in pyproject.toml is NAMED `pipeline` with hatchling as its build
+# backend, and .s2i/bin/run starts the app with `uv run`, which syncs and
+# INSTALLS the project. Hatchling then looks for the package directory that
+# matches the project name. Excluding pipeline/ would break container startup,
+# not the api's behaviour, and it would break it at `uv run` time where the
+# message is about a wheel. Found by reading, not by running; the context
+# check in check_api_build_context.py is what would have caught it.
+evals/
+test/
+frontend/
+baml_src/
+
+# ---- caches, local environments, and git. Never shipped, and .git is large
+#      in CI even though it is a one-line file in a worktree. ----
+.git
+.gitignore
+.gitattributes
+.githooks/
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+node_modules/
+
+# ---- harnesses. Test suites, mutation harnesses and the context checker are
+#      repo artifacts, not product. Safe to drop only while nothing the app
+#      imports is named like one, which test_build_context.py asserts against
+#      backend/main.py's imports. ----
+**/test_*.py
+**/mutate_*.py
+check_api_build_context.py
+api_build_context.json
+
+# ---- secrets. `COPY . /app/` would bake these into the image. A CI checkout
+#      has no .env, so the images in the registry are clean; a local
+#      `docker build` from a working tree is what this prevents. ----
+#      `.env` alone matches the context root ONLY, which is how backend/.env
+#      survived the first version of this file and would have been baked in.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+secrets*.yaml
+secrets*.yml
+
+# ---- private data trees. The vocabulary is the pre-commit hook's DATA_DIR_RE
+#      (cc6b1af, which is on the lane branches and NOT on main). Nothing of
+#      this kind should ever be in this public repo; this is the second wall,
+#      so that a tree someone has locally does not reach an image. ----
+**/body_shadow*/
+**/reextract_vol*/
+**/truthset_review/
+**/audits/cards/
+**/commentary/
+**/dr-voluminous/
+artifacts/
+extracted_images/
+volume*/
+**/*.jsonl
+**/*.png
+**/*.pdf
+*.log
+
+# ---- What the build NEEDS, and why. test_build_context.py asserts none of
+#      these is excluded, and derives the first group from the Dockerfile:
+#
+#   pyproject.toml, uv.lock        explicit COPY, and `uv sync` reads both
+#   .s2i/bin/run                   RUN chmod +x and CMD -- a DOT DIRECTORY,
+#                                  which is exactly the accident this list
+#                                  exists to catch, since .git and .githooks
+#                                  above are excluded by name
+#   backend/                       the application
+#   pipeline/                      the package the project is NAMED after, so
+#                                  `uv run` in .s2i/bin/run can install it;
+#                                  derived from pyproject.toml by the suite,
+#                                  not pinned
+#   backend/data/*.json            printed_pages.py's census and readings
+#   baml_client/                   the generated BAML client
+#   kjv_fast_lookup.json           backend/bible_api.py reads it from the
+#                                  context root at startup when present, and
+#                                  falls back to MinIO when it is not. It is
+#                                  untracked and generated, so it is usually
+#                                  absent -- which is why `*.json` is NOT a
+#                                  pattern in this file.
+#   setup.cfg                      tool configuration read inside the image
