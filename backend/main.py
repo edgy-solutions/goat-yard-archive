@@ -1239,13 +1239,27 @@ async def health_check():
 async def health_stages():
     """Production-safe, read-only per-stage health for THIS process.
 
-    Stage NAME and BOOLEAN only, no counters: {"stages": {...}, "not_observable":
-    [...]}. healthy means "ran at least once in this process and recorded no
-    fault", so a stage that never ran reads false -- the ambiguity is resolved
-    toward alarm, and false cannot tell never-ran from faulted. A stage this
-    build cannot observe at all (answer and verifier on the 0.3.x line) gets no
-    boolean and is named in not_observable instead of being given a pass it did
-    not earn. See backend/stage_health.public_snapshot for the whole contract.
+    No counters. One value per outcome, which is what D-004 and D-005 were
+    about: a boolean carrying four meanings alarmed on a cold process and on
+    a designed suppression.
+
+        {"stages": {name: bool},            false = OBSERVED AND FAULTED, and
+                                            nothing else. true = observed, and
+                                            this build can read its health.
+         "not_observable": [...],           this build cannot read the stage.
+         "awaiting_first_observation": [],  observable, nothing has run yet.
+         "suppressed_by_design": [],        a designed suppression or recovery
+                                            fired -- neither health nor fault.
+         "unclassified_signal": []}         this build recorded something about
+                                            the stage it cannot classify.
+                                            Always a bug in the build.
+
+    A stage named in a bucket gets NO boolean, so a consumer that reads
+    stages["answer"] without checking gets a KeyError rather than a wrong
+    answer. On the 0.3.x line answer and verifier are always in
+    not_observable: there is no backend/degradation.py and nothing emits a
+    verification_failure. See backend/stage_health.public_snapshot for the
+    precedence order and the fault-vs-health asymmetry behind it.
 
     The counters stay internal: stage_health.snapshot() keeps them and nothing
     exposes it over HTTP. Never raw text -- see that module's docstring for the

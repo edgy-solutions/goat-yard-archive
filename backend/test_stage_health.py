@@ -17,9 +17,12 @@ this one process.
 """
 from __future__ import annotations
 
+import glob
 import io
 import json
 import os
+import re
+import subprocess
 import sys
 import traceback
 
@@ -465,14 +468,18 @@ _COUNTER_WORDS = ("requests_recorded", "errored", "causes", "fallbacks",
 
 
 def test_public_snapshot_is_NAME_and_BOOLEAN_only():
+    # UNOBSERVABLE for answer/verifier because that is what main.py records on
+    # this build. Passing None would be a HEALTH CLAIM for a stage whose
+    # health this build declares it cannot read, which now reports as
+    # unclassified_signal -- see the test for that case below.
     sh._reset_for_tests()
     sh.record_request(expansion_error=None, expansion_fallback=None,
-                      entity_lookup_mode="full", answer_degraded=None,
-                      verification_failure=None)
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
     pub = sh.public_snapshot()
-    assert set(pub) == {"stages", "not_observable"}, pub
-    assert pub["stages"] == {"expansion": True, "entity_lookup": True,
-                             "answer": True, "verifier": True}, pub
+    assert set(pub) == {"stages"} | set(sh.PUBLIC_BUCKETS), pub
+    assert pub["stages"] == {"expansion": True, "entity_lookup": True}, pub
     for k, v in pub["stages"].items():
         assert isinstance(v, bool), (k, type(v).__name__)
     blob = json.dumps(pub)
@@ -483,14 +490,23 @@ def test_public_snapshot_is_NAME_and_BOOLEAN_only():
     assert not any(ch.isdigit() for ch in blob), blob
 
 
-def test_a_stage_that_NEVER_RAN_reads_FALSE_not_TRUE():
-    # The whole point of the module: a green light that means "nothing has
-    # happened yet" is the silence it exists to remove.
+def test_a_stage_that_NEVER_RAN_is_AWAITING_and_is_NOT_false():
+    # D-004. This test previously asserted every stage reads `false` on a cold
+    # process, on the reasoning that a green light meaning "nothing has
+    # happened yet" is the silence this module exists to remove. The first
+    # half of that still holds -- a stage that never ran must not read `true`.
+    # The second half was wrong: `false` is the value that PAGES someone, so
+    # a cold process rang the alarm on every stage. It gets its own name now.
     sh._reset_for_tests()
     pub = sh.public_snapshot()
-    assert pub["stages"] == {"expansion": False, "entity_lookup": False,
-                             "answer": False, "verifier": False}, pub
-    assert pub["not_observable"] == [], pub
+    assert pub["stages"] == {}, pub
+    assert False not in pub["stages"].values(), pub
+    assert pub["awaiting_first_observation"] == ["entity_lookup", "expansion"], pub
+    # A build fact outranks "nothing yet": these two are unreadable on this
+    # build whether or not anything has run.
+    assert pub["not_observable"] == ["answer", "verifier"], pub
+    assert pub["suppressed_by_design"] == [], pub
+    assert pub["unclassified_signal"] == [], pub
 
 
 def test_ONE_fault_outweighs_many_clean_runs_in_this_process():
@@ -559,18 +575,23 @@ def test_a_DEGRADED_entity_lookup_mode_is_not_healthy_even_mixed_with_full():
     assert sh.public_snapshot()["stages"]["entity_lookup"] is False
 
 
-def test_an_expansion_FALLBACK_with_no_recorded_ERROR_still_reads_false():
-    # Today a fallback is only recorded in the except block, so this state
-    # should be unreachable. The condition covers it anyway: a future caller
-    # recording a fallback without an error would otherwise turn a degraded
-    # expansion green, which is the direction that must not be cheap.
+def test_an_expansion_FALLBACK_with_no_recorded_ERROR_is_not_a_FAULT():
+    # D-005. This test asserted `false` and said the state should be
+    # unreachable because a fallback is only ever recorded in the except
+    # block. That reason was wrong: vector_tier_degraded_suppressed is
+    # assigned OUTSIDE the except, on the BAML-SUCCESS path, and main.py says
+    # so at its own assignment. So fallback-without-error is a documented
+    # path, and the honest reading is neither health nor fault.
     sh._reset_for_tests()
     sh.record_request(expansion_error=None, expansion_fallback="dedup_only",
-                      entity_lookup_mode="full", answer_degraded=None,
-                      verification_failure=None)
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
     snap = sh.snapshot()
     assert snap["expansion"]["errored"] == 0 and snap["expansion"]["fallbacks"], snap
-    assert sh.public_snapshot()["stages"]["expansion"] is False
+    pub = sh.public_snapshot()
+    assert "expansion" not in pub["stages"], pub
+    assert pub["suppressed_by_design"] == ["expansion"], pub
 
 
 def test_public_snapshot_is_json_serialisable_and_has_no_sentinel():
@@ -593,8 +614,445 @@ def test_source_health_stages_route_returns_the_PUBLIC_projection():
     assert _MAIN.count("return stage_health.snapshot()") == 0, \
         "the route still returns the full counter snapshot"
 
+# --------------------------------------------------------------------------
+# 9. D-004 and D-005: one value per outcome.
+#
+# Every test below asserts something the old boolean could not say. The cold
+# ones run in a FRESH INTERPRETER on purpose -- see the comment on
+# _COLD_PROBE.
+# --------------------------------------------------------------------------
+
+# D-004's acceptance says the test has to run against a genuinely cold
+# process, and that a suite calling _reset_for_tests() after an import that
+# already served traffic is not cold. This file is exactly such a suite: by
+# the time any test runs, stage_health has been imported and other tests have
+# recorded requests into it. _reset_for_tests() restores the COUNTERS and
+# cannot restore import-time state, so it cannot witness the cold window.
+#
+# So the cold read happens in a child interpreter that imports the module and
+# calls public_snapshot() before anything touches it. The child prints
+# requests_recorded alongside the cold read as the witness that it really was
+# zero -- a cold claim with no count behind it is prose.
+_COLD_PROBE = r"""
+import json, sys
+sys.path.insert(0, %r)
+import stage_health as sh
+
+out = {"requests_at_cold_read": sh.snapshot()["requests_recorded"],
+       "cold": sh.public_snapshot()}
+
+sh.record_request(expansion_error=None, expansion_fallback=None,
+                  entity_lookup_mode="full",
+                  answer_degraded=sh.UNOBSERVABLE,
+                  verification_failure=sh.UNOBSERVABLE)
+
+out["requests_at_warm_read"] = sh.snapshot()["requests_recorded"]
+out["warm"] = sh.public_snapshot()
+print(json.dumps(out))
+"""
+
+
+def _cold_probe():
+    p = subprocess.run([sys.executable, "-c", _COLD_PROBE % _HERE],
+                       capture_output=True, text=True, encoding="utf-8",
+                       errors="replace")
+    assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_the_cold_probe_is_actually_COLD():
+    # The guard on the guard. If the probe ever grows a _reset_for_tests()
+    # call it is no longer testing the cold window, and a probe that cannot
+    # see the failure passes on nothing.
+    assert "_reset_for_tests" not in _COLD_PROBE, _COLD_PROBE
+    assert "public_snapshot()" in _COLD_PROBE
+    got = _cold_probe()
+    assert got["requests_at_cold_read"] == 0, got
+    assert got["requests_at_warm_read"] == 1, got
+
+
+def test_a_COLD_process_raises_NO_false_alarm():
+    # D-004, witnessed on production 2026-10-25: a freshly rolled pod served
+    # {"expansion": false, "entity_lookup": false, "answer": false,
+    #  "verifier": false} with nothing wrong with it.
+    cold = _cold_probe()["cold"]
+    assert False not in cold["stages"].values(), cold
+    assert cold["unclassified_signal"] == [], cold
+
+
+def test_a_COLD_process_names_answer_and_verifier_as_UNOBSERVABLE():
+    cold = _cold_probe()["cold"]
+    assert cold["not_observable"] == ["answer", "verifier"], cold
+    for name in ("answer", "verifier"):
+        assert name not in cold["stages"], cold
+
+
+def test_the_no_false_alarm_property_is_IDENTICAL_before_and_after_request_one():
+    # The two properties D-004's acceptance names must hold on both sides, and
+    # the only thing allowed to move is the two observable stages leaving
+    # awaiting_first_observation for a boolean.
+    got = _cold_probe()
+    cold, warm = got["cold"], got["warm"]
+
+    for side in (cold, warm):
+        assert False not in side["stages"].values(), side
+        assert side["not_observable"] == ["answer", "verifier"], side
+        assert side["unclassified_signal"] == [], side
+        assert side["suppressed_by_design"] == [], side
+
+    assert cold["awaiting_first_observation"] == ["entity_lookup", "expansion"], cold
+    assert warm["awaiting_first_observation"] == [], warm
+    assert cold["stages"] == {}, cold
+    assert warm["stages"] == {"expansion": True, "entity_lookup": True}, warm
+
+
+def test_a_DESIGNED_SUPPRESSION_is_NEITHER_true_NOR_false():
+    # D-005's first case, verbatim: the only non-nominal signal is
+    # poisoned_manifest_suppressed and there is no expansion error.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error=None,
+                      expansion_fallback="poisoned_manifest_suppressed",
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    pub = sh.public_snapshot()
+    assert "expansion" not in pub["stages"], pub
+    assert pub["suppressed_by_design"] == ["expansion"], pub
+
+
+def test_a_DESIGNED_RECOVERY_is_not_a_FAULT():
+    # The sharpest case in the entry: anchored_manifest_trusted is the branch
+    # that exists BECAUSE the punt is unreliable, so taking it successfully is
+    # the good outcome. It reported the stage unhealthy.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error="entities_given_none_returned",
+                      expansion_fallback="anchored_manifest_trusted",
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    pub = sh.public_snapshot()
+    # The sentinel punt IS recorded as an expansion error by main.py today, so
+    # this request still reads false -- on the error, not on the recovery.
+    # Named here rather than smoothed over: see the residual in D-005.
+    assert pub["stages"]["expansion"] is False, pub
+
+    # With no error recorded, the recovery alone is not a fault.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error=None,
+                      expansion_fallback="anchored_manifest_trusted",
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    pub = sh.public_snapshot()
+    assert "expansion" not in pub["stages"], pub
+    assert pub["suppressed_by_design"] == ["expansion"], pub
+
+
+def test_a_GENUINE_expansion_fault_STILL_reads_false():
+    # The other direction, and the one that matters: nothing above may have
+    # made the alarm unreachable. A gate must be able to see the failure.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error="HTTP 429 from the provider",
+                      expansion_fallback=None,
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    pub = sh.public_snapshot()
+    assert pub["stages"]["expansion"] is False, pub
+    assert pub["suppressed_by_design"] == [], pub
+    assert sh.snapshot()["expansion"]["causes"] == {"http_429": 1}
+
+
+def test_a_FAULT_outweighs_a_DESIGNED_SUPPRESSION_on_the_same_stage():
+    sh._reset_for_tests()
+    sh.record_request(expansion_error=None, expansion_fallback="dedup_only",
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    assert sh.public_snapshot()["suppressed_by_design"] == ["expansion"]
+    sh.record_request(expansion_error="boom timeout", expansion_fallback=None,
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    pub = sh.public_snapshot()
+    assert pub["stages"]["expansion"] is False, pub
+    assert pub["suppressed_by_design"] == [], pub
+
+
+def test_a_DESIGNED_SUPPRESSION_outweighs_a_LATER_CLEAN_run():
+    # Same stickiness a fault has, and for the same reason: one clean request
+    # afterwards must not hide it. A rate belongs in a counter, and this
+    # response has none.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error=None, expansion_fallback="dedup_only",
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    for _ in range(25):
+        sh.record_request(expansion_error=None, expansion_fallback=None,
+                          entity_lookup_mode="full",
+                          answer_degraded=sh.UNOBSERVABLE,
+                          verification_failure=sh.UNOBSERVABLE)
+    pub = sh.public_snapshot()
+    assert "expansion" not in pub["stages"], pub
+    assert pub["suppressed_by_design"] == ["expansion"], pub
+    assert sh.snapshot()["expansion"]["ok"] == 26
+
+
+def test_ONE_infrastructure_blip_no_longer_reads_as_TWO_unhealthy_stages():
+    # D-005 consequence 2. ADR-0014: when the entity tier's embedding call
+    # degrades, entity_lookup goes false on its own mode counter AND the gate
+    # drives expansion false through vector_tier_degraded_suppressed. A
+    # consumer counting unhealthy stages double-counted one blip.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error=None,
+                      expansion_fallback="vector_tier_degraded_suppressed",
+                      entity_lookup_mode="degraded_no_vector",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    pub = sh.public_snapshot()
+    faulted = [k for k, v in pub["stages"].items() if v is False]
+    assert faulted == ["entity_lookup"], pub
+    assert pub["suppressed_by_design"] == ["expansion"], pub
+
+
+def test_an_UNRECOGNISED_fallback_kind_is_UNCLASSIFIED_not_green():
+    # The visible-omission property. A suppression branch added without being
+    # declared buckets to "other", which is in no allowlist, so the stage
+    # cannot read healthy and cannot quietly re-use `false` either.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error=None,
+                      expansion_fallback="some_future_branch_nobody_declared",
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    pub = sh.public_snapshot()
+    assert "expansion" not in pub["stages"], pub
+    assert pub["unclassified_signal"] == ["expansion"], pub
+    assert pub["suppressed_by_design"] == [], pub
+
+
+def test_a_HEALTH_CLAIM_for_a_stage_this_build_CANNOT_READ_is_unclassified():
+    # The asymmetry, in the direction that is easy to miss. A reported FAULT
+    # is taken at face value -- somebody observed it. A reported HEALTH for a
+    # stage whose health this build says it cannot read means the declaration
+    # and the code disagree, and discarding the claim silently is how a
+    # fabricated pass would arrive.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error=None, expansion_fallback=None,
+                      entity_lookup_mode="full",
+                      answer_degraded=None, verification_failure=None)
+    pub = sh.public_snapshot()
+    assert pub["unclassified_signal"] == ["answer", "verifier"], pub
+    assert pub["not_observable"] == [], pub
+    for name in ("answer", "verifier"):
+        assert name not in pub["stages"], pub
+
+
+def test_a_reported_FAULT_is_taken_at_FACE_VALUE_even_when_unreadable():
+    # The other half of the asymmetry: verifier health is unreadable on this
+    # build, and a reported verifier failure still reads false rather than
+    # being filed as a declaration disagreement.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error=None, expansion_fallback=None,
+                      entity_lookup_mode="full",
+                      answer_degraded="llm_timeout",
+                      verification_failure="cited_sources_not_in_context")
+    pub = sh.public_snapshot()
+    assert pub["stages"]["answer"] is False, pub
+    assert pub["stages"]["verifier"] is False, pub
+    assert pub["unclassified_signal"] == [], pub
+
+
+def test_the_DESIGN_SUPPRESSING_set_is_NON_EMPTY_and_lives_in_the_MODULE():
+    # D-005's acceptance: a born-test that passes against an empty set has
+    # tested nothing, which is the same failure as a probe that misses and
+    # therefore passes on nothing.
+    assert sh.DESIGN_SUPPRESSING_STAGES, sh.DESIGN_SUPPRESSING_STAGES
+    assert "expansion" in sh.DESIGN_SUPPRESSING_STAGES
+    assert sh.DESIGN_SUPPRESSING_STAGES <= set(sh.STAGE_NAMES)
+    # And it is a module constant, not a function of the counters: recording
+    # nothing at all, and then recording a suppression, must not move it.
+    before = set(sh.DESIGN_SUPPRESSING_STAGES)
+    sh._reset_for_tests()
+    assert set(sh.DESIGN_SUPPRESSING_STAGES) == before
+    sh.record_request(expansion_error=None, expansion_fallback="dedup_only",
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    assert set(sh.DESIGN_SUPPRESSING_STAGES) == before
+
+
+def test_not_observable_does_NOT_move_with_the_request_stream():
+    # D-004's second half. Membership used to come from whether the last
+    # request happened to pass the sentinel, so a cold process had an empty
+    # list and four false stages. It is a build fact now.
+    sh._reset_for_tests()
+    first = sh.public_snapshot()["not_observable"]
+    for kwargs in (
+        dict(answer_degraded=sh.UNOBSERVABLE, verification_failure=sh.UNOBSERVABLE),
+        dict(answer_degraded=sh.UNOBSERVABLE, verification_failure=sh.UNOBSERVABLE,
+             answer_ran=False, verifier_ran=False),
+    ):
+        sh.record_request(expansion_error=None, expansion_fallback=None,
+                          entity_lookup_mode="full", **kwargs)
+        assert sh.public_snapshot()["not_observable"] == first, kwargs
+    assert first == ["answer", "verifier"], first
+
+
+def test_the_BUCKETS_are_DISJOINT_and_every_stage_is_placed_EXACTLY_ONCE():
+    # The KeyError-over-wrong-answer property, generalised from
+    # not_observable to every bucket. Exercised over a spread of states
+    # rather than one, because the invariant is about the function and not
+    # about a particular payload.
+    cases = [
+        dict(expansion_error=None, expansion_fallback=None,
+             entity_lookup_mode=None, answer_degraded=None,
+             verification_failure=None),
+        dict(expansion_error="boom 404", expansion_fallback="dedup_only",
+             entity_lookup_mode="degraded_no_vector",
+             answer_degraded="generation_error",
+             verification_failure="cited_sources_not_in_context"),
+        dict(expansion_error=None, expansion_fallback="junk_kind",
+             entity_lookup_mode="junk_mode", answer_degraded=sh.UNOBSERVABLE,
+             verification_failure=sh.UNOBSERVABLE),
+        dict(expansion_error=None, expansion_fallback=None,
+             entity_lookup_mode="full", answer_degraded=sh.UNOBSERVABLE,
+             verification_failure=sh.UNOBSERVABLE),
+    ]
+    for i, kwargs in enumerate(cases):
+        sh._reset_for_tests()
+        pub = sh.public_snapshot()          # cold, before this case
+        for payload in (pub, None):
+            if payload is None:
+                sh.record_request(**kwargs)
+                payload = sh.public_snapshot()
+            seen = list(payload["stages"])
+            for b in sh.PUBLIC_BUCKETS:
+                seen.extend(payload[b])
+            assert sorted(seen) == sorted(sh.STAGE_NAMES), (i, payload)
+            assert len(seen) == len(set(seen)), (i, payload)
+
+
+def test_the_FAULTLESS_and_FAULT_fallback_sets_partition_the_allowlist():
+    assert not (sh.EXPANSION_FALLBACK_FAULTLESS & sh.EXPANSION_FALLBACK_FAULTS)
+    assert (sh.EXPANSION_FALLBACK_FAULTLESS | sh.EXPANSION_FALLBACK_FAULTS) \
+        == sh.EXPANSION_FALLBACK_KINDS
+    # Every kind this build can assign is faultless today. Asserted so that
+    # moving one into the fault set is a deliberate edit here, not a silent
+    # change of what `false` means.
+    assert sh.EXPANSION_FALLBACK_FAULTS == frozenset(), sh.EXPANSION_FALLBACK_FAULTS
+    assert len(sh.EXPANSION_FALLBACK_FAULTLESS) == 4
+
+
+def test_every_DECLARED_fallback_kind_is_ASSIGNED_in_main_and_vice_versa():
+    # Both directions. A declared kind nobody assigns is a comment, and an
+    # assigned kind nobody declared would bucket to "other" at runtime.
+    assigned = set(re.findall(r'fallback_kind = "([a-z_]+)"', _MAIN))
+    assigned |= set(re.findall(
+        r'stages_capture\["baml_fallback"\] = "([a-z_]+)"', _MAIN))
+    assert assigned, "the regex found no fallback_kind assignment in main.py"
+    assert assigned == set(sh.EXPANSION_FALLBACK_KINDS), (
+        sorted(assigned), sorted(sh.EXPANSION_FALLBACK_KINDS))
+
+
+def test_the_HEALTH_READABLE_declaration_MATCHES_the_build():
+    # The declaration is the thing every bucket's eligibility rests on, so it
+    # is checked against the build rather than trusted.
+    assert set(sh.HEALTH_READABLE) <= set(sh.STAGE_NAMES)
+
+    # answer: unreadable exactly while this build has no degradation module.
+    has_degradation = os.path.exists(os.path.join(_HERE, "degradation.py"))
+    assert ("answer" in sh.HEALTH_READABLE) == has_degradation, (
+        "HEALTH_READABLE says answer is %sreadable but degradation.py is %s"
+        % ("" if "answer" in sh.HEALTH_READABLE else "un",
+           "present" if has_degradation else "absent"))
+
+    # verifier: unreadable exactly while nothing in THIS BUILD emits a
+    # verification_failure value.
+    #
+    # The population is the backend modules that run in the image, and the
+    # exclusions are named with a reason rather than filtered by prefix:
+    #
+    #   main.py, stage_health.py   mention the parameter -- one passes the
+    #                              sentinel, one declares it -- and neither
+    #                              produces a value. Both are read directly
+    #                              elsewhere in this test.
+    #   test_*.py, mutate_*.py     harnesses. They are repo artifacts, not
+    #                              part of the running backend, and the
+    #                              mutation harness quotes the very string
+    #                              this scan looks for. Each one is asserted
+    #                              below to be absent from main.py's imports,
+    #                              so a module cannot escape the real
+    #                              question just by being named like a
+    #                              harness.
+    MENTIONS_NOT_PRODUCES = ("main.py", "stage_health.py")
+    producers, scanned, harnesses = [], [], []
+    for path in sorted(glob.glob(os.path.join(_HERE, "*.py"))):
+        base = os.path.basename(path)
+        if base in MENTIONS_NOT_PRODUCES:
+            continue
+        if base.startswith("test_") or base.startswith("mutate_"):
+            harnesses.append(base)
+            continue
+        scanned.append(base)
+        if "verification_failure=" in io.open(path, encoding="utf-8").read():
+            producers.append(base)
+
+    # A scan over an empty or near-empty set reports no producers and passes
+    # on nothing. The backend has well over five runtime modules.
+    assert len(scanned) > 5, scanned
+    for base in harnesses:
+        stem = base[:-3]
+        assert ("from . import %s" % stem) not in _MAIN, base
+        assert ("from .%s import" % stem) not in _MAIN, base
+        assert ("import %s" % stem) not in _MAIN, base
+
+    assert ("verifier" in sh.HEALTH_READABLE) == bool(producers), (
+        "HEALTH_READABLE says verifier is %sreadable; producers found: %r "
+        "(scanned %d runtime modules, excluded %d harnesses)"
+        % ("" if "verifier" in sh.HEALTH_READABLE else "un", producers,
+           len(scanned), len(harnesses)))
+
+    # main.py must pass the sentinel for every stage declared unreadable, and
+    # must NOT pass it for a stage declared readable.
+    param = {"answer": "answer_degraded", "verifier": "verification_failure",
+             "expansion": "expansion_error",
+             "entity_lookup": "entity_lookup_mode"}
+    for name in sh.STAGE_NAMES:
+        sentinel = "%s=stage_health.UNOBSERVABLE" % param[name]
+        if name in sh.HEALTH_READABLE:
+            assert sentinel not in _MAIN, (
+                "%s is declared readable but main.py records it as "
+                "UNOBSERVABLE" % name)
+        else:
+            assert sentinel in _MAIN or (
+                "%s=(_answer_failure_kind if _answer_failure_kind" % param[name]
+                in _MAIN), (
+                "%s is declared unreadable but main.py never records the "
+                "sentinel for it" % name)
+
+
+def test_the_PUBLIC_payload_still_carries_NO_counters_and_NO_sentinel():
+    # Re-asserted over the new buckets: four more keys is four more chances to
+    # leak a count or the sentinel into a response any operator can curl.
+    sh._reset_for_tests()
+    sh.record_request(expansion_error="boom 429",
+                      expansion_fallback="junk_kind_nobody_declared",
+                      entity_lookup_mode="full",
+                      answer_degraded=sh.UNOBSERVABLE,
+                      verification_failure=sh.UNOBSERVABLE)
+    blob = json.dumps(sh.public_snapshot())
+    assert sh.UNOBSERVABLE not in blob, blob
+    assert "__" not in blob, blob
+    assert "429" not in blob and "junk_kind" not in blob, blob
+    for word in _COUNTER_WORDS:
+        assert word not in blob, (word, blob)
+    assert not any(ch.isdigit() for ch in blob), blob
+
+
 if __name__ == "__main__":
-    EXPECTED_TEST_COUNT = 31
+    EXPECTED_TEST_COUNT = 51
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print(

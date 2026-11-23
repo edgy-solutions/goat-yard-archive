@@ -52,17 +52,40 @@ _STARTED_MONOTONIC = time.monotonic()
 
 # backend/main.py -- the fallback_kind / plain-local mirror values set in the
 # BAML-expansion except block (ADR-0012 / ADR-0013 Part D dispatch) and the
-# ADR-0014 fail-anchored gate:
-#   "anchored_manifest_trusted"        backend/main.py:703
-#   "poisoned_manifest_suppressed"     backend/main.py:712
-#   "dedup_only"                       backend/main.py:732
-#   "vector_tier_degraded_suppressed"  backend/main.py:758
-EXPANSION_FALLBACK_KINDS = frozenset({
+# ADR-0014 fail-anchored gate. Split by MEANING, because D-005 was that all
+# four drove the stage false and only a fault should:
+#
+#   "anchored_manifest_trusted"        main.py:680  designed RECOVERY -- the
+#       punt was a coin-flip, the thesaurus fired, the anchored manifest is
+#       kept. The branch exists BECAUSE the punt is unreliable, and taking it
+#       successfully is the good outcome.
+#   "poisoned_manifest_suppressed"     main.py:689  designed suppression
+#       (ADR-0012): punt plus thesaurus drought, so the boost is dropped on
+#       purpose.
+#   "dedup_only"                       main.py:709  routine normalisation
+#       (ADR-0008 step 2d): case-insensitive duplicates stripped.
+#   "vector_tier_degraded_suppressed"  main.py:742  ADR-0014. The fault is in
+#       ANOTHER stage -- entity_lookup records degraded_no_vector and goes
+#       false on its own counter. Reading it as an expansion fault too is how
+#       one infrastructure blip read as two unhealthy stages.
+#
+# The line numbers above drift; the born-test
+# test_every_declared_fallback_kind_is_assigned_in_main checks both
+# directions against main.py's source, which is the part that cannot drift.
+EXPANSION_FALLBACK_FAULTLESS = frozenset({
     "anchored_manifest_trusted",
     "poisoned_manifest_suppressed",
     "dedup_only",
     "vector_tier_degraded_suppressed",
 })
+
+# Empty TODAY, and kept as a named set rather than left implicit: a future
+# fallback kind that really is an expansion fault has a declared home, and
+# adding one to EXPANSION_FALLBACK_FAULTLESS by reflex is then a choice
+# somebody made rather than the only slot available.
+EXPANSION_FALLBACK_FAULTS = frozenset()
+
+EXPANSION_FALLBACK_KINDS = EXPANSION_FALLBACK_FAULTLESS | EXPANSION_FALLBACK_FAULTS
 
 # backend/gill_search.py:609 -- get_relevant_entities returns exactly one of
 # these two modes ("full" when the vector tier executed, "degraded_no_vector"
@@ -94,6 +117,79 @@ UNOBSERVABLE = "__unobservable__"
 VERIFICATION_FAILURE_KINDS = frozenset({
     "cited_sources_not_in_context",
 })
+
+
+# ---------------------------------------------------------------------------
+# Build declarations (D-004 / D-005). Which bucket a stage is ELIGIBLE for is
+# a property of this build, decided at import. It is never inferred from a
+# counter, because that is what both defects were: `not_observable` membership
+# came from whether the last request happened to pass the sentinel, and a
+# designed suppression had nowhere to go but `false`.
+#
+# THE ASYMMETRY, stated because it is the whole design: a reported FAULT is
+# taken at face value -- somebody observed it, so `false` is earned no matter
+# what this build claims to be able to read. A reported HEALTH is not. "No
+# fault seen" is not an observation of health when the build has nothing to
+# read, which is the UNOBSERVABLE rationale from 0.3.2 carried through. So
+# faults need no declaration and health claims are checked against one.
+# ---------------------------------------------------------------------------
+
+STAGE_NAMES = ("expansion", "entity_lookup", "answer", "verifier")
+
+# Stages whose HEALTH this build can read, i.e. where a nominal outcome is a
+# positive observation rather than an absence:
+#
+#   expansion      main.py assigns _expansion_error from the real exception in
+#                  the BAML except block and leaves it None otherwise, so a
+#                  clean expansion is observed.
+#   entity_lookup  get_relevant_entities returns the mode on every call
+#                  (gill_search.py), so every request observes it.
+#
+# NOT here, and why -- this is the 0.3.x fact D-004 and the 0.3.2 release
+# record both name:
+#
+#   answer         there is no backend/degradation.py in this build. Its
+#                  FAULTS are readable (backend/answer_failure.py, D-006) and
+#                  are taken at face value by the asymmetry above; its health
+#                  is not, so main.py passes UNOBSERVABLE on the nominal path.
+#   verifier       nothing in this build emits verification_failure at all.
+#
+# Adding a signal source without adding the stage here is a visible omission:
+# test_the_health_readable_declaration_matches_the_build fails.
+HEALTH_READABLE = frozenset({"expansion", "entity_lookup"})
+
+# Stages that can take a designed-suppression or designed-recovery branch in
+# THIS build's code path. Expansion can because ADR-0012, ADR-0013 Part D and
+# ADR-0014 are in it. A stage joins by declaration, so adding a suppression
+# branch without declaring it here does not silently re-use `false` -- the
+# kind lands outside every allowlist and the stage reads
+# "unclassified_signal", which is an alarm with a different name.
+DESIGN_SUPPRESSING_STAGES = frozenset({"expansion"})
+
+# The buckets public_snapshot() returns alongside "stages". Every stage lands
+# in exactly one of these or in "stages", and that is asserted on every call.
+#
+#   not_observable             this build cannot read the stage's health.
+#   awaiting_first_observation observable, and nothing has run yet. D-004: this
+#                              is NOT `false`. A cold process must not page
+#                              anyone, and `false` is the value that pages.
+#   suppressed_by_design       the stage took a designed suppression or a
+#                              designed recovery. D-005: NOT `false`, and not
+#                              `true` either -- it is neither health nor fault.
+#   unclassified_signal        this build recorded something about the stage it
+#                              cannot classify: a value outside every
+#                              allowlist, a suppression from a stage that does
+#                              not declare one, or a health claim for a stage
+#                              whose health this build says it cannot read.
+#                              Always a bug in the build, never a user-visible
+#                              condition, and it alarms rather than defaulting
+#                              either way.
+PUBLIC_BUCKETS = (
+    "not_observable",
+    "awaiting_first_observation",
+    "suppressed_by_design",
+    "unclassified_signal",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -259,70 +355,149 @@ def record_request(
         pass
 
 
-def public_snapshot() -> dict:
-    """Name and boolean per stage, for a production monitor. No counters.
+def _stage_signals(s: dict) -> dict:
+    """Fold the counters into four numbers per stage. Pure arithmetic.
 
-    0.3.2: this is what GET /health/stages returns. `snapshot()` keeps every
-    counter and stays the internal API; nothing exposes it over HTTP.
+    Every allowlist membership test is done HERE, in one place, so a value
+    this build does not recognise cannot reach a bucket decision as if it
+    had been understood:
 
-    healthy == "this stage RAN at least once in this process AND recorded no
-    fault". A stage that never ran is therefore false, not true: a monitor
-    whose green light means "nothing has happened yet" is the silence this
-    module exists to remove, so the ambiguity is resolved toward alarm.
-
-    THE CONFLATION, stated rather than hidden: false means "never ran" OR
-    "faulted", and the boolean cannot tell an operator which. That is the price
-    of name+boolean. `snapshot()` distinguishes them and is one import away for
-    anything running in-process.
-
-    A fault always wins over a pass: a stage with one degraded run and a
-    thousand clean ones is false. These are cumulative since process start,
-    so a stage that faulted once never goes green again without a restart.
-    That is deliberate at this granularity -- a rate belongs in a counter,
-    and this response has none.
-
-    "not_observable" is a THIRD outcome, and it exists because of this release
-    line. 0.3.x has no backend/degradation.py and no verification_failure to
-    read, so main.py records answer and verifier as UNOBSERVABLE on every
-    request. A boolean has nowhere to put "the stage ran and this build cannot
-    say": false would be an alarm that can never clear, and true would be a
-    fabricated pass in the one tool built to detect fabricated health. So the
-    stage gets NO boolean and is named here instead. A consumer that reads
-    `stages["answer"]` without checking this list gets a KeyError rather than
-    a wrong answer, which is the error I want it to make.
+      observations   the stage ran and something was recorded about it.
+                     "not_run" is deliberately NOT an observation -- a stage
+                     that was never reached has not been observed, which is
+                     the third state this module already kept.
+      faults         a recorded, allowlisted fault.
+      designed       a recorded, allowlisted designed suppression or recovery.
+      health_claims  a recorded claim that the stage was HEALTHY.
+      unclassified   a recorded value outside every allowlist for the stage.
     """
-    s = snapshot()
-    stages, not_observable = {}, []
+    out = {}
 
     exp = s["expansion"]
-    # A fallback is only ever recorded in the BAML-expansion except block, so
-    # fallbacks without errored should be impossible; it is in the condition
-    # anyway because a future caller recording one without an error would
-    # otherwise turn a degraded expansion green.
-    stages["expansion"] = bool(
-        (exp["ok"] + exp["errored"]) > 0 and exp["errored"] == 0 and not exp["fallbacks"])
+    fb = exp["fallbacks"]
+    out["expansion"] = {
+        "observations": exp["ok"] + exp["errored"],
+        "faults": exp["errored"] + sum(
+            v for k, v in fb.items() if k in EXPANSION_FALLBACK_FAULTS),
+        "designed": sum(
+            v for k, v in fb.items() if k in EXPANSION_FALLBACK_FAULTLESS),
+        "health_claims": exp["ok"],
+        "unclassified": sum(
+            v for k, v in fb.items() if k not in EXPANSION_FALLBACK_KINDS),
+    }
 
     modes = s["entity_lookup"]["modes"]
-    # "full" is the only healthy mode; "degraded_no_vector" means the embedding
-    # call failed and the lookup served BM25/substring only, and "other" means a
-    # mode this build does not recognise.
-    stages["entity_lookup"] = bool(
-        sum(modes.values()) > 0 and all(v == 0 for k, v in modes.items() if k != "full")
-        and modes.get("full", 0) > 0)
+    out["entity_lookup"] = {
+        "observations": sum(modes.values()),
+        # "degraded_no_vector" is a real fault: the embedding call failed and
+        # the lookup served BM25/substring only.
+        "faults": modes.get("degraded_no_vector", 0),
+        "designed": 0,
+        "health_claims": modes.get("full", 0),
+        "unclassified": sum(
+            v for k, v in modes.items() if k not in ENTITY_LOOKUP_MODES),
+    }
 
-    for name, fault_key in (("answer", "degraded"), ("verifier", "failures")):
+    for name, fault_key, allowed in (
+            ("answer", "degraded", ANSWER_DEGRADED_REASONS),
+            ("verifier", "failures", VERIFICATION_FAILURE_KINDS)):
         st = s[name]
-        faulted = any(v > 0 for v in st[fault_key].values())
-        if faulted:
-            stages[name] = False
-        elif st["ok"] > 0:
-            stages[name] = True
-        elif st["unobservable"] > 0:
-            not_observable.append(name)
-        else:
-            stages[name] = False
+        bad = st[fault_key]
+        out[name] = {
+            "observations": st["ok"] + st["unobservable"] + sum(bad.values()),
+            "faults": sum(v for k, v in bad.items() if k in allowed),
+            "designed": 0,
+            "health_claims": st["ok"],
+            "unclassified": sum(v for k, v in bad.items() if k not in allowed),
+        }
 
-    return {"stages": stages, "not_observable": not_observable}
+    return out
+
+
+def public_snapshot() -> dict:
+    """One value per outcome, for a production monitor. No counters.
+
+    This is what GET /health/stages returns. `snapshot()` keeps every counter
+    and stays the internal API; nothing exposes it over HTTP.
+
+    `stages[name]` is a boolean and carries TWO outcomes and no others:
+
+        False  observed and faulted.
+        True   observed at least once, this build can read its health, and
+               nothing non-nominal was recorded.
+
+    Everything else is a NAMED bucket (see PUBLIC_BUCKETS above), because a
+    boolean asked to carry a third meaning is D-004 and D-005 -- a cold
+    process and a designed suppression both read as the alarm value. A stage
+    in a bucket gets NO boolean: a consumer that reads `stages["answer"]`
+    without checking gets a KeyError rather than a wrong answer, which is the
+    error it should make.
+
+    Ordering, highest precedence first, and each step is a claim:
+
+      1. unclassified_signal -- a value this build cannot classify is never
+         resolved toward either answer.
+      2. False -- a reported fault is taken at face value (the asymmetry above)
+         and outweighs any number of clean runs. Cumulative since process
+         start, so a stage that faulted once stays false until restart; a rate
+         belongs in a counter and this response has none.
+      3. suppressed_by_design -- outweighs a clean run for the same reason a
+         fault does: the alternative is that one clean request afterwards hides
+         it. Also sticky, and also a counter's job if a rate is wanted.
+      4. not_observable -- a build fact, so it outranks "nothing yet": on a
+         cold process `answer` and `verifier` belong here, not in
+         awaiting_first_observation, and they stay here afterwards.
+      5. awaiting_first_observation -- observable, zero observations.
+      6. True.
+
+    The placement invariant is asserted on every call, so a future stage added
+    to STAGE_NAMES without a path through this function 500s the operator
+    endpoint instead of silently vanishing from the payload. That is
+    deliberately unlike `record_request`, which never raises because it is on
+    the user's request path; this one is not.
+    """
+    s = snapshot()
+    sig = _stage_signals(s)
+
+    stages = {}
+    buckets = {name: [] for name in PUBLIC_BUCKETS}
+
+    for name in STAGE_NAMES:
+        g = sig[name]
+        if g["unclassified"] > 0:
+            buckets["unclassified_signal"].append(name)
+        elif g["faults"] > 0:
+            stages[name] = False
+        elif g["designed"] > 0:
+            # A suppression recorded for a stage that does not declare one is
+            # the "wired without declaring" case: it is not health, it is not
+            # a fault, and it must not pick either.
+            if name in DESIGN_SUPPRESSING_STAGES:
+                buckets["suppressed_by_design"].append(name)
+            else:
+                buckets["unclassified_signal"].append(name)
+        elif name not in HEALTH_READABLE:
+            # The build says this stage's health cannot be read. If a caller
+            # claimed health anyway, the declaration and the code disagree --
+            # report the disagreement rather than discarding the claim.
+            if g["health_claims"] > 0:
+                buckets["unclassified_signal"].append(name)
+            else:
+                buckets["not_observable"].append(name)
+        elif g["observations"] == 0:
+            buckets["awaiting_first_observation"].append(name)
+        else:
+            stages[name] = True
+
+    placed = sorted(list(stages) + [n for b in buckets.values() for n in b])
+    assert placed == sorted(STAGE_NAMES), (
+        "every stage must land in stages or in exactly one bucket: placed %r "
+        "for stages %r" % (placed, list(STAGE_NAMES)))
+
+    out = {"stages": stages}
+    for name in PUBLIC_BUCKETS:
+        out[name] = sorted(buckets[name])
+    return out
 
 
 def snapshot() -> dict:

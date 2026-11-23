@@ -1,7 +1,9 @@
 # D-004 — `/health/stages` alarms on a cold process
 
-**Status**: open. Scheduled for 0.3.4 by ruling (Chris, 2026-10-18 consolidated,
-item 5).
+**Status**: fixed on branch `release-0.3.4`, 2026-11-22 (unreleased, not
+deployed; the endpoint is still reachable only from inside the cluster -- see
+*What this fix does NOT solve*). Originally scheduled for 0.3.4 by ruling
+(Chris, 2026-10-18 consolidated, item 5).
 **Found**: 2026-10-18, during the 0.3.3 smoke on gya-test.
 **Observed on production**: 2026-10-25, during the 0.3.2 acceptance (see below).
 **Affects**: 0.3.2 and 0.3.3 identically — `backend/stage_health.py` is
@@ -135,3 +137,155 @@ Two consequences, both now concrete:
   endpoint during a production acceptance, which is the consumer this release
   built the endpoint for. A false alarm that only a person reads is still a
   false alarm.
+## Fixed in 0.3.4 — what was decided
+
+Fixed with [D-005](D-005-stage-health-conflates-suppression-with-fault.md) in
+one pass, as ruled. They are the same defect in the data model — a boolean
+asked to carry more than two outcomes — and fixing one alone would have left
+the endpoint with a value that means two things.
+
+`GET /health/stages` now returns one value per outcome:
+
+```json
+{"stages": {"expansion": true, "entity_lookup": true},
+ "not_observable": ["answer", "verifier"],
+ "awaiting_first_observation": [],
+ "suppressed_by_design": [],
+ "unclassified_signal": []}
+```
+
+**`false` means "observed and faulted" and nothing else.** That is the whole
+fix. `false` is the value that pages someone, so a cold process, a designed
+suppression and a build that cannot read a stage all had to leave it.
+
+**`not_observable` is a build fact now, decided at import.** It was derived
+from the request stream — membership came from whether the last request
+happened to pass the `UNOBSERVABLE` sentinel — so on a cold process the list
+was empty and all four stages fell through to the `else: False` arm. The
+module declares `HEALTH_READABLE = {"expansion", "entity_lookup"}` and that
+answer is the same before the first request and after the thousandth.
+
+**A build declaration is checked against the build, not trusted.**
+`test_the_HEALTH_READABLE_declaration_MATCHES_the_build` asserts `answer` is
+declared unreadable *exactly while* there is no `backend/degradation.py`, that
+`verifier` is declared unreadable *exactly while* no runtime module under
+`backend/` emits a `verification_failure=` value, and that `main.py` records
+the sentinel for every stage declared unreadable and for none declared
+readable. Adding a signal source without declaring it fails the suite rather
+than silently reporting a stage healthy.
+
+**The fault/health asymmetry, stated because it is the design.** A reported
+FAULT is taken at face value — somebody observed it, so `false` is earned
+regardless of what the build claims it can read. A reported HEALTH is not:
+"no fault seen" is not an observation of health when there is nothing to
+read, which is the 0.3.2 `UNOBSERVABLE` rationale carried through. So faults
+need no declaration and health claims are checked against one — a health claim
+for a stage declared unreadable reports `unclassified_signal` instead of being
+discarded.
+
+**`awaiting_first_observation` is its own name.** A stage that is observable
+and has not run yet is not healthy and is not faulted. `not_run` stays out of
+the observation count for the same reason it was kept out of `ok` in 0.3.2: a
+stage that was never reached has not been observed.
+
+**The placement invariant is asserted on every call.** Every stage lands in
+`stages` or in exactly one bucket, and `public_snapshot` raises if it does
+not. That is deliberately unlike `record_request`, which never raises because
+it sits on the user's request path; this one is an operator endpoint, and a
+500 saying the module cannot produce a consistent answer beats a payload with
+a stage quietly missing from it.
+
+**Born-tests: the cold read happens in a fresh interpreter.** D-004's
+acceptance says a suite calling `_reset_for_tests()` after an import that
+already served traffic is not cold, and `backend/test_stage_health.py` is
+exactly such a suite — by the time any test runs, the module has been
+imported and other tests have recorded into it. So the cold tests spawn a
+child interpreter that imports `stage_health` and calls `public_snapshot()`
+before anything touches it. The child prints `requests_recorded` alongside
+the cold read as the witness that it really was zero, because a cold claim
+with no count behind it is prose, and
+`test_the_cold_probe_is_actually_COLD` asserts the probe's own source
+contains no `_reset_for_tests` — the guard on the guard.
+
+`backend/test_stage_health.py` 31 → 51. Three existing tests were rewritten
+rather than deleted, each keeping its original reasoning as the thing being
+corrected: the cold-process test asserted every stage reads `false` (that IS
+this defect), the fallback-without-error test asserted `false` on a reason
+D-005 shows to be wrong, and the name-and-boolean test passed `None` for
+`answer`/`verifier`, which on this build is a health claim for a stage whose
+health it cannot read.
+
+**Mutation run**: `backend/mutate_d004_d005_born_test.py`, 16 mutations, all
+behaving as declared. Both defects put back; the two overcorrections (a
+suppression reading green, the real fault channel dropped); an unclassifiable
+value resolved toward green; a health claim silently discarded; the
+declarations emptied, widened and narrowed; `main.py` claiming verifier
+health; a stage dropped from `STAGE_NAMES` and a stage added with no path
+through the projection; the cold probe reaching for `_reset_for_tests`; and
+the pinned test count.
+
+**One of those found a hole in a check rather than in the fix**, before any
+mutation ran. The verifier-producer scan excluded `test_*.py` and then read
+the new mutation harness, which quotes
+`verification_failure=stage_health.UNOBSERVABLE` as mutation text — so it
+called a harness a producer and failed the suite. The scan's population was
+wrong: it asked "does any `.py` under `backend/` emit this?" when the question
+is "does anything in this BUILD emit it?" The fix is to the check: exclusions
+are named with a reason, each harness is asserted absent from `main.py`'s
+imports so a module cannot escape the real question by being named like one,
+and the scanned population is counted (`> 5`) because a scan over an empty set
+reports no producers and passes on nothing.
+
+## What this fix does NOT solve
+
+- **Nothing is deployed, and the born-test is not a request.** The cold window
+  is exercised at the module in a fresh interpreter; nothing here started
+  uvicorn or served an HTTP request. The route is tied to the module by a
+  source assertion (`return stage_health.public_snapshot()`), which is a
+  statement about source text. The 0.3.4 gate run has to `curl
+  /health/stages` on a **freshly rolled pod before any request reaches it**,
+  then again after one served request, and compare — and the probe must not
+  itself be what warms the process.
+- **The standing rule does not lift in production.** "Nothing alerts on
+  `/health/stages` until this and D-005 are both fixed" lifts when both
+  born-tests are green against a genuinely cold process. They are green in
+  this repo as of 2026-11-22. Production is still running 0.3.2/0.3.3 code,
+  where the defect is intact, so the rule stays in force there until 0.3.4 is
+  deployed and the gate run reads a cold pod.
+- **The endpoint this fix unblocks still has no route from outside the
+  cluster.** The route is registered at `/health/stages` (`backend/main.py`
+  line 1238), and the chart's default values route `/api` to the api service
+  and `/` to the UI, so an external monitor asking for `/health/stages` is
+  answered by the frontend. `docs/releases/0.3.2.md:40` found this at the
+  time; the production values are in Chris's `~/.gya` and are operator-only,
+  so the chart default and that record are what this rests on. Line 48 of
+  the same record says **0.3.3 adds `/api/health/stages` additively** -- there
+  is no such route in this build and 0.3.3's own record does not claim it
+  landed, so it is a planned item that did not land, with nothing falsely
+  claiming it did. Not
+  in 0.3.4's scope, not added here, and named so the gap is not rediscovered
+  as a surprise during the gate run.
+- **Both `false` and `suppressed_by_design` are sticky.** They are cumulative
+  since process start, so a stage that faulted or suppressed once never
+  returns to `true` without a restart. A monitor reads "ever happened", not a
+  rate. Deliberate at this granularity — a rate belongs in a counter, and this
+  payload has none — but it means a single transient keeps a stage out of
+  `stages` for the life of the pod.
+- **Five keys where there were two.** Every added key is another thing a
+  consumer can read wrongly, and the specific hazard is a cold pod: `stages`
+  is now `{}` there, which a naive consumer could read as "no stages exist"
+  rather than "nothing has run yet". The KeyError-over-wrong-answer property
+  is what guards it, and that is a guard against reading the wrong key, not
+  against misreading an empty dict.
+- **`not_run` is still invisible in the public projection.** A process whose
+  every request exited on empty retrieval has `answer`/`verifier` in
+  `not_observable` by build, and the fact that they were never *reached* on
+  any request path is not expressible in the payload. That distinction lives
+  in `snapshot()` and is one import away in-process.
+- **It does not fix [D-003](D-003-retry-bound-declared-not-observed.md).** A
+  stage that succeeded after retries is still indistinguishable from one that
+  succeeded first time; flaky transport versus broken transport is a third
+  conflation with its own entry.
+- **No retrieval or answer behaviour changed.** Whether a sentinel punt should
+  be recorded as an expansion error at all is the answer-quality question
+  D-005 carries into the paired gate run, and no branch was touched.
