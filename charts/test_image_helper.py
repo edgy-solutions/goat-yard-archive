@@ -1,6 +1,12 @@
-"""Born-tests for the `goat-yard-archive.image` chart helper.
+"""Born-tests for the `goat-yard-archive` chart.
 
     python charts/test_image_helper.py
+
+The name is historical: this file began as tests for the
+`goat-yard-archive.image` helper and is now the chart's one suite, because
+RELEASE_PROCESS.md runs one chart command and a second file would be a gate
+somebody has to remember. It also holds the minio memory/strategy/hook pins,
+the release-branch object-set pin, and D-007's config-rollout checks.
 
 The helper lets a deployment be pinned to an exact artefact: it emits
 `repository@<digest>` when `image.digest` is set and `repository:<tag>`
@@ -383,6 +389,277 @@ def test_values_frontend_renders_the_expected_object_set():
         % (sorted(set(got) - set(expected)), sorted(set(expected) - set(got))))
 
 
+# --- D-007: a config-only upgrade must restart the pods that read the config --
+#
+# `envFrom` is resolved once, at container start. Before this fix the api and
+# ui pod templates carried no checksum, so an upgrade changing only a ConfigMap
+# value updated the object and left the pod template byte-identical: no new
+# ReplicaSet, no rollout, a `deployed` revision, and a container still holding
+# the old value. These checks are written so that each can see that state come
+# back -- and the control, an unrelated change, is shown NOT to move the
+# hashes, because a hash that moves for everything says nothing about what
+# changed.
+#
+# Names below are the ones values-frontend.yaml renders; the object-set pin
+# above holds the same spellings.
+
+SHARED_CONFIG = "ConfigMap/gya-frontend-config"
+SHARED_SECRET = "Secret/gya-frontend-secrets"
+SHARED_CONSUMERS = ["Deployment/gya-frontend-api", "Deployment/gya-frontend-ui"]
+CHECKSUM_KEYS = ("checksum/config", "checksum/secret")
+
+
+def _by_name(docs, name):
+    """The one object named `Kind/name`, or an AssertionError naming its absence."""
+    kind, _, nm = name.partition("/")
+    found = [d for d in docs
+             if d.get("kind") == kind and d.get("metadata", {}).get("name") == nm]
+    assert len(found) == 1, (
+        "expected exactly one %s in the render, found %d -- a check about its "
+        "annotations cannot pass without it" % (name, len(found)))
+    return found[0]
+
+
+def _pod_annotations(dep):
+    return dep["spec"]["template"]["metadata"].get("annotations", {}) or {}
+
+
+def _shared_names(docs):
+    """The shared ConfigMap and Secret names, read out of this render.
+
+    Derived rather than hardcoded because the fullname differs per overlay:
+    `gya-frontend-*` over the prod values file, `rel-goat-yard-archive-*` over
+    values.yaml. The chart renders exactly one Secret ending in `-secrets`
+    (secret.yaml is unconditional, and minio's is `<fullname>-minio`), so the
+    prefix comes from that object. `litellm-config` also ends in `-config` and
+    is not its sibling, which is why the suffix alone is not the rule.
+    """
+    secs = [d["metadata"]["name"] for d in docs
+            if d.get("kind") == "Secret"
+            and d.get("metadata", {}).get("name", "").endswith("-secrets")]
+    assert len(secs) == 1, (
+        "expected exactly one shared Secret in the render, found %s -- the "
+        "population of every check below is derived from it" % secs)
+    full = secs[0][: -len("-secrets")]
+    cfg = full + "-config"
+    # Both names are checked against the render. Matching a consumer on EITHER
+    # ref means a wrong ConfigMap name would otherwise be carried by the Secret
+    # ref and never noticed -- and a deployment reading the config and not the
+    # Secret, which is a plausible next change, would drop out of every
+    # population below without a word.
+    rendered = set(_kinds(docs))
+    for name in ("ConfigMap/" + cfg, "Secret/" + secs[0]):
+        assert name in rendered, (
+            "derived %s is not in the render -- the population of every check "
+            "below comes from these two names" % name)
+    return cfg, secs[0]
+
+
+def _shared_env_consumers(docs):
+    """Every Deployment whose containers read the shared ConfigMap or Secret.
+
+    Read out of the render rather than listed, so a deployment that picks up
+    `envFrom` later falls into the population of the check that already exists.
+    minio and litellm read their own objects and are not members.
+    """
+    wanted = set(_shared_names(docs))
+    out = []
+    for d in docs:
+        if d.get("kind") != "Deployment":
+            continue
+        hit = False
+        for c in d["spec"]["template"]["spec"].get("containers", []):
+            for ref in (c.get("envFrom") or []):
+                for body in ref.values():
+                    if (body or {}).get("name") in wanted:
+                        hit = True
+        if hit:
+            out.append(d)
+    return out
+
+
+def _is_digest(v):
+    return (isinstance(v, str) and len(v) == 64
+            and all(ch in "0123456789abcdef" for ch in v))
+
+
+def test_the_shared_config_is_read_by_exactly_the_two_known_deployments():
+    """The population, established before anything is claimed about it.
+
+    If a third deployment starts reading the shared ConfigMap this fails, rather
+    than leaving it quietly uncovered: the check below asserts a property of
+    every member, and would otherwise be satisfied by whichever set rendered.
+    """
+    _, out, _ = _render(values="values-frontend.yaml")
+    docs = _docs(out)
+    _by_name(docs, SHARED_CONFIG)
+    _by_name(docs, SHARED_SECRET)
+    got = sorted(_kinds(_shared_env_consumers(docs)))
+    assert got == SHARED_CONSUMERS, (
+        "the set of deployments reading the shared ConfigMap/Secret moved: %s" % got)
+
+
+def test_every_shared_config_consumer_carries_both_checksums():
+    """The fix, over the derived population rather than over a named pair."""
+    _, out, _ = _render(values="values-frontend.yaml")
+    deps = _shared_env_consumers(_docs(out))
+    assert deps, "no consumer rendered -- this check would pass on nothing"
+    for d in deps:
+        name = d["metadata"]["name"]
+        ann = _pod_annotations(d)
+        for key in CHECKSUM_KEYS:
+            assert key in ann, "%s pod template has no %s" % (name, key)
+            assert _is_digest(ann[key]), (
+                "%s %s is not a sha256 digest: %r" % (name, key, ann[key]))
+
+
+def test_the_checksums_are_on_the_pod_template_not_the_deployment():
+    """Where the annotation sits IS the mechanism.
+
+    On the Deployment's own metadata it would change the Deployment object and
+    leave the pod template identical -- the same deployed-and-wrong state the
+    defect describes, now with an annotation present as evidence that it had
+    been fixed.
+    """
+    _, out, _ = _render(values="values-frontend.yaml")
+    docs = _docs(out)
+    for name in SHARED_CONSUMERS:
+        dep = _by_name(docs, name)
+        top = dep.get("metadata", {}).get("annotations", {}) or {}
+        for key in CHECKSUM_KEYS:
+            assert key not in top, (
+                "%s carries %s on the Deployment metadata, where it rolls "
+                "nothing" % (name, key))
+            assert key in _pod_annotations(dep), "%s lost %s" % (name, key)
+
+
+def test_a_config_only_change_moves_the_pod_template():
+    """The witness for the defect: before the fix, two renders differing by one
+    ConfigMap value had byte-identical pod templates."""
+    _, a, _ = _render(values="values-frontend.yaml")
+    _, b, _ = _render(values="values-frontend.yaml",
+                      sets=["api.env.WEAVIATE_URL=http://moved.invalid"])
+    da, db = _docs(a), _docs(b)
+    assert _by_name(da, SHARED_CONFIG)["data"] != _by_name(db, SHARED_CONFIG)["data"], (
+        "the ConfigMap did not change, so this is not a config-only-change test")
+    for name in SHARED_CONSUMERS:
+        pa, pb = _by_name(da, name), _by_name(db, name)
+        assert pa["spec"]["template"] != pb["spec"]["template"], (
+            "%s pod template is unchanged by a ConfigMap change -- no rollout, "
+            "and the container keeps the old value" % name)
+        assert (_pod_annotations(pa)["checksum/config"]
+                != _pod_annotations(pb)["checksum/config"]), (
+            "%s checksum/config did not move with the ConfigMap" % name)
+
+
+def test_a_config_only_change_leaves_the_secret_checksum_alone():
+    """Two hashes, each naming what it is computed from. One combined hash would
+    roll the pod just as well and could not say which object moved."""
+    _, a, _ = _render(values="values-frontend.yaml")
+    _, b, _ = _render(values="values-frontend.yaml",
+                      sets=["api.env.WEAVIATE_URL=http://moved.invalid"])
+    da, db = _docs(a), _docs(b)
+    for name in SHARED_CONSUMERS:
+        assert (_pod_annotations(_by_name(da, name))["checksum/secret"]
+                == _pod_annotations(_by_name(db, name))["checksum/secret"]), (
+            "%s checksum/secret moved for a ConfigMap-only change" % name)
+
+
+def test_a_secret_only_change_moves_the_secret_checksum():
+    """The case with teeth. 2026-10-18 was a rotation, and a rotation under the
+    old chart updated the Secret and restarted nothing."""
+    _, a, _ = _render(values="values-frontend.yaml")
+    _, b, _ = _render(values="values-frontend.yaml",
+                      sets=["api.env.LANGFUSE_SECRET_KEY=rotated-not-a-real-key"])
+    da, db = _docs(a), _docs(b)
+    assert _by_name(da, SHARED_SECRET)["data"] != _by_name(db, SHARED_SECRET)["data"], (
+        "the Secret did not change, so this is not a secret-only-change test")
+    for name in SHARED_CONSUMERS:
+        aa = _pod_annotations(_by_name(da, name))
+        bb = _pod_annotations(_by_name(db, name))
+        assert aa["checksum/secret"] != bb["checksum/secret"], (
+            "%s checksum/secret did not move with the Secret -- a rotation "
+            "still would not restart it" % name)
+        assert aa["checksum/config"] == bb["checksum/config"], (
+            "%s checksum/config moved for a Secret-only change" % name)
+
+
+def test_an_unrelated_change_moves_neither_checksum():
+    """The control, and not a formality.
+
+    A hash taken over the values instead of over the rendered objects would move
+    for any edit at all. It would still fix the defect, and it would make every
+    upgrade a restart and the annotation useless as a signal of what changed.
+    """
+    _, a, _ = _render(values="values-frontend.yaml")
+    _, b, _ = _render(values="values-frontend.yaml", sets=["api.replicaCount=2"])
+    da, db = _docs(a), _docs(b)
+    ra = _by_name(da, "Deployment/gya-frontend-api")["spec"]["replicas"]
+    rb = _by_name(db, "Deployment/gya-frontend-api")["spec"]["replicas"]
+    assert ra != rb, "replicaCount did not take effect, so this control tests nothing"
+    for name in SHARED_CONSUMERS:
+        aa = _pod_annotations(_by_name(da, name))
+        bb = _pod_annotations(_by_name(db, name))
+        assert aa == bb, (
+            "%s checksums moved for a change to neither object: %s vs %s"
+            % (name, aa, bb))
+
+
+def test_neither_annotation_carries_the_secret_material():
+    """A digest, not the value.
+
+    The annotation is readable by anyone who can read the Deployment; it must
+    say THAT the Secret changed and no more. The marker is checked to have
+    reached the Secret first, or the search below would be looking for something
+    that was never there.
+    """
+    import base64
+    marker = "sentinel-not-a-real-key-7f3a1c"
+    _, out, _ = _render(values="values-frontend.yaml",
+                        sets=["api.env.LANGFUSE_SECRET_KEY=" + marker])
+    docs = _docs(out)
+    sec = _by_name(docs, SHARED_SECRET)
+    b64 = base64.b64encode(marker.encode()).decode()
+    assert sec.get("data", {}).get("LANGFUSE_SECRET_KEY") == b64, (
+        "the marker never reached the Secret, so this check would pass on nothing")
+    for name in SHARED_CONSUMERS:
+        blob = "; ".join("%s=%s" % kv for kv in sorted(_pod_annotations(
+            _by_name(docs, name)).items()))
+        for form in (marker, b64):
+            assert form not in blob, (
+                "%s annotations contain the secret material itself" % name)
+
+
+def test_every_overlay_renders_both_checksums_on_every_consumer():
+    """Breadth over the committed overlays, not the prod one alone.
+
+    values-backend.yaml renders neither deployment. That is asserted rather
+    than skipped: an overlay that silently stopped rendering its consumers
+    would otherwise pass this check by having nothing to check.
+    """
+    scored = 0
+    for v in VALUES_FILES:
+        _, out, _ = _render(values=v)
+        deps = _shared_env_consumers(_docs(out))
+        if v == "values-backend.yaml":
+            assert not deps, (
+                "values-backend.yaml now renders a shared-config consumer (%s); "
+                "it needs the annotations and a line in this check"
+                % _kinds(deps))
+            continue
+        assert len(deps) == 2, "%s rendered %d consumers, expected 2" % (v, len(deps))
+        for d in deps:
+            ann = _pod_annotations(d)
+            for key in CHECKSUM_KEYS:
+                assert _is_digest(ann.get(key)), (
+                    "%s / %s has no %s digest: %r"
+                    % (v, d["metadata"]["name"], key, ann.get(key)))
+            scored += 1
+    assert scored == 6, (
+        "expected 6 consumer renders across the overlays, scored %d -- the "
+        "breadth claim is over a set that moved" % scored)
+
+
 if __name__ == "__main__":
     if shutil.which("helm") is None:
         print("UNRUN  helm is not on PATH -- these checks did not run")
@@ -395,7 +672,7 @@ if __name__ == "__main__":
         print("UNRUN  PyYAML absent -- the minio shape checks parse the render and did not run")
         sys.exit(2)
 
-    EXPECTED_TEST_COUNT = 22
+    EXPECTED_TEST_COUNT = 31
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"

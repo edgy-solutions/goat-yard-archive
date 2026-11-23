@@ -16,6 +16,14 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
+      annotations:
+        # D-007: `envFrom` below is resolved once, at container start, so
+        # without these a config-only or secret-only upgrade would update the
+        # object, roll nothing, and leave this container on the old values.
+        # Hashed over the rendered templates, not the values. A digest of the
+        # Secret, never its contents. See docs/defects/D-007-*.md.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
       labels:
         app.kubernetes.io/name: {{ include "goat-yard-archive.name" . }}-ui
         app.kubernetes.io/instance: {{ .Release.Name }}

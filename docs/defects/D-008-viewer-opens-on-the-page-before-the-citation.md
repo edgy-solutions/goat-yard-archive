@@ -1,6 +1,8 @@
 # D-008 — the viewer opens on the page before the citation, and the caption can name a page the citation does not
 
-**Status**: open. Scheduled for 0.3.4 by ruling (Chris, 2026-11-15), as
+**Status**: fixed on branch `release-0.3.4`, 2026-11-22 (unreleased, not
+deployed, frontend not yet built -- see *What this fix does NOT solve*).
+Originally scheduled for 0.3.4 by ruling (Chris, 2026-11-15), as
 [§4 of the 0.3.4 scope](../releases/0.3.4.md), alongside
 [D-009](D-009-every-user-visible-page-number-is-the-scan-file-page.md).
 **Found**: 2026-11-15, from Chris's own use of the public site — the evidence

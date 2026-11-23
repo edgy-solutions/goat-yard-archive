@@ -1,6 +1,8 @@
 # D-006 — the provider's raw error text is returned to the user as the answer, at HTTP 200
 
-**Status**: open. Scheduled for 0.3.4 by ruling (Chris, 2026-11-01, item 5),
+**Status**: fixed on branch `release-0.3.4`, 2026-11-22 (unreleased, not
+deployed -- see *What this fix does NOT solve*).
+Originally scheduled for 0.3.4 by ruling (Chris, 2026-11-01, item 5),
 with [D-004](D-004-cold-process-stage-health-false-alarm.md) and
 [D-005](D-005-stage-health-conflates-suppression-with-fault.md).
 **Found**: 2026-10-26, in the blocked first arm of the paired gate run
