@@ -5,9 +5,17 @@ interface Rect { x: number; y: number; w: number; h: number; }
 
 export interface GalleryPage {
     vol: number;
+    // The scan FILE page. It resolves the PNG url, the scroll-anchor element
+    // id and the images-loaded map, and it is NOT shown to a reader: file 106
+    // of volume 1 is printed page 18 (D-009).
     page: number;
     url: string;
     boxes: Rect[];
+    // What to show a reader for this leaf: "Page 18", or the name of the state
+    // for a leaf with no printed number ("Front matter"). Computed once in
+    // App.tsx from the mapping the server sent, so this component holds no
+    // page arithmetic and no offsets.
+    printedLabel: string;
 }
 
 interface ScanGalleryProps {
@@ -98,7 +106,7 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
         <div className="relative w-full mb-8 shadow-lg">
             {/* Page Number Label */}
             <div className="absolute -top-6 left-0 text-amber-200/50 text-xs font-serif">
-                Page {page.page}
+                {page.printedLabel}
             </div>
 
             {/* Invisible Scroll Target Anchor */}
@@ -107,7 +115,7 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
             <img
                 ref={imgRef}
                 src={page.url}
-                alt={`Page ${page.page}`}
+                alt={page.printedLabel}
                 className="w-full h-auto block rounded-sm bg-white"
                 onLoad={handleLoad}
             />

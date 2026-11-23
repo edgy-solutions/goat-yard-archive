@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import List, Optional, Any
+from typing import Dict, List, Optional, Any
 
 # Import our modules
 from .gill_search import GillSearchEngine
@@ -34,6 +34,7 @@ from .webhooks import router as webhook_router
 from .bible_api import router as bible_router
 from .auth import get_optional_user_id, security
 from .bible_mapping import format_book_ranges
+from . import printed_pages
 from . import stage_health
 from . import answer_failure
 from . import debug_gate
@@ -348,7 +349,16 @@ class EvidenceItem(BaseModel):
     verse_ref: Optional[str] = None
     citation: str
     vol: int
+    # D-009. `page` is the scan FILE page -- the index of a PNG, an internal
+    # handle. It stays, because the scan URL and the gallery resolve from it.
+    # It is NOT a number to show a reader: file 106 of volume 1 is printed
+    # page 18. `printed_page` is the number a reader can use, and it is None
+    # for a leaf that has no printed number (front matter, back matter) rather
+    # than a clamped or substituted value. `printed_page_basis` says which of
+    # those it is, so an unmapped volume reads as a bug and not as a blank.
     page: int
+    printed_page: Optional[int] = None
+    printed_page_basis: Optional[str] = None
     scan: Optional[Any]
     footnotes: Optional[List[str]] = []
     entities: Optional[List[str]] = []
@@ -382,6 +392,17 @@ class SearchResponse(BaseModel):
     # the http middleware rejects nothing, so this body is reachable
     # unauthenticated. The kind goes to the operator channels only.
     answer_unavailable: bool = False
+    # D-009. The printed-page mapping for each volume this response mentions,
+    # so the viewer badge and the scan gallery can label a leaf the evidence
+    # list does not itself contain -- the gallery renders one page either side
+    # of the citation, and the scroll tracker reports whichever file page is
+    # visible, so a lookup built only from the evidence rows would have nothing
+    # to say about exactly the pages a reader scrolls to. The frontend holds no
+    # offsets of its own. An absent key means "no printed number can be stated
+    # for this volume", NOT "assume zero": the two served volumes do not share
+    # an offset (vol 1 is 88, vol 7 is 26), so a default would be a wrong
+    # number rather than a missing one.
+    page_mappings: Dict[str, Dict[str, int]] = {}
     # The model's reasoning text. Always returned so the frontend can
     # surface it when refused=True — the reasoning often names specific
     # SIDs the model considered but chose not to commit to, which turns
@@ -816,6 +837,8 @@ async def search(request: Request, req: SearchRequest):
             citation=r["citation"],
             vol=r["vol"],
             page=r["page"],
+            printed_page=r.get("printed_page"),
+            printed_page_basis=r.get("printed_page_basis"),
             scan=r.get("scan"),
             footnotes=r.get("footnotes", []),
             entities=r.get("entities", []),
@@ -1140,6 +1163,8 @@ async def search(request: Request, req: SearchRequest):
         print(f"DEBUG: First Evidence Item Entities: {evidence_objects[0].entities}")
     
     final_citations = [ev.citation for ev in evidence_objects]
+    page_mappings = printed_pages.mapping_for_volumes(
+        {ev.vol for ev in evidence_objects})
 
     # This build has no backend/degradation.py and no verification_failure
     # local, so the answer and verifier stages RAN and their health cannot be
@@ -1163,6 +1188,7 @@ async def search(request: Request, req: SearchRequest):
     return SearchResponse(
         answer=answer,
         citations=final_citations,
+        page_mappings=page_mappings,
         evidence=evidence_objects,
         verified=verified,
         answer_unavailable=_answer_failure_kind is not None,

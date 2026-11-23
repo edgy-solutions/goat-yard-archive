@@ -9,6 +9,7 @@ import weaviate.classes as wvc
 from typing import List, Dict, Any, Optional
 from langfuse import observe
 from .bible_mapping import BIBLE_BOOK_MAP
+from . import printed_pages
 
 class GillSearchEngine:
     def __init__(self):
@@ -340,9 +341,17 @@ class GillSearchEngine:
                 "sentence_data": s_data,
                 "content": obj.properties.get("content"),
                 "verse_ref": extracted_ref,
-                "citation": f"[Vol {vol_val}, p. {page_val}]",
+                # D-009. `citation` carries the PRINTED page, or no page
+                # number at all for a leaf that has none. `page` stays the scan
+                # FILE page: the scan URL and the gallery element ids resolve
+                # from it. The two numbers travel under distinct names so no
+                # consumer has to do the arithmetic at the call site.
+                "citation": printed_pages.citation(vol_val, page_val),
                 "vol": vol_val,
                 "page": page_val,
+                "printed_page": printed_pages.printed_page(vol_val, page_val),
+                "printed_page_basis": printed_pages.resolve(
+                    vol_val, page_val).basis,
                 "scan": scan_box,
                 "footnotes": obj.properties.get("footnotes", []),
                 "entities": entity_names,

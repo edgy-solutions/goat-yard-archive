@@ -22,6 +22,8 @@ import { TextWithVerses } from './components/TextWithVerses';
 // ... (Inside App function component)
 
 
+import { pageLabel, volumePageLabel, type PageMappings } from './printedPages';
+
 interface Rect { x: number; y: number; w: number; h: number; }
 
 interface ScanPageHighlight {
@@ -36,7 +38,13 @@ interface EvidenceItem {
     verse_ref?: string;
     citation: string;
     vol: number;
+    // The scan FILE page — an internal handle that resolves the PNG. Never
+    // render it: file 106 of volume 1 is printed page 18 (D-009).
     page: number;
+    // The number a reader can use, or null for a leaf that has none (front
+    // matter, back matter). `printed_page_basis` says which.
+    printed_page?: number | null;
+    printed_page_basis?: string | null;
     // scan can be legacy Rect[] or new ScanPageHighlight[]
     scan: Rect[] | ScanPageHighlight[] | null;
     score: number;
@@ -51,6 +59,11 @@ interface SearchResponse {
     citations: string[];
     evidence: EvidenceItem[];
     verified: boolean;
+    // D-009. Per-volume printed-page mapping for the volumes this response
+    // mentions, so the gallery and the viewer badge can label a leaf the
+    // evidence list does not contain. An absent key means no printed number
+    // can be stated for that volume — show none, never the file page.
+    page_mappings?: PageMappings;
     // Sentence IDs (bare form, no brackets) whose Gill quote couldn't be
     // verified — paraphrased, KJV-only, or no quote attached at all. Used
     // to apply the warning color + icon to the specific citation pills in
@@ -329,10 +342,10 @@ function App() {
     };
 
     // Prepare Pages for Gallery (Prev + Highlighted + Next)
-    const getGalleryPages = (ev: EvidenceItem | null) => {
+    const getGalleryPages = (ev: EvidenceItem | null, mappings?: PageMappings) => {
         if (!ev) return [];
 
-        let pages: { vol: number; page: number; url: string; boxes: Rect[] }[] = [];
+        let pages: { vol: number; page: number; url: string; boxes: Rect[]; printedLabel: string }[] = [];
         let minPage = ev.page;
         let maxPage = ev.page;
         let vol = ev.vol;
@@ -373,7 +386,12 @@ function App() {
                 // vol{volume}_page{N}_image{volume}.png. Hardcoding _image1 only ever
                 // worked while volume 1 was the sole volume.
                 url: `/scans/vol${vol}_page${p}_image${vol}.png`,
-                boxes: h ? h.boxes : []
+                boxes: h ? h.boxes : [],
+                // The label is resolved per leaf, not per row: a context page
+                // one either side of the citation is not in the evidence list,
+                // and a leaf with no printed number gets the name of its state
+                // rather than a substituted file page.
+                printedLabel: pageLabel(vol, p, mappings)
             });
         }
 
@@ -454,7 +472,13 @@ function App() {
     const closeOverlay = () => setView('chat');
 
     // Memoize the pages so we don't re-trigger ScanGallery's auto-scroll on every render (like when visiblePage updates)
-    const galleryPages = useMemo(() => getGalleryPages(activeEvidence), [activeEvidence]);
+    // The mapping is part of the memo key: the printed label on every leaf is
+    // derived from it, so a response carrying a different mapping must
+    // relabel. Leaving it out would keep one volume's labels on another
+    // volume's answer until the evidence object happened to change.
+    const galleryPages = useMemo(
+        () => getGalleryPages(activeEvidence, response?.page_mappings),
+        [activeEvidence, response?.page_mappings]);
 
     // Memoize dimensions to avoid recreating object on every render
     const originalDims = useMemo(() => getOriginalDims(activeEvidence), [activeEvidence]);
@@ -946,7 +970,7 @@ function App() {
                     {activeEvidence && (
                         <div className="absolute top-6 right-6 pointer-events-none z-10 text-right">
                             <div className="text-[#8D6E63] text-sm font-ui tracking-wide uppercase bg-[#1A1410]/80 px-3 py-1 rounded-full backdrop-blur-sm border border-[#8D6E63]/30 shadow-sm text-white/90">
-                                Vol. {activeEvidence.vol} — Page {visiblePage || activeEvidence.page}
+                                {volumePageLabel(activeEvidence.vol, visiblePage || activeEvidence.page, response?.page_mappings)}
                             </div>
                         </div>
                     )}
