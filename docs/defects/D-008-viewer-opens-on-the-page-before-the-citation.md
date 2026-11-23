@@ -90,3 +90,113 @@ wrong page in silence.
   reader looking at the Genesis 2:15 panel today meets both defects at once,
   and fixing this one alone leaves them on the right scan under the wrong
   printed number.
+
+## Fixed in 0.3.4 — what was decided
+
+Both branches are fixed, and the fix is shaped by why they survived: all three
+decisions lived inside `useEffect` closures in `ScanGallery.tsx` and `App.tsx`,
+where nothing could call them. They now live in `frontend/src/viewerFocus.ts`,
+a module with no DOM, no React, no side effects and no imports. The components
+**measure and apply**; they decide nothing.
+
+**Branch A — the no-boxes early return is gone.** `chooseScrollTop()` always
+has a target: `citedPageTop - SCROLL_PAD`, measured from the cited leaf's own
+`offsetTop`. A citation with no coordinates scrolls to its leaf and the caption
+names that leaf. The old `return` is not replaced by a boolean, either:
+`pagesBlockingScroll()` returns the **list** of leaves the target depends on
+(every leaf at or above the cited one, plus any leaf carrying a rectangle), so
+"not ready yet" and "nothing to scroll to" are no longer the same answer from
+outside. They were indistinguishable before, which is how branch A stayed
+invisible.
+
+**Branch B — the threshold is now in the unit of the thing it gates.** The
+observer records `entry.intersectionRect.height`, and `pickMostVisible()`
+compares **shares of the viewport**, not fractions of the element. At the
+fixture geometry the old rule is shown holding on the previous leaf —
+element-fractions 0.2 against 0.433, a difference of 0.233, under a threshold
+of 0.25 — while the cited leaf filled 65% of the screen and the previous one
+30%. The suite computes the old rule inline from the same inputs, so the defect
+and the fix are scored against one fixture rather than against a story.
+
+**The threshold was re-chosen in the new unit, not carried across.**
+`HYSTERESIS_SHARE_OF_VIEWPORT = 0.25` happens to be the same number as the old
+element-fraction constant. Carrying a number across a unit change because it
+reads the same would be the original error with a new label. It is a chosen
+design constant — a quarter of the screen of advantage before the caption moves
+— and there is **no measurement behind it**. If the caption is later found to
+flicker or to stick, that number is where to look, and nothing in this fix
+tells you which way to move it.
+
+**The caption names what it is computed from.** `captionTarget()` returns
+`page`, `citedPage` and a `basis` of `cited-page`, `cited-page-visible` or
+`reader-scrolled-away`; `viewerBadgeLabel()` appends `· cited: Page N` only in
+the third case. An unconditional fallback to the cited page was considered and
+**rejected**: it trades "you are on page 17" for "you are on page 18 while 17
+fills the screen", which is the same defect pointed the other way. The badge
+now has no form in which it gives a number without saying what the number is.
+One record no longer carries a true and a false statement about one citation.
+
+**Born-test.** `frontend/tests/test_viewerFocus.ts`, 28 tests, run with
+`node --experimental-strip-types frontend/tests/test_viewerFocus.ts` — no
+`npm install`, no `node_modules`, so it is executable **now** and not only by
+the gate run. It has a fixture per branch asserting the caption against the
+cited page, and three tests that read the component sources with comments
+stripped first (this file's own prose names `intersectionRatio` and 0.25
+repeatedly, so an unstripped check would be furniture). The suite derives its
+own collected count from its source, cross-checks the registry both ways, and
+pins the total, so a test defined and never run aborts the run before anything
+executes.
+
+**Mutation run.** `frontend/mutate_d008_born_test.py`, 25 mutations, each
+declaring what it must do: 22 caught by a named test, 2 by a pre-run check, and
+**1 uncaught and declared blind** (below). Every file restored and the
+restoration verified by sha256; suite green before the first mutation and after
+the last. Node caches no bytecode on disk, so the stale-`.pyc` trap that
+corrupted a row of the D-009 harness does not apply here — stated rather than
+assumed.
+
+## What this fix does NOT solve
+
+- **Nothing about the DOM.** The suite proves arithmetic over fixture
+  geometry. It does not prove that `offsetTop`, `intersectionRect.height` or
+  `scrollHeight` are read correctly, that the observer fires when it should, or
+  that a smooth scroll lands where it was told. A callback arriving mid-animation
+  is untested. The fix moved the decisions somewhere testable; the measurements
+  stayed where they were.
+- **The frontend is still not built, typechecked or seen in a browser.**
+  `frontend/node_modules` does not exist in this worktree. The born-test is
+  **executed but not typechecked**: it lives in `frontend/tests/` rather than
+  `frontend/src/` because `tsconfig.json` has `include: ["src"]` and the suite
+  imports `node:fs` while the frontend has no `@types/node` — a copy under
+  `src/` would fail `npm run build`. The 0.3.4 gate run must build the frontend
+  image and look at a real scroll and a real badge.
+- **One mutation is uncaught, and it is the one that matters most.** The three
+  component-source tests match the **old text** of each removed rule, so they
+  catch a revert and they do not catch a re-implementation in different words.
+  Re-adding branch A's early return as
+  `if (pages.filter(p => p.boxes.length > 0).length === 0) return;` leaves the
+  suite green at 28/28. It is listed in the harness as mode `blind`, run, and
+  asserted inert, because scoring it as caught would be false and leaving it
+  out would hide the hole. Closing it needs a test that executes the component,
+  which needs a DOM, which needs `node_modules`.
+- **Branch B is still unwitnessed.** The unit mismatch was real in the source
+  and is demonstrated at the fixture geometry, but no screenshot of a wrong
+  caption exists. The fix is correct arithmetic either way; the frequency with
+  which it mattered is unmeasured and this entry does not invent one.
+- **No frequency for branch A, still.** How often a cited page arrives with no
+  boxes is unmeasured. The fix removes the consequence; it does not count the
+  population.
+- **`HYSTERESIS_SHARE_OF_VIEWPORT = 0.25` rests on nothing measured** (above).
+- **Ties go to the lower file page** so that identical geometry gives an
+  identical answer rather than depending on observer callback order. That is a
+  determinism choice, not evidence about which leaf a reader would say they are
+  on.
+- **D-009's numbers are a separate fix.** This one puts the reader on the right
+  leaf; the printed number on that leaf comes from
+  [D-009](D-009-every-user-visible-page-number-is-the-scan-file-page.md), landed
+  in the same release. `viewerBadgeLabel()` routes through that mapping, and the
+  born-test's fixtures use a **synthetic offset of 100** rather than the real 88
+  or 26 — both because D-009's guard scans `frontend/src` for those constants,
+  and because an offset no code could have hardcoded proves the badge takes its
+  offset from the server's mapping rather than agreeing with a constant by
+  coincidence.

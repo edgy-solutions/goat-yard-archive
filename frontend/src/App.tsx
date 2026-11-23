@@ -22,7 +22,8 @@ import { TextWithVerses } from './components/TextWithVerses';
 // ... (Inside App function component)
 
 
-import { pageLabel, volumePageLabel, type PageMappings } from './printedPages';
+import { pageLabel, viewerBadgeLabel, type PageMappings } from './printedPages';
+import { captionTarget } from './viewerFocus';
 
 interface Rect { x: number; y: number; w: number; h: number; }
 
@@ -482,6 +483,14 @@ function App() {
 
     // Memoize dimensions to avoid recreating object on every render
     const originalDims = useMemo(() => getOriginalDims(activeEvidence), [activeEvidence]);
+
+    // The leaves the citation actually claims -- the ones carrying a
+    // highlight rectangle. The badge needs this to tell "the reader is
+    // looking at the cited page" from "the reader scrolled to a context
+    // leaf", which are different statements about one citation. D-008.
+    const highlightPages = useMemo(
+        () => galleryPages.filter(p => p.boxes.length > 0).map(p => p.page),
+        [galleryPages]);
 
     // Stable handler for visibility changes
     // useCallback ensures this function reference doesn't change unless dependencies do
@@ -952,6 +961,7 @@ function App() {
                         defaultImage={defaultImage}
                         originalDims={originalDims}
                         onVisiblePageChange={handleVisiblePageChange}
+                        citedPage={activeEvidence ? activeEvidence.page : null}
                     />
 
                     {/* Minimalist Overlay Label (Splash Only) */}
@@ -970,7 +980,10 @@ function App() {
                     {activeEvidence && (
                         <div className="absolute top-6 right-6 pointer-events-none z-10 text-right">
                             <div className="text-[#8D6E63] text-sm font-ui tracking-wide uppercase bg-[#1A1410]/80 px-3 py-1 rounded-full backdrop-blur-sm border border-[#8D6E63]/30 shadow-sm text-white/90">
-                                {volumePageLabel(activeEvidence.vol, visiblePage || activeEvidence.page, response?.page_mappings)}
+                                {viewerBadgeLabel(
+                                    activeEvidence.vol,
+                                    captionTarget(activeEvidence.page, highlightPages, visiblePage),
+                                    response?.page_mappings)}
                             </div>
                         </div>
                     )}

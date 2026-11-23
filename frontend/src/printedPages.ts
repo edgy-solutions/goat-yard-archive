@@ -13,6 +13,8 @@
 // label a page the evidence list does not contain. That is why the mapping
 // comes as a per-volume record rather than a per-row value.
 
+import type { CaptionTarget } from './viewerFocus';
+
 export interface PageMapping {
     offset: number;
     file_page_first: number;
@@ -89,4 +91,25 @@ export function volumePageLabel(
     mappings: PageMappings | undefined,
 ): string {
     return `Vol. ${vol} — ${pageLabel(vol, filePage, mappings)}`;
+}
+
+/**
+ * The viewer badge, from the caption decision in viewerFocus.ts. D-008.
+ *
+ * It names the leaf on screen, and when that leaf is not one the citation
+ * claims it also names where the citation is. The badge therefore has no form
+ * in which it says a page number without saying what that number is: the old
+ * badge showed a bare number computed from whichever leaf the observer liked,
+ * which on the witnessed failure was the leaf before the citation.
+ */
+export function viewerBadgeLabel(
+    vol: number | null | undefined,
+    target: CaptionTarget,
+    mappings: PageMappings | undefined,
+): string {
+    const shown = volumePageLabel(vol, target.page, mappings);
+    if (target.basis === 'reader-scrolled-away') {
+        return `${shown} · cited: ${pageLabel(vol, target.citedPage, mappings)}`;
+    }
+    return shown;
 }
