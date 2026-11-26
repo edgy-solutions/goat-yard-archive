@@ -94,6 +94,29 @@ MAX_FREE_DISK_AGE_S = 1800
 # rather than by absolute value.
 MAX_FREE_DISK_SKEW_S = 120
 
+# Ruling of 2026-11-25 (the unattended block), Chris, item 1: "For this period
+# the operator lines Chris pastes tonight stay valid for 72 hours, provided
+# /api/tags is unchanged at each start, free disk was above 50 GB, and the
+# per-request rate floor is active. Any cell under the floor stops everything."
+#
+# This is a THIRD validity, not a wider version of the asof gate. The figure it
+# exists for CARRIES an instant, so `tags-invariant` -- which refuses a real
+# timestamp on purpose -- is closed to it, and widening MAX_FREE_DISK_AGE_S
+# would re-price every attended run that stands on the 30-minute gate. The
+# ruling named three conditions; all three are enforced, and the validity is
+# recorded by name so a later reader can see which claim a run stood on.
+#
+# POLICY constants, both of them. Nothing computes these and the
+# midpoint-between-modes law does not apply: no two modes were measured.
+UNATTENDED_MAX_AGE_S = 259200          # 72 h, Chris's word
+UNATTENDED_MIN_FREE_DISK_GB = 50       # the BLOCK's floor, above the host's 10
+
+# A validity may name a HIGHER disk floor than the host's. MIN_FREE_DISK_GB is
+# a property of the machine (gpu-servers.md); this is a condition of a ruling.
+# Kept as a mapping rather than an `if` so that a validity with no floor of its
+# own cannot silently inherit someone else's.
+VALIDITY_DISK_FLOOR_GB = {"unattended-72h": UNATTENDED_MIN_FREE_DISK_GB}
+
 # Ruling 14 item 2, Chris 2026-11-15: the null arm is k draws at ONE order,
 # pre-registered before any rung runs. Order 0 because order 0 is the canonical
 # label order, whose prompt sha is `rubric_sha256` itself. Declared here, in code,
@@ -113,7 +136,7 @@ NULL_ARM_ORDER_INDEX = 0
 # deleted: the library is 69.4 GB of the 74 GB used. An unchanged library is
 # therefore evidence ABOUT THE FIGURE, where a timestamp I invented for a
 # paste that carried none would be evidence about nothing.
-FREE_DISK_VALIDITIES = ("asof", "tags-invariant")
+FREE_DISK_VALIDITIES = ("asof", "tags-invariant", "unattended-72h")
 
 # The sentinel a tags-invariant run passes for free_disk_asof. It is a
 # required, explicit statement that no read-instant is known -- not an empty
@@ -291,12 +314,20 @@ def _parse_asof(value):
     return dt
 
 
-def _check_free_disk_asof(free_disk_asof, now_epoch=None):
+def _check_free_disk_asof(free_disk_asof, now_epoch=None, max_age_s=None,
+                          over_limit_rule=None):
     """Ruling 14 item 4: the figure must be a FRESH read, and its age is recorded.
 
     Returns (iso, age_seconds). The age goes in the header whether it passes or
     not -- a freshness gate that records nothing leaves no way to see how close a
     passing run was to the edge.
+
+    `max_age_s` and `over_limit_rule` exist for the `unattended-72h` validity,
+    which judges the SAME instant against a different bound under a different
+    ruling. They default to the asof gate's own limit and its own message, so
+    every existing caller is unchanged: a shared gate that silently reworded
+    its refusal would make the tests that assert the asof text pass for the
+    unattended reason.
     """
     dt = _parse_asof(free_disk_asof)
     now = time.time() if now_epoch is None else now_epoch
@@ -307,13 +338,18 @@ def _check_free_disk_asof(free_disk_asof, now_epoch=None):
             "mismatch between the operator's reading and this host, not a fresh "
             "measurement, and an age computed across it is meaningless."
             % (-age, free_disk_asof))
-    if age > MAX_FREE_DISK_AGE_S:
+    limit = MAX_FREE_DISK_AGE_S if max_age_s is None else max_age_s
+    if age > limit:
+        if over_limit_rule is None:
+            raise RunFault(
+                "free_disk_asof %s is %.0f s old, over the %d s freshness limit. "
+                "Ruling 14 item 4, Chris 2026-11-15: the free-disk figure is a fresh "
+                "operator read at rung start. The rung-1 canary ran on a figure ~7 "
+                "hours old and that is what this refuses."
+                % (free_disk_asof, age, MAX_FREE_DISK_AGE_S))
         raise RunFault(
-            "free_disk_asof %s is %.0f s old, over the %d s freshness limit. "
-            "Ruling 14 item 4, Chris 2026-11-15: the free-disk figure is a fresh "
-            "operator read at rung start. The rung-1 canary ran on a figure ~7 "
-            "hours old and that is what this refuses."
-            % (free_disk_asof, age, MAX_FREE_DISK_AGE_S))
+            "free_disk_asof %s is %.0f s old, over the %d s limit this validity "
+            "allows. %s" % (free_disk_asof, age, limit, over_limit_rule))
     return free_disk_asof.strip(), round(age, 1)
 
 
@@ -440,6 +476,30 @@ def enforce_tags_invariant(diff):
            diff["added"], diff["removed"], diff["changed"]))
 
 
+def _check_validity_disk_floor(fd, validity, free_disk_basis):
+    """The floor the VALIDITY names, which is not always the host's floor.
+
+    MIN_FREE_DISK_GB is a property of the machine. A validity can name a higher
+    floor as one of its own conditions, and then that number -- not the host's
+    -- is what the run stands on. The two are checked separately and the
+    refusal says WHICH population it is enforcing: a guard that reports the
+    global floor while a ruling set a different one has measured a superset.
+    """
+    floor = VALIDITY_DISK_FLOOR_GB.get(validity)
+    if floor is None:
+        return fd
+    if fd < floor:
+        raise RunFault(
+            "free disk is %.1f GB, under the %d GB floor that validity %r "
+            "names (basis: %s). The %d GB HOST floor is satisfied -- this is a "
+            "different and higher bar, from the ruling of 2026-11-25, "
+            "unattended block item 1: the operator lines are valid provided "
+            "free disk was above %d GB. An unattended run has nobody to notice "
+            "a disk filling up, which is why its floor is not the host's."
+            % (fd, floor, validity, free_disk_basis, MIN_FREE_DISK_GB, floor))
+    return fd
+
+
 def _check_validity(validity):
     if validity not in FREE_DISK_VALIDITIES:
         raise RunFault(
@@ -463,6 +523,25 @@ def _check_asof_for_validity(free_disk_asof, validity, now_epoch=None):
                 "which is the opposite of what the ruling licensed."
                 % (free_disk_asof, ASOF_UNKNOWN, MAX_FREE_DISK_AGE_S))
         return ASOF_UNKNOWN, None
+    if validity == "unattended-72h":
+        if (free_disk_asof or "").strip() == ASOF_UNKNOWN:
+            raise RunFault(
+                "validity is unattended-72h but free_disk_asof is the "
+                "unknown-instant sentinel %r. The unattended block extends "
+                "lines that CARRY an instant: a figure with no instant has no "
+                "72 hours to be inside, and its basis is the tags invariant, "
+                "so it belongs in tags-invariant. This mode is not the place "
+                "to park a figure whose age cannot be computed."
+                % (ASOF_UNKNOWN,))
+        return _check_free_disk_asof(
+            free_disk_asof, now_epoch=now_epoch,
+            max_age_s=UNATTENDED_MAX_AGE_S,
+            over_limit_rule=(
+                "Ruling of 2026-11-25, unattended block item 1: the operator "
+                "lines stay valid for 72 hours under three conditions. Past 72 "
+                "hours they are not extended and nothing renews them but a "
+                "fresh operator read -- an advisor estimate was once wrong by "
+                "53 GB."))
     return _check_free_disk_asof(free_disk_asof, now_epoch=now_epoch)
 
 
@@ -489,6 +568,7 @@ def precheck_free_disk(free_disk_gb, free_disk_basis, free_disk_asof,
             "made neither.")
     validity = _check_validity(validity)
     fd = _check_free_disk(free_disk_gb, free_disk_basis)
+    _check_validity_disk_floor(fd, validity, free_disk_basis)
     iso, age = _check_asof_for_validity(free_disk_asof, validity,
                                         now_epoch=now_epoch)
     return {"free_disk_gb": fd, "free_disk_asof": iso,
@@ -828,6 +908,8 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
         free_disk_validity, "free_disk_validity",
         "Ruling of 2026-11-15 item 5: a header records WHICH basis its disk "
         "figure stands on, because the two are different claims."))
+    _check_validity_disk_floor(free_disk_gb, free_disk_validity,
+                               free_disk_basis)
     free_disk_asof, free_disk_age_s = _check_asof_for_validity(
         _require(free_disk_asof, "free_disk_asof",
                  "Ruling 14 item 4: the figure must be a FRESH read, and an age "
@@ -850,6 +932,17 @@ def build_rung_header(rung=_UNSET, client=_UNSET, orders=_UNSET,
     if not isinstance(tags_diff, dict) or "equal" not in tags_diff:
         raise RunFault(
             "tags_diff must be a compare_tags() diff, got %r." % (type(tags_diff),))
+    if free_disk_validity == "unattended-72h" and not tags_diff.get("equal"):
+        raise RunFault(
+            "validity is unattended-72h but the tags diff is NOT equal "
+            "(added=%r removed=%r changed=%r). The 72 hours are conditional on "
+            "/api/tags being unchanged at each start, so this header must not "
+            "record a satisfied unattended validity over a moved library. "
+            "enforce_tags_invariant refuses this before the canary; this is the "
+            "RECORDING path, and a guard moved out of it would leave the record "
+            "ungated."
+            % (tags_diff.get("added"), tags_diff.get("removed"),
+               tags_diff.get("changed")))
     ps_before = _check_ps(_require(
         ps_before, "ps_before", "/api/ps at the START of the rung, ruling 9 item 5."),
         "ps_before")
@@ -1056,7 +1149,7 @@ def write_header(header, path):
 # constant is bumped DELIBERATELY, in the same commit as the checks it counts:
 # a count that is recomputed from the suite could not catch the thing it
 # exists for (an exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 143
+EXPECTED_CHECKS = 154
 
 
 class _FakeClient(object):
@@ -1630,6 +1723,59 @@ def selftest():
                 "deviceName = Some Thing\ndeviceType = PHYSICAL_DEVICE_TYPE_OTHER",
                 "Chris", _fresh_asof(30)),
             "typed as a physical GPU")
+
+    # ---- the third validity: unattended-72h (Chris 2026-11-25, item 1) ----
+    # Every one of these is a mutation of a real input. The mode exists because
+    # the two older ones both refuse tonight's figure, so the first check is
+    # that they still do: a new mode that quietly loosened an old one would
+    # make this whole block pass for the wrong reason.
+    _raises("the asof gate still refuses a figure older than 30 minutes, so "
+            "the new mode did not widen the old one", names,
+            lambda: _check_asof_for_validity(_fresh_asof(4000), "asof",
+                                             now_epoch=time.time()),
+            "freshness limit")
+    _raises("tags-invariant still refuses a REAL instant, so the new mode is "
+            "not reachable by discarding a timestamp", names,
+            lambda: _check_asof_for_validity(_fresh_asof(60), "tags-invariant"),
+            "way around that gate")
+    _iso, _age = _check_asof_for_validity(_fresh_asof(4000), "unattended-72h",
+                                          now_epoch=time.time())
+    assert 3900 < _age < 4100, _age
+    names.append("unattended-72h accepts a figure the 30-minute asof gate "
+                 "refuses, and records its age")
+    _raises("unattended-72h refuses a figure past 72 hours: nothing renews the "
+            "lines but a fresh operator read", names,
+            lambda: _check_asof_for_validity(_fresh_asof(259201),
+                                             "unattended-72h",
+                                             now_epoch=time.time()),
+            "not extended")
+    _raises("unattended-72h refuses the unknown-instant sentinel: the block "
+            "extends lines that CARRY an instant", names,
+            lambda: _check_asof_for_validity(ASOF_UNKNOWN, "unattended-72h"),
+            "no 72 hours to be inside")
+    _raises("unattended-72h still refuses a FUTURE figure: a 72-hour window is "
+            "not a licence to accept a clock mismatch", names,
+            lambda: _check_asof_for_validity(_fresh_asof(-3600),
+                                             "unattended-72h",
+                                             now_epoch=time.time()),
+            "in the FUTURE")
+    # The block's floor is 50 GB and the host's is 10. The gap between them is
+    # the whole point, so it is tested IN the gap: a figure that passes the
+    # host floor and fails the block's.
+    assert _check_free_disk(30.0, "operator, test") == 30.0
+    names.append("30 GB free passes the 10 GB HOST floor")
+    _raises("...and is refused under unattended-72h, which names 50 GB -- the "
+            "refusal says which population it is enforcing", names,
+            lambda: _check_validity_disk_floor(30.0, "unattended-72h",
+                                               "operator, test"),
+            "HOST floor is satisfied")
+    assert _check_validity_disk_floor(67.0, "unattended-72h", "op") == 67.0
+    names.append("67 GB free (tonight's figure) passes the block's 50 GB floor")
+    assert _check_validity_disk_floor(30.0, "asof", "op") == 30.0
+    names.append("a validity with no floor of its own does not inherit the "
+                 "block's 50 GB")
+    _raises("an unknown validity is still refused after a third was added",
+            names, lambda: _check_validity("72h"), "is not one of")
 
     # ---- check_rate_floor: the floor must be able to discriminate ----
     assert abs(check_rate_floor(18.1) - 18.1) < 1e-9

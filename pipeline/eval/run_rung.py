@@ -180,13 +180,22 @@ ARG_HELP = {
                         "refused and a naive timestamp is refused, not assumed. "
                         "In tags-invariant mode, the literal sentinel "
                         "'" + ASOF_UNKNOWN + "'.",
-    "--free-disk-validity": "asof | tags-invariant. Ruling of 2026-11-15 item 5: "
-                            "a figure with no read-instant is valid provided "
-                            "/api/tags shows the same model list at rung start. "
-                            "The basis is stated, never inferred.",
+    "--free-disk-validity": "asof | tags-invariant | unattended-72h. Ruling of "
+                            "2026-11-15 item 5: a figure with no read-instant is "
+                            "valid provided /api/tags shows the same model list at "
+                            "rung start. Ruling of 2026-11-25, unattended block "
+                            "item 1: a figure that DOES carry an instant stays "
+                            "valid 72 h provided /api/tags is unchanged at each "
+                            "start, free disk was above 50 GB, and the rate floor "
+                            "is active. The three modes are three different claims "
+                            "about one number; the basis is stated, never inferred, "
+                            "and a known instant may not be parked in "
+                            "tags-invariant to dodge the 30-minute gate.",
     "--tags-baseline": "Path to the recorded /api/tags baseline this rung's disk "
-                       "figure belongs to. REQUIRED IN BOTH MODES: a pull since "
-                       "an asof figure was read would falsify that figure too.",
+                       "figure belongs to. REQUIRED IN EVERY MODE: a pull since "
+                       "an asof figure was read would falsify that figure too, and "
+                       "under unattended-72h an unchanged library is one of the "
+                       "three conditions the 72 hours rest on.",
     "--device-witness": "Chris 2026-11-22 item 3: the vulkaninfo line, pasted. "
                         "The HTTP API exposes no device field, so the device "
                         "comes from the operator or not at all. B3 served eight "
