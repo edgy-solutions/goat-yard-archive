@@ -56,7 +56,10 @@ if HERE not in sys.path:
 from systemone_client import (RunFault, EndpointRefused,          # noqa: E402
                               _check_endpoint, code_repo_root,
                               _git_head, _git_dirty)
-from rubric_chat import Outcome                                   # noqa: E402
+# `_sha` is private, and importing it is the point: CLIENT_SHA_PREFIX is a
+# claim about what that function emits, so the suite reads the length from the
+# function instead of trusting the number I wrote down.
+from rubric_chat import Outcome, _sha as _rubric_sha              # noqa: E402
 from binary_rule_b import BinaryClassifier, BINARY_ENUM            # noqa: E402
 from rung_header import (compare_tags, enforce_tags_invariant,     # noqa: E402
                          load_tags_baseline, precheck_free_disk,
@@ -84,6 +87,11 @@ MODE = "scored-look"
 FROZEN_PROMPT_SHA256 = ("4ee80cc45d8916579af3be38dbfc8d06998e42c9ead8d0c7f"
                         "f58d8d985d609e1")
 FROZEN_PROMPT_BYTES = 1917
+# rubric_chat._sha truncates to 16 characters, and the 4-way arm's
+# rubric_sha256 is that same 16-character number. The file gate hashes bytes
+# and keeps all 64. Comparing the two without this length in the open is how
+# the first draft of the cross-check came to refuse every run.
+CLIENT_SHA_PREFIX = 16
 
 # LOCK_ladder_20261114.md section 2 -- the 59-item inventory the positives
 # live in. The lock registers the 16-char prefix, so that is what is compared.
@@ -923,6 +931,39 @@ def summarise(per_unit, pops, k, cfg, witness, baseline, started, finished,
 
 
 # --------------------------------------------------------------- entry point
+def crosscheck_prompt_sha(client_sha, file_sha):
+    """Do the client and the file gate hash the SAME text?
+
+    A separate function because the call site sits after `tags_snapshot`, so a
+    test that reached it through main() would need a network call -- and a gate
+    no test can enter is a gate I cannot claim. Both directions are born-tested
+    here, which the first draft was not: it compared the client's 16-character
+    value to the file gate's 64 and therefore refused EVERY run, correct ones
+    included. The scored look's own first start is what found it, after 80
+    green checks and 33 mutations, because no check exercised this comparison
+    at all. A mutation pass cannot kill a check that was never written.
+    """
+    if len(client_sha) != CLIENT_SHA_PREFIX:
+        raise RunFault(
+            "the client's prompt_sha256 is %d characters and this cross-check "
+            "is written for the %d-character prefix rubric_chat._sha emits. "
+            "The comparison below would be between different quantities, "
+            "which is exactly the defect this replaced."
+            % (len(client_sha), CLIENT_SHA_PREFIX))
+    if client_sha != file_sha[:CLIENT_SHA_PREFIX]:
+        raise RunFault(
+            "the client hashes the prompt to %s and the file gate hashed it "
+            "to %s. One of the two is not looking at the text that will be "
+            "sent." % (client_sha, file_sha[:CLIENT_SHA_PREFIX]))
+    return (
+        "the client's %d-char prefix equals the first %d of the file gate's "
+        "64. A PREFIX match, which is a weaker claim than a full-digest match "
+        "and is named as one. The first version of this check compared the "
+        "16-char client value to the 64-char file value and so refused every "
+        "run, including a correct one; a gate that cannot pass asserts "
+        "nothing." % (CLIENT_SHA_PREFIX, CLIENT_SHA_PREFIX))
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--self-test" in argv:
@@ -1032,13 +1073,16 @@ def main(argv=None):
                         "binary_scored_%s" % stamp))
     cfg = {"session": session,
            "config_hash": client.config_hash({"mode": MODE, "k": k}),
-           "prompt_sha256": client.prompt_sha256,
+           # The FULL 64 the freeze registered. The client's own number is a
+           # 16-character prefix (rubric_chat._sha truncates), and it is kept
+           # under its own name below: two names for one thing must not be
+           # allowed to become two numbers, and the way to prevent that is to
+           # record both, not to pick one.
+           "prompt_sha256": prompt_sha,
+           "client_prompt_sha16": client.prompt_sha256,
            "prompt_source": client.prompt_source}
-    if cfg["prompt_sha256"] != prompt_sha:
-        raise RunFault(
-            "the client hashes the prompt to %s and the file gate hashed it "
-            "to %s. One of the two is not looking at the text that will be "
-            "sent." % (cfg["prompt_sha256"][:16], prompt_sha[:16]))
+    cfg["prompt_sha_crosscheck"] = crosscheck_prompt_sha(
+        client.prompt_sha256, prompt_sha)
 
     print("Lane A1 / session %s -- binary rule (b) THE SCORED LOOK" % session)
     print("  units      : %d  (21 positives | ARM A 37; ARM B 34 is a subset)"
@@ -1105,7 +1149,7 @@ _SRC = io.open(os.path.abspath(__file__), encoding="utf-8").read()
 # that cannot miss asserts nothing.
 _PROD = _SRC.split("\nREADS_FLAGS = (")[0]
 _PROMPT_SRC = _PROD.split("def check_prompt(")[1].split("\ndef ")[0]
-EXPECTED_CHECKS = 80
+EXPECTED_CHECKS = 84
 
 
 def _unit(sid, expected, answers, stratum="locator", qid=None, text=None,
@@ -1344,6 +1388,30 @@ def selftest():
     _ck("the prompt is hashed as BYTES, so a newline translation that changed "
         "the file cannot agree with the registered sha",
         'io.open(path, "rb")' in _PROMPT_SRC)
+
+    # ---- the client/file cross-check: both directions ------------------
+    # This is the check that was missing entirely. 80 green checks and 33
+    # mutations said nothing about it, and the scored look refused at its own
+    # first start because the comparison was between a 16-char prefix and a
+    # 64-char digest. Both branches are exercised now, and the PASS direction
+    # is exercised first -- a refusal test alone would have passed the broken
+    # version too.
+    _ck("a client prefix that MATCHES the file gate's first 16 passes, and "
+        "the basis names the prefix match as the weaker claim it is",
+        "PREFIX match" in str(_passes(lambda: crosscheck_prompt_sha(
+            FROZEN_PROMPT_SHA256[:CLIENT_SHA_PREFIX], FROZEN_PROMPT_SHA256))))
+    _ck("a client prefix that DIFFERS is refused",
+        _raises(lambda: crosscheck_prompt_sha(
+            "0" * CLIENT_SHA_PREFIX, FROZEN_PROMPT_SHA256),
+            "not looking at the text that will be sent"))
+    _ck("a client value of the WRONG LENGTH is refused rather than compared, "
+        "because that is the defect that shipped",
+        _raises(lambda: crosscheck_prompt_sha(
+            FROZEN_PROMPT_SHA256, FROZEN_PROMPT_SHA256),
+            "between different quantities"))
+    _ck("CLIENT_SHA_PREFIX is the length rubric_chat._sha actually emits, "
+        "read from that function and not assumed",
+        len(_rubric_sha("probe")) == CLIENT_SHA_PREFIX)
 
     # ---- the dirty-tree refusal: the thing development did not have ----
     # Against a REAL temporary repo, both branches. A refusal tested only on a

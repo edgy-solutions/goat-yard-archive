@@ -154,6 +154,20 @@ MUTATIONS = [
     ("sensitivity path disarmed so a no-verdict figure gets a verdict",
      "    if not verdict:", "    if False:",
      "verdict None"),
+
+    # --- the client/file prompt-sha cross-check -------------------------
+    # The gate that had NO check at all until the scored look's own first
+    # start refused. Row 1 reinstates the exact defect that shipped.
+    ("the shipped defect: 16-char client value compared to the full 64",
+     "    if client_sha != file_sha[:CLIENT_SHA_PREFIX]:",
+     "    if client_sha != file_sha:",
+     "the basis names the prefix match"),
+    ("length guard removed, so two different quantities get compared",
+     "    if len(client_sha) != CLIENT_SHA_PREFIX:", "    if False:",
+     "a client value of the WRONG LENGTH is refused"),
+    ("CLIENT_SHA_PREFIX written as 8 instead of what _sha emits",
+     "CLIENT_SHA_PREFIX = 16", "CLIENT_SHA_PREFIX = 8",
+     "read from that function and not assumed"),
 ]
 
 
