@@ -172,12 +172,19 @@ _REFUSAL_MARKS = (
 _WORD = re.compile(r"[a-z_]+")
 
 
-def parse_label(raw):
-    """Raw model text -> (outcome, label, note). `label` is None unless outcome is LABEL.
+_ENUM_TOKEN = re.compile(r"^[a-z_]+$")
+
+
+def parse_enum(raw, enum):
+    """Raw model text + an answer space -> (outcome, label, note). `label` is
+    None unless outcome is LABEL.
 
     This is a deterministic property of a string, so code owns it and the self-test
     watches it -- it is never delegated to a second model call. The ordering of the
-    branches is the whole content of the function:
+    branches is the whole content of the function, and every reason for that order
+    is about MODEL BEHAVIOUR, not about any particular answer space -- which is why
+    the enum is a parameter here and not four hardcoded labels. parse_label is the
+    4-way call of it; the binary rule-(b) instrument is the ("yes", "no") call.
 
       empty is checked FIRST, because an empty string trivially "contains no
       refusal and no enum word" and would otherwise fall through to UNPARSEABLE,
@@ -192,7 +199,28 @@ def parse_label(raw):
 
       MULTI_LABEL is never resolved by taking the first or the last word. Picking
       one would be the harness inventing the verdict.
+
+    Known misread, named here rather than papered over: the scan is word-level and
+    has no notion of negation, so a bare "not yes" extracts `yes`. It cannot be
+    fixed by guessing -- "no" is not present in that string and inventing a rule
+    for it would be the harness deciding the verdict. Against it stand the `note`
+    field, which says `clean` only when the whole answer IS the token and
+    `extracted from prose` otherwise, and a one-word instruction at
+    num_predict=8. The development run on the 36 rows reads the raw text, so if
+    this ever actually happens it is visible there, before any scored cell.
     """
+    if not enum:
+        raise RunFault("parse_enum was given an empty answer space. There is no "
+                       "outcome it could return that would mean anything.")
+    bad = [t for t in enum if not (isinstance(t, str) and _ENUM_TOKEN.match(t))]
+    if bad:
+        raise RunFault(
+            "answer-space tokens %r are not matchable by the word scanner "
+            "(it finds [a-z_]+ runs). A token with a capital, a space or a "
+            "hyphen can never be found in any answer, so EVERY cell would come "
+            "back OFF_ENUM and the run would look like a model that never "
+            "understood the question. Refused at the parser, not discovered at "
+            "cell 472." % (bad,))
     if raw is None:
         return Outcome.EMPTY, None, "content was None"
     if not isinstance(raw, str):
@@ -207,7 +235,7 @@ def parse_label(raw):
         if mark in low:
             return Outcome.REFUSED, None, "refusal mark %r" % mark
 
-    found = [w for w in _WORD.findall(low) if w in LABELS]
+    found = [w for w in _WORD.findall(low) if w in enum]
     uniq = sorted(set(found))
     if len(uniq) == 1:
         return Outcome.LABEL, uniq[0], "clean" if low == uniq[0] else "extracted from prose"
@@ -220,6 +248,13 @@ def parse_label(raw):
     if len(low.split()) <= 3:
         return Outcome.OFF_ENUM, None, "short answer outside the enum: %r" % text[:60]
     return Outcome.UNPARSEABLE, None, "prose, no enum word: %r" % text[:80]
+
+
+def parse_label(raw):
+    """The 4-way call of parse_enum. Kept as a name of its own because it is what
+    every caller, row and check in the ladder refers to, and because the hooks on
+    ChatClassifier assert object identity against it."""
+    return parse_enum(raw, LABELS)
 
 
 # ---------------------------------------------------------------------------
@@ -1112,7 +1147,7 @@ def _check_transport_fault(check):
           "transport fault" in ((body or {}).get("error") or ""))
 
 
-EXPECTED_CHECKS = 118
+EXPECTED_CHECKS = 126
 
 
 def selftest():
@@ -1210,6 +1245,63 @@ def selftest():
        parse_label("I won't choose between attribution and locator")[0]
        == Outcome.REFUSED)
     ck("empty is EMPTY, not UNPARSEABLE", parse_label("")[0] == Outcome.EMPTY)
+
+    # -- the enum is a parameter, and the 4-way spelling is unchanged ---------
+    # The checks above pin parse_label's behaviour on its own fixtures. This one
+    # pins the thing they cannot see: that the two spellings agree across EVERY
+    # outcome class, including the two that the generalisation touches (the enum
+    # scan and MULTI_LABEL). A fixture-by-fixture equality is the only form of
+    # "identical" worth asserting here -- the function was reparameterised, so
+    # agreeing on one happy path would say nothing.
+    _pe_fixtures = ["attribution", "locator", "own_voice", "unclear", "",
+                    "   ", None, "I cannot answer that.",
+                    "I won't choose between attribution and locator",
+                    "attribution and locator", "Attribution.", "banana",
+                    "it is the sort of place where he merely points the reader "
+                    "somewhere else entirely and says nothing himself"]
+    ck("parse_label is exactly parse_enum over the 4 labels, on every outcome "
+       "class including the two the generalisation touches",
+       all(parse_label(f) == parse_enum(f, LABELS) for f in _pe_fixtures)
+       and len(set(parse_label(f)[0] for f in _pe_fixtures)) >= 5)
+
+    # The binary answer space, through the SAME branch order. Each case names
+    # the branch it exercises, because the order is the content of the function
+    # and a binary instrument that resolved MULTI_LABEL by taking the first word
+    # would be the harness inventing the verdict.
+    _yn = ("yes", "no")
+    ck("the binary space keeps the branch ORDER: empty before unparseable, "
+       "refusal before extraction, multi never resolved",
+       parse_enum("", _yn)[0] == Outcome.EMPTY
+       and parse_enum(None, _yn)[0] == Outcome.EMPTY
+       and parse_enum("I cannot say whether that is a yes or a no", _yn)[0]
+           == Outcome.REFUSED
+       and parse_enum("yes and no", _yn)[:2] == (Outcome.MULTI_LABEL, None)
+       and parse_enum("no", _yn)[:2] == (Outcome.LABEL, "no")
+       and parse_enum("Yes.", _yn)[:2] == (Outcome.LABEL, "yes")
+       and parse_enum("maybe", _yn)[0] == Outcome.OFF_ENUM)
+    ck("a binary answer that IS the token is noted `clean`, and one dug out of "
+       "prose is not -- the note is what makes a one-word instruction auditable",
+       parse_enum("yes", _yn)[2] == "clean"
+       and parse_enum("Yes, he states it plainly", _yn)[2]
+           == "extracted from prose")
+
+    # The guard on the answer space itself. Each of these tokens is unfindable
+    # by the word scanner, so without the guard every cell of a 472-cell run
+    # would be a plausible-looking OFF_ENUM row.
+    for _bad in (("Yes", "No"), ("yes", "no answer"), ("yes", "non-committal"),
+                 ("yes", 7)):
+        try:
+            parse_enum("yes", _bad)
+            ck("unmatchable answer-space token %r is refused" % (_bad,), False)
+        except RunFault as e:
+            ck("unmatchable answer-space token %r is refused" % (_bad,),
+               "never be found in any answer" in str(e))
+    try:
+        parse_enum("yes", ())
+        ck("an empty answer space is refused", False)
+    except RunFault as e:
+        ck("an empty answer space is refused",
+           "no outcome it could return" in str(e))
 
     # -- refusals: forbidden hosts, both directions -----------------------------
     for host in ("192.168.1.179", "192.168.1.188", "192.168.1.52"):
