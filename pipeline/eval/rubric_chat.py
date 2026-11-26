@@ -821,6 +821,21 @@ def canary_thinking_off(client, sentence=None):
         "elapsed_s": row.get("elapsed_s"),
         "done_reason": row.get("done_reason"),
         "basis": client.THINK_BASIS,
+        # THE TERMS OF THE RATE, not only the rate. This record is the evidence
+        # that a thinking-off arm may start, and on this endpoint it is also the
+        # evidence about the DEVICE: the rate floor is the only gate that can
+        # see a software rasterizer, because /api/ps reported "100% on GPU"
+        # through eight days of serving on llvmpipe. A rate stored without its
+        # count and its duration cannot be audited when the floor fires, and
+        # cannot be compared with the 481-548 tok/s readings taken at rung
+        # length -- a short canary prompt is a different denominator, not a
+        # faster card. prompt_rate_basis carries the REASON when the rate is
+        # not measurable, so an unmeasurable rate stays visible as such instead
+        # of reading like an absent one.
+        "prompt_eval_count": row.get("prompt_eval_count"),
+        "prompt_eval_duration": row.get("prompt_eval_duration"),
+        "prompt_rate_tok_s": row.get("prompt_rate_tok_s"),
+        "prompt_rate_basis": row.get("prompt_rate_basis"),
     }
     if row.get("http") != 200:
         raise CanaryFailed(
@@ -1067,7 +1082,7 @@ def _check_transport_fault(check):
           "transport fault" in ((body or {}).get("error") or ""))
 
 
-EXPECTED_CHECKS = 111
+EXPECTED_CHECKS = 112
 
 
 def selftest():
@@ -1664,6 +1679,19 @@ def selftest():
        _canary_ok["thinking_chars"] == 0 and _canary_ok["answer_chars"] > 0
        and _canary_ok["canary"] == "thinking_off")
     ck("the canary catches a toggle ACCEPTED AND IGNORED", _ignored_caught)
+    # The canary record carries the TERMS of the rate, not just a verdict. The
+    # selftest server supplies prompt_eval_count but no prompt_eval_duration,
+    # so this also pins the unmeasurable case: the count survives and the
+    # REASON survives, rather than both vanishing into a None that reads like
+    # a field the server never sent.
+    ck("the canary record carries the terms of the rate, including the reason "
+       "when it is not measurable",
+       all(k in _canary_ok for k in ("prompt_eval_count", "prompt_eval_duration",
+                                     "prompt_rate_tok_s", "prompt_rate_basis"))
+       and _canary_ok["prompt_eval_count"] == 7
+       and _canary_ok["prompt_rate_tok_s"] is None
+       and isinstance(_canary_ok["prompt_rate_basis"], str)
+       and _canary_ok["prompt_rate_basis"].strip() != "")
     ck("the canary catches a thinking-off arm with an EMPTY answer",
        _empty_caught)
     try:
