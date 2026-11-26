@@ -296,6 +296,32 @@ def check_out_dir(out_dir):
 
 
 # ---------------------------------------------------------------------------
+def client_kwargs(endpoint, model, temperature, prompt, prompt_source,
+                  num_ctx, num_predict, seed, min_rate, trace_path,
+                  run_id):
+    """Every argument the classifier is constructed with, in one place.
+
+    A function rather than an inline call so the suite can see them
+    without a network call. repo is the one that bit: the classifier
+    requires it and this runner did not pass it, which killed the run at
+    construction. It must be the CODE root -- the tree the running bytes
+    came from -- and not os.getcwd(), which would record a plausible sha
+    for a tree that is not the one under test.
+    """
+    return {
+        "prompt": prompt,
+        "prompt_source": prompt_source,
+        "num_ctx": num_ctx,
+        "num_predict": num_predict,
+        "seed": seed,
+        "think": False,
+        "min_prompt_rate": min_rate,
+        "trace_path": trace_path,
+        "run_id": run_id,
+        "repo": code_repo_root(os.path.abspath(__file__)),
+    }
+
+
 def majority(answers, k):
     """Row verdict from k draws, or no verdict.
 
@@ -479,11 +505,11 @@ def main(argv=None):
     trace_path = os.path.join(out, "binary_dev_trace_%s.jsonl" % stamp)
 
     client = BinaryClassifier(
-        endpoint, model, temperature, prompt=prompt,
-        prompt_source=prompt_source, num_ctx=num_ctx,
-        num_predict=num_predict, seed=seed, think=False,
-        min_prompt_rate=min_rate, trace_path=trace_path,
-        run_id="binary_dev_%s" % stamp)
+        endpoint, model, temperature,
+        **client_kwargs(endpoint, model, temperature, prompt,
+                        prompt_source, num_ctx, num_predict, seed,
+                        min_rate, trace_path,
+                        "binary_dev_%s" % stamp))
 
     cfg = {"session": session,
            "config_hash": client.config_hash({"mode": MODE, "k": k}),
@@ -518,7 +544,8 @@ def main(argv=None):
                         started, finished)
     _code = code_repo_root(os.path.abspath(__file__))
     summary["git"] = {"gate_head": _git_head(_code),
-                      "gate_dirty": _git_dirty(_code)}
+                      "gate_dirty": _git_dirty(_code),
+                      "repo": _code}
 
     cells_path = os.path.join(out, "binary_dev_cells_%s.jsonl" % stamp)
     with io.open(cells_path, "w", encoding="utf-8") as fh:
@@ -557,7 +584,7 @@ READS_FLAGS = ("--endpoint", "--model", "--prompt-file", "--prompt-source",
                "--num-predict", "--seed", "--min-prompt-rate")
 _SRC = io.open(os.path.abspath(__file__), encoding="utf-8").read()
 
-EXPECTED_CHECKS = 39
+EXPECTED_CHECKS = 43
 _CHECKS = []
 _REFUSALS = (RunFault, EndpointRefused, SystemExit)
 
@@ -765,6 +792,23 @@ def selftest():
                 "is not a directory"))
     _ck("a legitimate out-dir outside the code repo passes",
         _passes(lambda: check_out_dir(tmp)) == os.path.abspath(tmp))
+
+    # ---- the classifier arguments ----
+    _kw = client_kwargs(EP, M, 0.0, "p", "s", 4096, 8, 1, 18.1, None, "r")
+    _ck("repo is passed to the classifier at all -- without it the run "
+        "dies at construction, which is where this one died",
+        bool(_kw.get("repo")))
+    _ck("and repo is the CODE root, not the working directory: a sha for "
+        "the wrong tree is provenance nothing downstream can falsify",
+        os.path.abspath(_kw["repo"])
+        == os.path.abspath(code_repo_root(os.path.abspath(__file__))))
+    _ck("thinking is off in the arguments, not merely in the prompt -- the "
+        "OpenAI /v1 route DROPS the toggle and /no_think is about 80% "
+        "effective, so it has to be a request field",
+        _kw.get("think") is False)
+    _ck("the rate floor reaches the classifier: it is the live device "
+        "check, and a floor recorded but not passed is a comment",
+        _kw.get("min_prompt_rate") == 18.1)
 
     # ---- majority ----
     _ck("3 of 3 yes is yes", majority(["yes"] * 3, 3)[0] == "yes")
