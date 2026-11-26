@@ -500,12 +500,15 @@ def _check_validity_disk_floor(fd, validity, free_disk_basis):
     return fd
 
 
-def _check_validity(validity):
+def _check_validity(validity, arg_name="free_disk_validity"):
+    # arg_name, because the device gate stands on the same validity and a
+    # refusal that names the wrong argument sends the reader to the wrong line.
     if validity not in FREE_DISK_VALIDITIES:
         raise RunFault(
-            "free_disk_validity %r is not one of %r. The run says on what "
+            "%s %r is not one of %r. The run says on what "
             "basis its disk figure is valid; it is not inferred from whether "
-            "the timestamp happened to parse." % (validity, FREE_DISK_VALIDITIES))
+            "the timestamp happened to parse."
+            % (arg_name, validity, FREE_DISK_VALIDITIES))
     return validity
 
 
@@ -643,7 +646,7 @@ def _parse_device_entries(witness):
     return [(d.get("devicename", ""), d.get("devicetype", "")) for d in out]
 
 def precheck_device_witness(device_witness, device_basis, device_asof,
-                            now_epoch=None):
+                            now_epoch=None, validity=_UNSET):
     """Refuse unless an operator-supplied probe shows a PHYSICAL GPU.
 
     Returns the witness, its age, and the device type it matched, all three
@@ -726,15 +729,36 @@ def precheck_device_witness(device_witness, device_basis, device_asof,
         raise RunFault(
             "device_asof is %.0f s in the FUTURE (%s): a clock mismatch, not "
             "a fresh probe." % (-age, device_asof))
-    if age > MAX_DEVICE_WITNESS_AGE_S:
+    # THE LIMIT IS NAMED BY THE VALIDITY, like the free-disk figure's. Both
+    # figures come out of ONE operator paste, so a run that judged them under
+    # different rules would hold two claims about one read.
+    if validity is _UNSET:
         raise RunFault(
-            "device_asof %s is %.0f s old, over the %d s limit. The card can "
-            "be claimed between a probe and a run: the vzdump of VM 206 took "
-            "it at 2026-11-14 23:00:06 CST and a witness read earlier that "
-            "day would have passed on every llvmpipe run that followed."
-            % (device_asof, age, MAX_DEVICE_WITNESS_AGE_S))
-    return {"device_witness": w, "device_basis": device_basis,
+            "device_validity is required and has no default. The 1-hour gate "
+            "and the unattended 72-hour extension are different claims about "
+            "the same probe, and a run that does not say which one it stands "
+            "on has made neither. precheck_free_disk has required this since "
+            "the second validity existed; the device half of the same paste "
+            "was left defaulted, which is how a header comes to record an "
+            "unattended disk figure beside a device probe judged at 3600 s.")
+    validity = _check_validity(validity, "device_validity")
+    max_age = (UNATTENDED_MAX_AGE_S if validity == "unattended-72h"
+               else MAX_DEVICE_WITNESS_AGE_S)
+    if age > max_age:
+        raise RunFault(
+            "device_asof %s is %.0f s old, over the %d s limit for validity "
+            "%r. The card can be claimed between a probe and a run: the "
+            "vzdump of VM 206 took it at 2026-11-14 23:00:06 CST and a "
+            "witness read earlier that day would have passed on every "
+            "llvmpipe run that followed.%s"
+            % (device_asof, age, max_age, validity,
+               ("" if validity == "unattended-72h" else
+                " The unattended block extends this to %d s, but only under "
+                "its three conditions, and nothing renews an expired probe "
+                "but a fresh operator read." % UNATTENDED_MAX_AGE_S)))
+    rec = {"device_witness": w, "device_basis": device_basis,
             "device_asof": device_asof.strip(),
+            "device_validity": validity, "device_max_age_s": max_age,
             "device_age_s": round(age, 1), "device_type": hit[0],
             # WHICH device passed, and how many were enumerated. A gate
             # that records only its verdict cannot be audited against the
@@ -742,6 +766,20 @@ def precheck_device_witness(device_witness, device_basis, device_asof,
             "device_name": physical[0][0],
             "device_count": len(entries),
             "device_rasterizers": [n for n, _, _ in rasterizers]}
+    if validity == "unattended-72h":
+        # Recorded, not assumed. A 70-hour-old probe is NOT evidence about the
+        # device now, and this field says what is standing in for it.
+        rec["device_staleness_licence"] = (
+            "Accepted at %.0f s old under the unattended block (limit %d s). "
+            "This probe is NOT evidence that the card is serving now: one "
+            "read on 2026-11-14 would have passed every llvmpipe run that "
+            "followed it. What carries that weight is the third condition of "
+            "the 2026-11-25 ruling -- the per-request rate floor is active, "
+            "so every request re-tests the device live and any cell under the "
+            "floor stops everything. The paste is evidence that a physical "
+            "GPU exists on the host; the floor answers which device served."
+            % (age, max_age))
+    return rec
 
 
 def build_arm_plan(orders, item_count, null_draws, null_order_index):
@@ -1149,7 +1187,7 @@ def write_header(header, path):
 # constant is bumped DELIBERATELY, in the same commit as the checks it counts:
 # a count that is recomputed from the suite could not catch the thing it
 # exists for (an exception ending the run early and reading as a pass).
-EXPECTED_CHECKS = 154
+EXPECTED_CHECKS = 160
 
 
 class _FakeClient(object):
@@ -1644,40 +1682,89 @@ def selftest():
     # The RAW probe output, underscores and all. The first version of this
     # gate refused exactly this string while accepting the prose summary.
     GOOD = "GPU0: deviceName = AMD Radeon RX 7900 XT (RADV NAVI31), deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"
-    dev = precheck_device_witness(GOOD, "Chris, vulkaninfo on the LXC",
+
+    # The cases below were written before this gate took a validity and every
+    # one of them is about the 1-hour rule, so the wrapper supplies "asof" and
+    # they keep testing what they were written to test. The wrapper does NOT
+    # stand in for the requirement: the bare call is pinned separately, so
+    # deleting the requirement cannot hide behind this default.
+    def _pdw(*a, **kw):
+        kw.setdefault("validity", "asof")
+        return precheck_device_witness(*a, **kw)
+
+    _raises("precheck_device_witness REQUIRES a validity, as the free-disk "
+            "gate does: one paste judged under an unstated rule is a claim "
+            "nobody made", names,
+            lambda: precheck_device_witness(GOOD, "Chris", _fresh_asof(30)),
+            "device_validity is required")
+    _raises("a validity outside the three is refused, and the refusal names "
+            "the DEVICE argument rather than the disk one", names,
+            lambda: precheck_device_witness(GOOD, "Chris", _fresh_asof(30),
+                                            validity="unattended"),
+            "device_validity 'unattended' is not one of")
+    # The OLD rule still refuses a probe the new one accepts. Asserted FIRST,
+    # because an extension that quietly loosened the 1-hour gate would make
+    # everything below it pass for the wrong reason.
+    _raises("the asof validity still refuses a 4000 s probe, so the extension "
+            "did not widen the gate it was added beside", names,
+            lambda: precheck_device_witness(GOOD, "Chris", _fresh_asof(4000),
+                                            validity="asof"),
+            "over the %d s limit for validity" % MAX_DEVICE_WITNESS_AGE_S)
+    _u = precheck_device_witness(GOOD, "Chris", _fresh_asof(4000),
+                                 validity="unattended-72h")
+    assert _u["device_validity"] == "unattended-72h", _u
+    assert _u["device_max_age_s"] == UNATTENDED_MAX_AGE_S, _u
+    assert "rate floor" in _u["device_staleness_licence"], _u
+    names.append("the unattended validity accepts a 4000 s device probe, "
+                 "records the 72 h limit it was judged under, and names the "
+                 "live rate floor as what licenses the staleness")
+    _a = precheck_device_witness(GOOD, "Chris", _fresh_asof(30),
+                                 validity="asof")
+    assert _a["device_max_age_s"] == MAX_DEVICE_WITNESS_AGE_S, _a
+    assert "device_staleness_licence" not in _a, _a
+    names.append("...and the asof validity records the 3600 s limit with NO "
+                 "staleness licence: a licence on a fresh probe is a field "
+                 "that excuses nothing")
+    _raises("the unattended validity refuses a probe past 72 hours -- nothing "
+            "renews an expired one but a fresh operator read", names,
+            lambda: precheck_device_witness(
+                GOOD, "Chris", _fresh_asof(UNATTENDED_MAX_AGE_S + 60),
+                validity="unattended-72h"),
+            "over the %d s limit for validity" % UNATTENDED_MAX_AGE_S)
+    dev = _pdw(GOOD, "Chris, vulkaninfo on the LXC",
                                   _fresh_asof(30))
     assert dev["device_type"] == "discrete gpu" and dev["device_age_s"] <= 31
     names.append("precheck_device_witness accepts RAW vulkaninfo output (PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) and records its AGE and the matched type")
-    dev2 = precheck_device_witness(
+    dev2 = _pdw(
         "AMD Radeon RX 7900 XT (RADV NAVI31), discrete GPU",
         "Chris, pasted at session start", _fresh_asof(30))
     assert dev2["device_type"] == "discrete gpu"
     names.append("...and the spaced spelling a human pastes, so the gate is not a gate on one transcription")
     _raises("the witness that was TRUE for eight days is refused by name", names,
-            lambda: precheck_device_witness(
+            lambda: _pdw(
                 "GPU0: deviceName = llvmpipe (LLVM 17.0.6, 256 bits), deviceType = PHYSICAL_DEVICE_TYPE_CPU",
                 "Chris", _fresh_asof(30)),
             "ONLY software rasterizers")
     _raises("a rasterizer is refused even in a line that also says GPU", names,
-            lambda: precheck_device_witness(
+            lambda: _pdw(
                 "GPU0: deviceName = llvmpipe, deviceType = DISCRETE_GPU",
                 "Chris", _fresh_asof(30)),
             "SOFTWARE RASTERIZER")
     _raises("a witness that states NO device type is refused, not passed", names,
-            lambda: precheck_device_witness("Vulkan 1.3.255", "Chris",
+            lambda: _pdw("Vulkan 1.3.255", "Chris",
                                             _fresh_asof(30)),
             "typed as a physical GPU")
     _raises("an ABSENT witness is refused, never defaulted", names,
-            lambda: precheck_device_witness("", "Chris", _fresh_asof(30)),
+            lambda: _pdw("", "Chris", _fresh_asof(30)),
             "required and has no default")
     _raises("an unattributed witness is refused", names,
-            lambda: precheck_device_witness(GOOD, "   ", _fresh_asof(30)),
+            lambda: _pdw(GOOD, "   ", _fresh_asof(30)),
             "non-empty string")
     _raises("a STALE witness is refused -- the card can go between probe and run", names,
-            lambda: precheck_device_witness(GOOD, "Chris", _fresh_asof(99999)),
+            lambda: _pdw(GOOD, "Chris", _fresh_asof(99999)),
             "over the %d s limit" % MAX_DEVICE_WITNESS_AGE_S)
     _raises("a tz-NAIVE witness stamp is refused", names,
-            lambda: precheck_device_witness(GOOD, "Chris",
+            lambda: _pdw(GOOD, "Chris",
                                             "2026-11-22T12:00:00"),
             "carries no UTC offset")
 
@@ -1689,7 +1776,7 @@ def selftest():
             "        deviceName         = AMD Radeon RX 7900 XT (RADV NAVI31)\n"
             "        deviceType         = PHYSICAL_DEVICE_TYPE_CPU\n"
             "        deviceName         = llvmpipe (LLVM 20.1.2, 256 bits)")
-    rp = precheck_device_witness(REAL, "Chris, vulkaninfo --summary on the LXC",
+    rp = _pdw(REAL, "Chris, vulkaninfo --summary on the LXC",
                                  _fresh_asof(30))
     assert rp["device_type"] == "discrete gpu", rp
     assert "7900 XT" in rp["device_name"], rp
@@ -1698,7 +1785,7 @@ def selftest():
                  "the card passes and the software fallback beside it is "
                  "recorded, not refused")
     # Type-before-Name in the paste, so the parser must not assume an order.
-    rp2 = precheck_device_witness(
+    rp2 = _pdw(
         "deviceName = AMD Radeon RX 7900 XT (RADV NAVI31)\n"
         "deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
         "Chris", _fresh_asof(30))
@@ -1706,20 +1793,20 @@ def selftest():
     names.append("...in either key order, since grep does not fix it")
     _raises("a probe enumerating ONLY rasterizers is refused -- that is what "
             "the eight-day window looked like from inside the container", names,
-            lambda: precheck_device_witness(
+            lambda: _pdw(
                 "        deviceType         = PHYSICAL_DEVICE_TYPE_CPU\n"
                 "        deviceName         = llvmpipe (LLVM 20.1.2, 256 bits)",
                 "Chris", _fresh_asof(30)),
             "ONLY software rasterizers")
     _raises("a device claiming a GPU type under a rasterizer NAME is refused",
             names,
-            lambda: precheck_device_witness(
+            lambda: _pdw(
                 "deviceName = llvmpipe (LLVM 20.1.2)\n"
                 "deviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
                 "Chris", _fresh_asof(30)),
             "under a SOFTWARE RASTERIZER name")
     _raises("a structured probe with no GPU-typed device is refused", names,
-            lambda: precheck_device_witness(
+            lambda: _pdw(
                 "deviceName = Some Thing\ndeviceType = PHYSICAL_DEVICE_TYPE_OTHER",
                 "Chris", _fresh_asof(30)),
             "typed as a physical GPU")

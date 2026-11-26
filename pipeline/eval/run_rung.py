@@ -779,7 +779,11 @@ def main():
     # /api/ps reported size_vram == size and "100.0% on GPU" through eight
     # days of llvmpipe, so a run that reaches the network before checking the
     # device has already spent another lane's resident model to learn nothing.
-    dev = precheck_device_witness(device_witness, device_basis, device_asof)
+    # The SAME validity the free-disk figure stands on: both figures came out
+    # of one operator command line, and judging them under different rules is
+    # how one record ends up holding two claims about one read.
+    dev = precheck_device_witness(device_witness, device_basis, device_asof,
+                                  validity=free_disk_validity)
     print("device: %s -- %s (%d device(s) enumerated%s, %.0f s old, basis: %s)"
           % (dev["device_type"], dev["device_name"], dev["device_count"],
              (", also " + ", ".join(dev["device_rasterizers"])
