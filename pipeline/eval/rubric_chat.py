@@ -256,6 +256,25 @@ class ChatClassifier(object):
                    "and not inside `options`: inside options it is accepted and "
                    "ignored, which reads as success")
 
+    # ---- the three hooks that let a DIFFERENT instrument reuse these gates --
+    # Every gate in draw() -- think, the rate floor, the run-level aborts, the
+    # trace, the row-key uniformity, the label/outcome invariant -- is the same
+    # gate whatever the answer space is. The ANSWER SPACE is not. So draw()
+    # names these three rather than the module's 4-way enum, parser and rubric,
+    # and a subclass overrides them instead of copying a hundred born-tested
+    # lines of gate.
+    #
+    # Here and in the hosted subclass all three hold exactly what used to be
+    # hardcoded, so no 4-way row, config hash or config_sha256 moves by a byte.
+    # The identity IS the safety claim and it is asserted in the self-test.
+    ENUM = LABELS
+    PARSE = staticmethod(parse_label)
+    PROMPT = RUBRIC
+    INSTRUMENT_BASIS = ("the 4-way rubric: four labels whose PRESENTATION ORDER "
+                        "is an axis and is permuted per cell. A subclass that "
+                        "overrides ENUM/PARSE/PROMPT is a different instrument "
+                        "and its rows cannot be pooled with these")
+
     def __init__(self, endpoint, model, temperature, num_ctx=None,
                  num_predict=None, repo=None, timeout=300, trace_path=None,
                  run_id=None, think=None, seed=_UNSET,
@@ -516,8 +535,14 @@ class ChatClassifier(object):
             # value, with its basis.
             "seed": getattr(self, "seed", None),
             "seed_basis": self.SEED_BASIS,
-            "rubric_sha256": _sha(RUBRIC),
-            "labels": list(LABELS),
+            # self.PROMPT and self.ENUM, not the module's RUBRIC and LABELS:
+            # the prompt and the answer space are most of what a config hash
+            # IDENTIFIES. A binary run whose hash recorded the 4-way rubric's
+            # sha beside four labels that were never offered would be a hash
+            # about an instrument that was never run. For this class both are
+            # the same objects as before, so the 4-way hash is unchanged.
+            "rubric_sha256": _sha(self.PROMPT),
+            "labels": list(self.ENUM),
             "run_id": self.run_id,
             "retries_basis": self.RETRIES_BASIS,
             "repo": self.repo,
@@ -656,7 +681,8 @@ class ChatClassifier(object):
         t_start_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t0))
         code, body = _post(self.endpoint + self.ROUTE, payload, self.timeout)
         elapsed = time.time() - t0
-        self._trace(http=code, elapsed_s=round(elapsed, 3), order=list(order or LABELS),
+        self._trace(http=code, elapsed_s=round(elapsed, 3),
+                    order=list(order or self.ENUM),
                     draw_index=draw_index,
                     body_head=json.dumps(body)[:160] if code != 200 else None)
 
@@ -678,7 +704,7 @@ class ChatClassifier(object):
                 t_start_iso=t_start_iso,
                 # Recorded, not omitted: this is the row class P4 partitions by
                 # order, and the branch that used to drop the axis under test.
-                order=list(order) if order else list(LABELS),
+                order=list(order) if order else list(self.ENUM),
                 rubric_sha256=_sha(rubric), draw_index=draw_index,
                 fault="http %s, item-level (below the consecutive-failure "
                       "threshold)" % code)
@@ -718,7 +744,11 @@ class ChatClassifier(object):
             raise ShapeChanged("no message.content in /api/chat response: keys=%r"
                                % (sorted(body.keys()),))
         raw = msg.get("content")
-        outcome, label, note = parse_label(raw)
+        # self.PARSE: see the ENUM/PARSE/PROMPT note above. The assertion two
+        # lines down is what makes the swap safe -- any parser plugged in here
+        # must still leave `label` set on a LABEL outcome and ONLY on one, or
+        # it fires on the first cell rather than at the end of a run.
+        outcome, label, note = self.PARSE(raw)
         # The invariant that makes the empty channel real. Asserted on every call,
         # not in a test: no branch may hand back a label the model did not give.
         assert (label is None) == (outcome != Outcome.LABEL), \
@@ -737,7 +767,7 @@ class ChatClassifier(object):
             http=code,
             elapsed_s=round(elapsed, 3),
             t_start_iso=t_start_iso,
-            order=list(order) if order else list(LABELS),
+            order=list(order) if order else list(self.ENUM),
             rubric_sha256=_sha(rubric),
             draw_index=draw_index,
             eval_count=body.get("eval_count"),
@@ -1031,7 +1061,7 @@ class OpenRouterClassifier(ChatClassifier):
                                % (sorted(body.keys()),))
         raw = choices[0].get("message", {}).get("content")
         finish = choices[0].get("finish_reason")
-        outcome, label, note = parse_label(raw)
+        outcome, label, note = self.PARSE(raw)
         # A truncated answer is not a verdict, whatever it happens to contain.
         if finish not in (None, "stop", "end_turn") and outcome == Outcome.LABEL:
             outcome, label, note = (Outcome.UNPARSEABLE, None,
@@ -1040,7 +1070,7 @@ class OpenRouterClassifier(ChatClassifier):
         return {"outcome": outcome, "label": label, "note": note,
                 "raw": raw if isinstance(raw, str) else repr(raw),
                 "http": code, "elapsed_s": round(elapsed, 3),
-                "order": list(order) if order else list(LABELS),
+                "order": list(order) if order else list(self.ENUM),
                 "rubric_sha256": _sha(rubric), "draw_index": draw_index,
                 "model_resolved": resolved, "finish_reason": finish,
                 "usage": body.get("usage")}
@@ -1082,7 +1112,7 @@ def _check_transport_fault(check):
           "transport fault" in ((body or {}).get("error") or ""))
 
 
-EXPECTED_CHECKS = 112
+EXPECTED_CHECKS = 118
 
 
 def selftest():
@@ -1562,6 +1592,136 @@ def selftest():
        sorted(ok_row.keys()) == sorted(err_row.keys()))
     ck("every row key is declared in ROW_KEYS",
        sorted(ok_row.keys()) == sorted(ChatClassifier.ROW_KEYS))
+
+    # -- the three instrument hooks ------------------------------------------
+    # First, that the 4-way arm holds EXACTLY what was hardcoded. This is the
+    # whole safety claim of the indirection -- it buys a second instrument and
+    # changes nothing about the first -- and it is asserted as object identity,
+    # not equality, so a re-derived lookalike does not pass for the original.
+    # Identity, not equality, and it is the STRICTER of the two claims: an
+    # EQUAL lookalike -- a re-derived build_rubric(LABELS), a copied tuple --
+    # would leave config_sha256 byte-identical, so check 4 below could not see
+    # it. What identity buys is the declaration: each hook has exactly one
+    # correct value, and a re-derivation that is equal today drifts the day
+    # build_rubric or LABELS changes. Caught here, at the declaration, rather
+    # than later as an unexplained hash.
+    ck("the hooks hold the 4-way instrument itself and not an equal lookalike, "
+       "in both classes, and the hosted class shadows none of them",
+       ChatClassifier.ENUM is LABELS and ChatClassifier.PROMPT is RUBRIC
+       and ChatClassifier.PARSE is parse_label
+       and OpenRouterClassifier.ENUM is LABELS
+       and OpenRouterClassifier.PROMPT is RUBRIC
+       and OpenRouterClassifier.PARSE is parse_label
+       and "PARSE" not in OpenRouterClassifier.__dict__
+       and "ENUM" not in OpenRouterClassifier.__dict__
+       and "PROMPT" not in OpenRouterClassifier.__dict__)
+
+    # Second, that draw() USES them. A hook nothing reads is a comment, and a
+    # subclass whose rows still recorded the 4-way enum would be recording an
+    # instrument it was never asked under. Exercised through a real draw with
+    # _post faked, and with NO `order` argument -- the branch that defaults.
+    class _Spy(ChatClassifier):
+        ENUM = ("ja", "nein")
+        PROMPT = "answer ja or nein"
+        PARSE = staticmethod(lambda raw: (Outcome.LABEL, "ja", "spy-parser"))
+
+    try:
+        _g["_post"] = _fake_post
+        _spy = _Spy(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=8,
+                    think=False, seed=7, repo=SELFTEST_REPO, run_id="selftest",
+                    min_prompt_rate=18.1)
+        _fake["code"] = 200
+        _fake["body"] = {"message": {"content": "ja"}, "eval_count": 1,
+                         "prompt_eval_count": 7, "done_reason": "stop"}
+        _spy_row = _spy.draw("a sentence", rubric="answer ja or nein",
+                             draw_index=0)
+    finally:
+        _g["_post"] = _real_post
+    ck("draw() takes the answer space from ENUM, so a row cannot record the "
+       "enum of an instrument it was not asked under",
+       _spy_row["order"] == ["ja", "nein"])
+    ck("draw() takes the parser from PARSE, so a different answer space is "
+       "read by its own parser and not by the 4-way one",
+       _spy_row["label"] == "ja" and _spy_row["note"] == "spy-parser")
+
+    # Third, the config hash. Both terms are checked in BOTH directions in one
+    # pass: the subclass's hash names its own prompt and labels, and the 4-way
+    # hash still names the module's. A one-sided check here would pass over an
+    # indirection that quietly made every arm binary.
+    def _fake_get_json_hooks(url, timeout=None):
+        if url.endswith("/api/version"):
+            return {"version": "0.40.16-selftest"}
+        if url.endswith("/api/tags"):
+            return {"models": [{"name": NONCRASHER_B, "digest": "d" * 64}]}
+        raise AssertionError("unexpected GET in selftest: %s" % url)
+
+    _real_gj = _g["_get_json"]
+    try:
+        _g["_get_json"] = _fake_get_json_hooks
+        _h_spy = _spy.config_hash()
+        _h_4way = CC(B_URL, NONCRASHER_B, 0.0).config_hash()
+    finally:
+        _g["_get_json"] = _real_gj
+    ck("the config hash names the instrument's OWN prompt and answer space, "
+       "and the 4-way arm's hash is unchanged by the indirection",
+       _h_spy["labels"] == ["ja", "nein"]
+       and _h_spy["rubric_sha256"] == _sha("answer ja or nein")
+       and _h_4way["labels"] == list(LABELS)
+       and _h_4way["rubric_sha256"] == _sha(RUBRIC))
+
+    # Fourth, the record a run leaves ON DISK. The mutation run found this
+    # gap: reverting the trace's fallback to the 4-way enum left the suite
+    # green, because every classifier built above has trace_path=None, so
+    # _trace returns on its first line and no check in 117 ever read a trace.
+    # And the error-row branch, though exercised, is exercised WITH an explicit
+    # order, so the fallback a binary cell takes never ran either. Both are
+    # read here from the bytes, and both branches of draw() are drawn with no
+    # `order` argument at all.
+    import shutil
+    _tr_dir = tempfile.mkdtemp(prefix="rubric_chat_selftest_")
+    _tr = os.path.join(_tr_dir, "trace.jsonl")
+    try:
+        _g["_post"] = _fake_post
+        _spy_t = _Spy(B_URL, NONCRASHER_B, 0.0, num_ctx=4096, num_predict=8,
+                      think=False, seed=7, repo=SELFTEST_REPO,
+                      run_id="selftest", min_prompt_rate=18.1, trace_path=_tr)
+        _fake["code"] = 200
+        _fake["body"] = {"message": {"content": "ja"}, "eval_count": 1,
+                         "prompt_eval_count": 7, "done_reason": "stop"}
+        _spy_t.draw("a sentence", rubric="answer ja or nein", draw_index=0)
+        _fake["code"] = 503
+        _fake["body"] = {"error": "unavailable"}
+        _spy_err = _spy_t.draw("a sentence", rubric="answer ja or nein",
+                               draw_index=1)
+        _tr_lines = [json.loads(l) for l in
+                     io.open(_tr, "r", encoding="utf-8").read().splitlines()
+                     if l.strip()]
+    finally:
+        _g["_post"] = _real_post
+        try:
+            shutil.rmtree(_tr_dir)
+        except Exception:
+            pass
+    ck("the trace line and the item-error row both name the instrument that "
+       "was actually asked -- the two records a post-mortem reads",
+       len(_tr_lines) == 2
+       and all(r["order"] == ["ja", "nein"] for r in _tr_lines)
+       and _spy_err["order"] == ["ja", "nein"]
+       and _spy_err["outcome"] == "http_error")
+
+    # Fifth, the hosted route, which this suite cannot call live: its draw()
+    # must not reach past the hooks to the module globals. Asserted over source
+    # with COMMENT LINES STRIPPED -- an unstripped check would be satisfied by
+    # the word appearing in a comment, which is the furniture-passes-the-gate
+    # defect, and the strings asserted on appear in comments in this file.
+    import inspect as _inspect
+    _hosted_src = u"\n".join(
+        l for l in _inspect.getsource(OpenRouterClassifier.draw).split("\n")
+        if not l.strip().startswith("#"))
+    ck("the hosted draw() reads the hooks, not the module's 4-way enum and "
+       "parser -- the one path this suite cannot exercise live",
+       "parse_label(" not in _hosted_src and "list(LABELS)" not in _hosted_src
+       and "self.PARSE(" in _hosted_src and "self.ENUM" in _hosted_src)
     ck("the item-error row keeps the axis under test",
        err_row["order"] == list(LABELS) and err_row["draw_index"] == 1)
     ck("the item-error row names its fault", bool(err_row["fault"]))
