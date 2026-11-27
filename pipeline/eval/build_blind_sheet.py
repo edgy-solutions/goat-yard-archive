@@ -43,7 +43,7 @@ from pathlib import Path
 
 ID_LEN = 6
 EXPECTED_ROWS = 41
-EXPECTED_CHECKS = 73
+EXPECTED_CHECKS = 78
 
 KEY_COLUMNS = ("row", "stratum", "origin", "census row", "split",
                "n_items", "sid_key(s)")
@@ -303,6 +303,44 @@ def class_tokens(rows: list[dict]) -> list[str]:
     return sorted(t for t in toks if t)
 
 
+def assert_retired_identity(name: str, raw: bytes, key_text: str) -> str:
+    """The sheet read is the sheet the key describes. Over RAW BYTES.
+
+    This gate was missing from the first build, and the first build's own
+    record is the witness: it stored `911c79ba...` for a retired sheet whose
+    registered identity is `5bc7ed63...`. Both are real shas of the same
+    document -- the file on disk is CRLF and hashes to the registered value,
+    while a text-mode read normalises the newlines and hashes to the other.
+    Nothing in the program noticed, because nothing compared the sha it
+    computed to the sha the artifact claims.
+
+    So the hash is taken over the bytes as they sit on disk, and it must
+    agree with BOTH places the retired pair states its identity: the 12 hex
+    characters in the sheet's own filename, and the full 64 in the key. A
+    sheet that cannot prove it is the one the key describes is not a safe
+    input to a re-render that claims to carry "the same 41 rows".
+    """
+    sha = hashlib.sha256(raw).hexdigest()
+    m = re.search(r"_([0-9a-f]{12})\.md$", name)
+    if not m:
+        raise BuildFault(
+            "the retired sheet's filename %r carries no 12-hex identity, so "
+            "there is nothing to check the bytes against" % name)
+    claimed = m.group(1)
+    if not sha.startswith(claimed):
+        raise BuildFault(
+            "the retired sheet's bytes hash to %s but its own filename "
+            "claims %s. Check the line endings before anything else: a "
+            "text-mode read of a CRLF file hashes to a different, equally "
+            "real value." % (sha[:16], claimed))
+    if sha not in key_text:
+        raise BuildFault(
+            "the retired key does not register the sha %s of the sheet it is "
+            "paired with, so the two may describe different documents"
+            % sha[:16])
+    return sha
+
+
 def _token_re(tok: str) -> re.Pattern:
     """Match a token only where it is not part of a longer identifier.
 
@@ -555,8 +593,11 @@ def build(args: argparse.Namespace) -> int:
 
     old_sheet_path = Path(args.old_sheet)
     old_key_path = Path(args.old_key)
-    old_sheet_text = old_sheet_path.read_text(encoding="utf-8")
+    old_sheet_raw = old_sheet_path.read_bytes()
     old_key_text = old_key_path.read_text(encoding="utf-8")
+    retired_sha = assert_retired_identity(old_sheet_path.name, old_sheet_raw,
+                                          old_key_text)
+    old_sheet_text = old_sheet_raw.decode("utf-8").replace("\r\n", "\n")
 
     old_rows = parse_old_sheet(old_sheet_text)
     key_rows = parse_old_key(old_key_text)
@@ -599,8 +640,9 @@ def build(args: argparse.Namespace) -> int:
         "builder": "pipeline/eval/build_blind_sheet.py",
         "builder_blob_sha1": builder_sha, "builder_commit": builder_commit,
         "retired_sheet": old_sheet_path.name,
-        "retired_sheet_sha256": hashlib.sha256(
-            old_sheet_text.encode("utf-8")).hexdigest(),
+        "retired_sheet_sha256": retired_sha,
+        "retired_sheet_sha256_basis": "raw bytes as stored on disk, checked "
+                                      "against the filename and the key",
         "retired_key": old_key_path.name,
         "sheet": sheet_path.name, "sheet_sha256": sheet_sha,
         "key": key_path.name,
@@ -929,6 +971,31 @@ def self_test() -> int:
     _ck("the sheet shows no sid and no question id anywhere",
         not any(r["sid"] in text or r["sid"].split("#")[0] in text
                 for r in rows))
+
+    # --- the retired pair's identity -------------------------------------
+    _raw = b"hello sheet\r\n"
+    _sha_raw = hashlib.sha256(_raw).hexdigest()
+    _name = "SHEET_X_%s.md" % _sha_raw[:12]
+    _ck("the retired sha is taken over RAW BYTES and agrees with the name "
+        "and the key",
+        assert_retired_identity(_name, _raw,
+                                "sha256 is %s" % _sha_raw) == _sha_raw)
+    _ck("a CRLF file read in text mode hashes to a DIFFERENT value -- the "
+        "defect this gate exists for",
+        hashlib.sha256(_raw.replace(b"\r\n", b"\n")).hexdigest() != _sha_raw)
+    _ck("a newline-normalised hash is refused against the real filename, "
+        "and the message says to check the line endings first",
+        _raises(lambda: assert_retired_identity(
+            "SHEET_X_%s.md" % hashlib.sha256(
+                _raw.replace(b"\r\n", b"\n")).hexdigest()[:12],
+            _raw, "x"), "line endings"))
+    _ck("a filename with no 12-hex identity is refused rather than skipped",
+        _raises(lambda: assert_retired_identity("SHEET.md", _raw, "x"),
+                "nothing to check the bytes against"))
+    _ck("a key that does not register the sheet's sha is refused",
+        _raises(lambda: assert_retired_identity(_name, _raw,
+                                                "no sha here"),
+                "does not register the sha"))
 
     # --- the builder's own identity --------------------------------------
     _ck("git_blob_sha matches git's own hash-object for these bytes",
