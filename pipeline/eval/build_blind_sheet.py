@@ -43,7 +43,7 @@ from pathlib import Path
 
 ID_LEN = 6
 EXPECTED_ROWS = 41
-EXPECTED_CHECKS = 69
+EXPECTED_CHECKS = 73
 
 KEY_COLUMNS = ("row", "stratum", "origin", "census row", "split",
                "n_items", "sid_key(s)")
@@ -303,6 +303,25 @@ def class_tokens(rows: list[dict]) -> list[str]:
     return sorted(t for t in toks if t)
 
 
+def _token_re(tok: str) -> re.Pattern:
+    """Match a token only where it is not part of a longer identifier.
+
+    The first build against the real pair refused over `C29` and `C33`, and
+    it was wrong: the opaque ids are six hex characters, so an id like
+    `3c29f1` contains `c29`, and a case-insensitive substring scan reads that
+    as the retired row label. The token space of the check COLLIDES with the
+    token space of the ids it exists to protect.
+
+    So a token matches only where neither neighbour is an identifier
+    character. What that gives up, stated now rather than discovered later: a
+    label rendered flush against alphanumerics (`idC29x`) would not be
+    caught. No renderer here emits that, and widening the ids' alphabet to
+    dodge the collision would trade a real check for a cosmetic one.
+    """
+    return re.compile(r"(?<![0-9A-Za-z_])%s(?![0-9A-Za-z_])"
+                      % re.escape(tok), re.I)
+
+
 def assert_no_forbidden_token(sheet_text: str, row_block: str,
                               rows: list[dict]) -> int:
     """Scan the rendered sheet. Fail loud. Two populations, two regions.
@@ -324,10 +343,8 @@ def assert_no_forbidden_token(sheet_text: str, row_block: str,
             "the row block passed to the rule 3 scan is not part of the "
             "sheet, so the narrower scan would run over text nobody will "
             "read.")
-    hay = sheet_text.lower()
-    hits = sorted({t for t in ident if t.lower() in hay})
-    block = row_block.lower()
-    hits += sorted({t for t in classes if t.lower() in block})
+    hits = sorted({t for t in ident if _token_re(t).search(sheet_text)})
+    hits += sorted({t for t in classes if _token_re(t).search(row_block)})
     if hits:
         raise BuildFault(
             "RULE 3 VIOLATED: the rendered sheet shows %d identifier(s) that "
@@ -821,6 +838,16 @@ def self_test() -> int:
             "**`abc123`**\n", rows)) == ntok)
     _ck("the scan is case-insensitive",
         _raises(lambda: _scan("ALPHA_001#00\n"), "RULE 3 VIOLATED"))
+    _ck("a retired label that is a SUBSTRING OF A HEX ID does not fire -- "
+        "the real-data false positive that refused the first build",
+        _passes(lambda: _scan("**`3c01f1`**\n\n> A sentence.\n")) == ntok)
+    _ck("the same label standing alone still fires, so the boundary fix "
+        "did not disarm the check",
+        _raises(lambda: _scan("**`3c01f1`** C01\n"), "RULE 3 VIOLATED"))
+    _ck("a label flush against punctuation still fires",
+        _raises(lambda: _scan("row:C01.\n"), "RULE 3 VIOLATED"))
+    _ck("a question id that is a prefix of a longer word does not fire",
+        _passes(lambda: _scan("alpha_0011 is not a question id\n")) == ntok)
     _ck("the violation message names the count and does not dump every "
         "token",
         _raises(lambda: _scan("alpha_001#00 beta_001#01\n"),
