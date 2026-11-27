@@ -193,3 +193,36 @@ measure the wrong code anyway.
 The next action this lock permits is a **build from `release-0.3.4`**, on
 Chris's word, after which the digest slots in §0 can be filled and the gate run
 can mean what it says.
+
+---
+
+## Post-lock observation — 2026-11-27, before any gate run
+
+**P-g34-6 observed, here, on this machine.** It fired on the commit of this
+lock (`9aa7a67`, `release-0.3.4`). Rule 3 of `.githooks/pre-commit` took its
+absent-module branch and printed, verbatim:
+
+```
+# NOTE: pipeline/reextract/hebrew_span_ceiling.py is absent, so the Hebrew span
+#       ratchet did NOT run for this commit. The whole tree is measured again on
+#       the dr-voluminous side before every push.
+```
+
+The commit proceeded, exit 0. The notice names the module and names
+`dr-voluminous` as where the tree is measured, which is what P-g34-6 claims.
+
+Three limits on what that observes, so it is not read as more than it is:
+
+- **This is the bench, not the cluster.** It is an observation about the hook on
+  this tree at this commit. It is not the gate run, and the gate run's own
+  reading of P-g34-6 is still to be taken.
+- **It is the absent-module branch**, which is the notice. The wall is the
+  present-module branch, and that branch has never run here because Lane B's
+  `hebrew_span_ceiling.py` has not merged. A notice working is not evidence the
+  wall works.
+- **A hook that passes because its input is missing has checked nothing.** The
+  Hebrew span ratchet did not run for `9aa7a67`. That is the designed behaviour
+  and it is still an unchecked commit, which is exactly why the notice names the
+  other side's measurement rather than staying silent.
+
+No other prediction in §4 has been observed. §0's digest slots are still empty.
