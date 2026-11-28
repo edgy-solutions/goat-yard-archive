@@ -231,7 +231,19 @@ EndpointMissing = MissingEndpointError
 # ---------------------------------------------------------------------------
 
 def _dns_resolver(host: str) -> List[str]:
-    """Real DNS. Raises on failure; the caller turns that into a refusal."""
+    """Real DNS, IPv4 ONLY. Raises on failure; the caller turns that into a refusal.
+
+    `gethostbyname_ex` returns A records and nothing else, so this resolver cannot see an
+    AAAA record. The consequence is written down rather than left implied: a name with only
+    IPv6 addresses raises here and is refused as unresolvable, which fails closed; a
+    dual-stack name is checked on its IPv4 addresses only. Every address in the tables above
+    is IPv4, so nothing in the current table can hide behind an AAAA record -- but the claim
+    this module supports is "every IPv4 address a name returns", not "every address".
+
+    Calling this `getaddrinfo` would state a wider guarantee than the code gives. I did
+    exactly that in a report on 2026-11-28 and Lane B corrected it from the source, which is
+    why the scope is now written here instead of being inferable from one call.
+    """
     return socket.gethostbyname_ex(host)[2]
 
 

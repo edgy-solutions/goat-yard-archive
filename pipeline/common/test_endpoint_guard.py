@@ -180,6 +180,91 @@ def t_the_real_resolver_runs_and_localhost_is_unassigned():
         ", ".join(addrs))
 
 
+def t_the_real_resolver_is_ipv4_dns_and_says_so():
+    """Pin the real resolver's identity and its stated scope, because the suite is blind here.
+
+    MEASURED, 2026-11-28, on this file: mutating `_dns_resolver`'s BODY three different ways
+    -- make it lie and return an allowed address, make it return a CLOSED address for every
+    name, make it raise on every name -- reds exactly one check each, and the same one each
+    time (`t_the_real_resolver_runs_and_localhost_is_unassigned`). Three materially different
+    defects were indistinguishable to the suite. That is the cost of an injectable seam: the
+    name paths are tested offline through `set_resolver`, so almost nothing here ever exercises
+    the function behind it. Lane B reported the same 1-red number from its own branch.
+
+    So this check does not test the resolver's behaviour again -- it pins WHAT IT IS, from the
+    parse tree: one call, to `socket.gethostbyname_ex`, and the default resolver is it. A
+    swapped body now reds a check whose NAME says the resolver changed, instead of reporting a
+    localhost surprise.
+
+    It also asserts the IPv4 scope is written down. `gethostbyname_ex` cannot see an AAAA
+    record, so "every address a name returns" is false and "every IPv4 address" is true. I
+    described this resolver as `getaddrinfo` in a report and Lane B corrected it from the
+    source; a scope that only a reader of one line can discover is a scope that gets
+    misreported, so the docstring must carry it and this check fails if it stops.
+    """
+    import ast
+
+    assert G._RESOLVER is G._dns_resolver, "the default resolver is not the real one"
+
+    src = open(G.__file__, encoding="utf-8").read()
+    fn = None
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.FunctionDef) and node.name == "_dns_resolver":
+            fn = node
+            break
+    assert fn is not None, "_dns_resolver is gone from the module"
+
+    calls = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            f = node.func
+            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+                calls.append("%s.%s" % (f.value.id, f.attr))
+            elif isinstance(f, ast.Name):
+                calls.append(f.id)
+            else:
+                calls.append(ast.dump(f)[:40])
+    assert calls == ["socket.gethostbyname_ex"], (
+        "the real resolver's body is not one gethostbyname_ex call: %r" % (calls,))
+
+    doc = ast.get_docstring(fn) or ""
+    assert "IPv4" in doc, "the resolver does not state its IPv4 scope"
+    assert "AAAA" in doc, "the resolver does not state what it cannot see"
+
+    return "the real resolver is exactly socket.gethostbyname_ex, and its IPv4 scope is stated"
+
+
+def t_a_name_that_cannot_resolve_is_refused_through_real_dns():
+    """One real-DNS case on the failure side, since the offline one only covers success.
+
+    `.invalid` is reserved by RFC 2606 and must never resolve, so the expected path is
+    UnresolvableEndpointError from the real resolver -- the branch that `addresses_for` turns
+    into a refusal, reached without injection for the first time in this file.
+
+    This check accepts EITHER refusal and reports which one happened, deliberately. On a
+    network whose DNS hijacks NXDOMAIN into a search-page address, the name does resolve, and
+    the honest outcome is then a refusal by allow-list rather than by resolution failure --
+    still a refusal, different reason. Asserting only the unresolvable branch would make this
+    check a report on the network rather than on the module. What it asserts is the thing the
+    module owes: a name it cannot place never passes.
+
+    It touches DNS, which is why it is the only check here that is not strictly offline. It
+    sends nothing to any endpoint and resolves a name guaranteed to belong to nobody.
+    """
+    assert G._RESOLVER is G._dns_resolver, "a previous check left a resolver installed"
+    name = "endpoint-guard-born-test.invalid"
+    try:
+        G.assert_endpoint_allowed("http://%s:11434" % name)
+    except G.UnresolvableEndpointError as e:
+        assert name in str(e)
+        return "a name that cannot resolve was refused by the real resolver (unresolvable)"
+    except G.UnassignedEndpointError as e:
+        assert name in str(e)
+        return ("refused, but this network RESOLVED a .invalid name -- refused by allow-list "
+                "instead: %s" % str(e).split("\n")[0][:90])
+    raise AssertionError("a .invalid name was not refused at all")
+
+
 # ---------------------------------------------------------------------------
 # 3. The message-truth case
 # ---------------------------------------------------------------------------
@@ -452,39 +537,119 @@ def t_this_module_is_the_only_guard_on_this_branch():
 # ---------------------------------------------------------------------------
 
 def t_no_network_call_and_no_model_call_in_this_file():
-    """What this file may do: resolve 'localhost'. What it may not: connect, or call a model.
+    """What this file may do: resolve 'localhost' and one .invalid name. What it may not:
+    connect, or call a model.
 
-    POPULATION, stated: every line of this file EXCEPT this check's own function, whose body
-    is where the forbidden list is written down. Scanning the whole file makes the list fire
-    on itself -- which it did, here, on the third occurrence of that defect in this project.
-    The earlier two were patched by loosening the assertion; this one states the population
-    instead, and the excluded range is derived from the parse tree rather than from a line
-    number that would rot on the next edit.
+    TWO ASSERTIONS OVER TWO POPULATIONS, because the thing being asserted is not textual.
+
+    (1) CALLS. Every call expression in this file, from the parse tree, must have a callee
+    that is not a network primitive. A call is what can reach the network; a string that
+    names one cannot.
+
+    (2) REACH. Every import in this file must be the standard library or the module under
+    test, so there is nothing here that COULD transport a string even if one named a route.
+
+    (2) was a text scan for `/api/chat` and friends, and it fired on its own route list --
+    the same self-reference, a fourth time, in the fix for the third. I am not narrowing the
+    population again. Given (1), no string in this file is passed to anything that connects,
+    so a route literal here is inert, and the property that actually carries the weight is
+    reach: no call out, and nothing imported that could make one. A text scan for routes
+    would add nothing to that and would keep colliding with any check that has to write a
+    route down.
+
+    This is the fourth version of this population and the first that is not a text proxy.
+    History, because the shape repeated under each patch: the forbidden list fired on itself
+    (occurrence three in this project), so I excluded this function's line range; then a new
+    check's DOCSTRING said `gethostbyname` and it fired again on the fix; so I stripped
+    docstrings and comments, and it fired a THIRD time -- on
+    `assert calls == ["socket.gethostbyname_ex"]`, which is executable code that must name
+    the resolver in order to pin it. At that point the conflict was real and not a population
+    error: a check that pins the resolver's identity has to write the name down, and a text
+    scan cannot tell that from a call. Every earlier fix narrowed WHICH LINES to read; the
+    defect was reading LINES at all. Asserting over call expressions ends the sequence,
+    because now the two checks are about different things and cannot collide.
     """
     import ast
+    import io as _io
+    import tokenize
+
     path = os.path.abspath(__file__)
     with open(path, "r", encoding="utf-8") as fh:
         src = fh.read()
-    tree = ast.parse(src)
-    mine = None
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.FunctionDef)
-                and node.name == "t_no_network_call_and_no_model_call_in_this_file"):
-            mine = (node.lineno, node.end_lineno)
-    assert mine is not None, "this check could not find its own definition to exclude"
-    lo, hi = mine
     lines = src.splitlines()
-    scanned = [(i + 1, re.sub(r"#[^\n]*", "", ln))
-               for i, ln in enumerate(lines) if not (lo <= i + 1 <= hi)]
-    assert len(scanned) == len(lines) - (hi - lo + 1)
-    forbidden = ("urlopen", "requests.", "http.client", "socket.socket", ".connect(",
-                 "gethostbyname", "/api/chat", "/api/generate", "/api/embed")
-    for lineno, text in scanned:
-        for name in forbidden:
-            assert name not in text, "line %d references %r: %s" % (lineno, name, text.strip())
-    return ("no connect, no model route, no resolver but the module's own (%d of %d lines "
-            "scanned, %d excluded as this check's own body)"
-            % (len(scanned), len(lines), hi - lo + 1))
+    tree = ast.parse(src)
+
+    # Prose, part 1: every docstring, from the parse tree.
+    prose = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            body = getattr(node, "body", None)
+            if (body and isinstance(body[0], ast.Expr)
+                    and isinstance(body[0].value, ast.Constant)
+                    and isinstance(body[0].value.value, str)):
+                for n in range(body[0].lineno, body[0].end_lineno + 1):
+                    prose.add(n)
+    docstring_lines = len(prose)
+
+    # Prose, part 2: comments, from the tokenizer rather than a regex that cannot tell a '#'
+    # inside a string from a comment.
+    blanked = {}
+    comment_tokens = 0
+    for tok in tokenize.generate_tokens(_io.StringIO(src).readline):
+        if tok.type == tokenize.COMMENT:
+            comment_tokens += 1
+            ln = tok.start[0]
+            text = blanked.get(ln, lines[ln - 1])
+            blanked[ln] = text[:tok.start[1]]
+
+    # (1) CALLS. Every call in the file, by dotted callee name.
+    def _callee(node):
+        parts = []
+        f = node.func
+        while isinstance(f, ast.Attribute):
+            parts.append(f.attr)
+            f = f.value
+        if isinstance(f, ast.Name):
+            parts.append(f.id)
+        elif isinstance(f, ast.Call):
+            parts.append("<call>")
+        return ".".join(reversed(parts))
+
+    FORBIDDEN_CALLEES = ("socket.socket", "socket.gethostbyname", "socket.gethostbyname_ex",
+                         "socket.getaddrinfo", "socket.create_connection", "urlopen",
+                         "urllib.request.urlopen", "requests.get", "requests.post",
+                         "http.client.HTTPConnection", "httpx.get", "httpx.post")
+    calls = [(node.lineno, _callee(node)) for node in ast.walk(tree)
+             if isinstance(node, ast.Call)]
+    assert len(calls) > 50, "the call population collapsed to %d" % len(calls)
+    for lineno, name in calls:
+        for bad in FORBIDDEN_CALLEES:
+            assert not (name == bad or name.endswith("." + bad)), (
+                "line %d CALLS %s" % (lineno, name))
+
+    # (2) REACH. Every import must be stdlib or the module under test.
+    ALLOWED_IMPORTS = {
+        "endpoint_guard",                                   # the module under test
+        "os", "re", "sys", "traceback", "ast", "io", "tokenize", "ipaddress", "json",
+    }
+    imports = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.extend(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imports.append((node.module or "").split(".")[0])
+    imports = [m for m in imports if m and m != "__future__"]
+    assert imports, "no imports found at all; the parse tree is not being read"
+    unexpected = sorted(set(imports) - ALLOWED_IMPORTS)
+    assert not unexpected, (
+        "this file imports something that is neither stdlib nor the module under test: %r"
+        % (unexpected,))
+
+    return ("no network call and nothing imported that could make one: %d call expressions "
+            "checked against %d forbidden callees, %d imports all in the allowed set "
+            "(%d docstring lines, %d comments present as prose and not scanned)"
+            % (len(calls), len(FORBIDDEN_CALLEES), len(set(imports)),
+               docstring_lines, comment_tokens))
 
 
 CHECKS = (
@@ -494,6 +659,8 @@ CHECKS = (
     t_a_round_robin_name_is_refused_on_any_closed_address,
     t_an_unresolvable_name_is_refused_not_assumed_safe,
     t_the_real_resolver_runs_and_localhost_is_unassigned,
+    t_the_real_resolver_is_ipv4_dns_and_says_so,
+    t_a_name_that_cannot_resolve_is_refused_through_real_dns,
     t_a_message_says_resolved_only_when_it_resolved,
     t_the_phrase_names_exactly_the_addresses_the_resolver_returned,
     t_the_production_corpus_is_refused_whole_host,
