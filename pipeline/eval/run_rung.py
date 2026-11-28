@@ -58,8 +58,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from systemone_client import (RunFault, _git_dirty, _git_head, code_repo_root,
-                              eval_out_root)
+from systemone_client import (RunFault, _check_endpoint, _git_dirty, _git_head,
+                              code_repo_root, eval_out_root)
 from rubric_chat import (ChatClassifier, CANARY_SENTENCE, canary_thinking_off,
                          LABELS)
 from rung_header import (NULL_ARM_ORDER_INDEX, RUNG_ORDERS, build_rung_header,
@@ -69,10 +69,35 @@ from rung_header import (NULL_ARM_ORDER_INDEX, RUNG_ORDERS, build_rung_header,
                          tags_snapshot, ASOF_UNKNOWN,
                          write_header)
 
-ENDPOINT = "http://192.168.1.198:11434"   # B4 (LXC 116 on landinator, Vulkan)
+_ENDPOINT_URL = "http://192.168.1.198:11434"   # B4 (LXC 116 on landinator, Vulkan)
 # B4, not B3: the card was bound to vfio-pci on the Proxmox host from
 # 2026-11-14 23:00:06 CST to 2026-11-22 ~12:00 CST and Ollama ran on
 # llvmpipe. Rung 1 of 2026-11-15 is inside that window. See gpu-servers.md.
+
+
+def guarded_endpoint():
+    """The only name this script has for its endpoint. Guarded on every read.
+
+    `_check_endpoint` ran only inside ChatClassifier's constructor
+    (rubric_chat.py), and in this script that construction is line ~876 while
+    the first `ps_snapshot` is ~851 and `tags_snapshot` ~859 -- so a refused
+    host had already received TWO requests by the time the guard spoke. The
+    guard was real; it was in the wrong place. A gate belongs at the earliest
+    point its inputs exist, and the only input this one needs is the URL.
+
+    So the guard runs on every READ of the URL rather than once at a call site
+    a later edit can get in front of, and the constant is private: a call site
+    written as `ps_snapshot(ENDPOINT)` is a NameError at import, not a silent
+    bypass. This is the same guard OBJECT as systemone_client's, not a copy of
+    its rules -- the born-test asserts that identity, because a second copy of
+    FORBIDDEN_HOSTS is a second thing to forget to update. Its two statements
+    are the same two as rung1_canary's twin (the docstrings differ), which is
+    one copy too many; the collapse into a shared module is A2's, requested
+    2026-11-27. The born-test asserts the two bodies stay equal so they cannot
+    drift apart while waiting.
+    """
+    _check_endpoint(_ENDPOINT_URL)
+    return _ENDPOINT_URL
 TEMPERATURE = 0.0
 NUM_CTX = 4096
 NUM_PREDICT = 64
@@ -829,7 +854,7 @@ def main():
     stamp = time.strftime("%Y%m%dT%H%M%S")
     run_id = "laneA1-%s-%s" % (spec["slug"], stamp)
 
-    ps_before = ps_snapshot(ENDPOINT)
+    ps_before = ps_snapshot(guarded_endpoint())
     print("ps before: %d resident %r" % (ps_before["resident_count"],
                                          ps_before["resident_names"]))
 
@@ -837,7 +862,7 @@ def main():
     # refusal -- all three BEFORE the canary, because a library that has moved
     # invalidates the disk figure this rung was authorised on, and a refusal
     # that arrives after the canary has already cost a model call.
-    tags_now = tags_snapshot(ENDPOINT)
+    tags_now = tags_snapshot(guarded_endpoint())
     tags_diff = compare_tags(baseline, tags_now)
     print("tags at start: %d models, %.2f GB installed; vs baseline: %s"
           % (tags_now["model_count"], tags_now["library_gb"],
@@ -852,10 +877,10 @@ def main():
             "%s is not installed on %s. Present: %r. This runner does not "
             "pull -- gpu-servers.md forbids pulling or creating models through "
             "these endpoints, so an absent model is a refusal, not a download."
-            % (spec["model"], ENDPOINT, tags_now["names"]))
+            % (spec["model"], guarded_endpoint(), tags_now["names"]))
 
     client = ChatClassifier(
-        endpoint=ENDPOINT, model=spec["model"], temperature=TEMPERATURE,
+        endpoint=guarded_endpoint(), model=spec["model"], temperature=TEMPERATURE,
         num_ctx=NUM_CTX, num_predict=NUM_PREDICT, think=spec["think"],
         seed=SEED, repo=repo, run_id=run_id,
         min_prompt_rate=min_prompt_rate,
@@ -865,7 +890,7 @@ def main():
     canary = canary_thinking_off(client)
     print("canary: %r" % canary)
 
-    ps_after = ps_snapshot(ENDPOINT)
+    ps_after = ps_snapshot(guarded_endpoint())
     print("ps after: %d resident %r" % (ps_after["resident_count"],
                                         ps_after["resident_names"]))
 

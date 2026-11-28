@@ -30,13 +30,35 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from systemone_client import RunFault, _git_dirty, _git_head, code_repo_root, eval_out_root
+from systemone_client import (RunFault, _check_endpoint, _git_dirty, _git_head,
+                              code_repo_root, eval_out_root)
 from rubric_chat import ChatClassifier, canary_thinking_off, CANARY_SENTENCE
 from rung_header import (RUNG_ORDERS, build_rung_header, enforce_rung_gate,
                          ps_snapshot, write_header)
 
 RUNG = "rung1-gemma4-e4b-thinkoff"
-ENDPOINT = "http://192.168.1.198:11434"   # B3 (LXC 116 on landinator, Vulkan)
+_ENDPOINT_URL = "http://192.168.1.198:11434"   # B3 (LXC 116 on landinator, Vulkan)
+
+
+def guarded_endpoint():
+    """The only name this script has for its endpoint. Guarded on every read.
+
+    `_check_endpoint` ran only inside ChatClassifier's constructor
+    (rubric_chat.py), and in this script that construction happens AFTER the
+    first `ps_snapshot(ENDPOINT)` -- so a refused host had already received
+    bytes by the time the guard spoke. The guard was real; it was in the wrong
+    place. A gate belongs at the earliest point its inputs exist, and the only
+    input this one needs is the URL itself.
+
+    So the guard runs on every READ of the URL rather than once at a call site
+    a later edit can get in front of, and the constant is private: a call site
+    written as `ps_snapshot(ENDPOINT)` is a NameError at import, not a silent
+    bypass. This is the same guard OBJECT as systemone_client's, not a copy of
+    its rules -- the born-test asserts that identity, because a second copy of
+    FORBIDDEN_HOSTS is a second thing to forget to update.
+    """
+    _check_endpoint(_ENDPOINT_URL)
+    return _ENDPOINT_URL
 MODEL = "gemma4:e4b"
 TEMPERATURE = 0.0
 NUM_CTX = 4096
@@ -96,12 +118,12 @@ def main():
     #    that overlapped another lane's large load is discarded, not scored -- so
     #    what was resident at the start has to be on the record before this
     #    script's own canary changes it.
-    ps_before = ps_snapshot(ENDPOINT)
+    ps_before = ps_snapshot(guarded_endpoint())
     print("ps before: %d resident %r" % (ps_before["resident_count"],
                                          ps_before["resident_names"]))
 
     cl = ChatClassifier(
-        endpoint=ENDPOINT, model=MODEL, temperature=TEMPERATURE,
+        endpoint=guarded_endpoint(), model=MODEL, temperature=TEMPERATURE,
         num_ctx=NUM_CTX, num_predict=NUM_PREDICT, think=THINK, seed=SEED,
         repo=repo, run_id=run_id,
         trace_path=os.path.join(out_root, "rung1_canary_trace_%s.jsonl" % stamp))
@@ -113,7 +135,7 @@ def main():
 
     # 3. /api/ps AFTER the canary: the canary is what makes the model resident, so
     #    this is the first point at which a realized context_length exists to read.
-    ps_after = ps_snapshot(ENDPOINT)
+    ps_after = ps_snapshot(guarded_endpoint())
     print("ps after: %d resident %r" % (ps_after["resident_count"],
                                         ps_after["resident_names"]))
 
