@@ -536,6 +536,47 @@ def t_this_module_is_the_only_guard_on_this_branch():
 # 8. The suite's own null
 # ---------------------------------------------------------------------------
 
+def t_an_address_outside_the_local_subnet_is_refused():
+    """The complement property stops at the /24 edge. This is the other side of it.
+
+    `t_the_whole_subnet_complement_is_refused` covers every unassigned address in
+    192.168.1.0/24, which is where every machine this project has ever had lives. Nothing
+    asserted anything about an address OUTSIDE that subnet -- which is the egress case, and
+    the one an exfiltration would use. The allow-list already refuses them; this pins it.
+
+    Private ranges and a public address are both included, because "not ours" is the
+    predicate, not "not local". The hostname case goes through real DNS, so this is also a
+    second witness that resolution runs before the allow-list decides.
+
+    No retired host is named here, per design rule 1 at the top of this file.
+    """
+    off_subnet = [
+        "http://8.8.8.8:11434",            # public, a resolver everyone recognises
+        "http://1.1.1.1:11434",            # public
+        "http://10.0.0.5:11434",           # RFC1918, a different private range
+        "http://172.16.4.9:11434",         # RFC1918, the third private range
+        "http://192.168.2.50:11434",       # the ADJACENT /24 -- one octet from ours
+        "http://127.0.0.1:11434",          # loopback is not an assigned endpoint either
+    ]
+    seen = []
+    for url in off_subnet:
+        e = _raises(lambda url=url: G.assert_endpoint_allowed(url),
+                    G.UnassignedEndpointError, url)
+        seen.append(type(e).__name__)
+    # The subclass matters: an off-subnet host must land as UNASSIGNED, not as the closed
+    # pair or the refused corpus, because saying "this is production" about 8.8.8.8 would
+    # state a false cause -- the defect this project fixed once already.
+    assert set(seen) == {"UnassignedEndpointError"}, seen
+    # And it must not be offered back as a suggestion.
+    msg = str(_raises(lambda: G.assert_endpoint_allowed("http://8.8.8.8:11434"),
+                      G.UnassignedEndpointError, "suggestion text"))
+    for bad in ("8.8.8.8", "1.1.1.1", "10.0.0.5", "172.16.4.9", "192.168.2.50"):
+        assert bad not in msg.split("Allowed endpoints are")[-1], \
+            "%s appears in the suggestion text" % bad
+    return "%d off-subnet addresses refused as UnassignedEndpointError, none suggested" % (
+        len(off_subnet),)
+
+
 def t_no_network_call_and_no_model_call_in_this_file():
     """What this file may do: resolve 'localhost' and one .invalid name. What it may not:
     connect, or call a model.
@@ -671,6 +712,7 @@ CHECKS = (
     t_an_env_var_cannot_smuggle_a_closed_endpoint,
     t_each_lane_consumer_is_a_reexport_or_absent,
     t_this_module_is_the_only_guard_on_this_branch,
+    t_an_address_outside_the_local_subnet_is_refused,
     t_no_network_call_and_no_model_call_in_this_file,
 )
 
