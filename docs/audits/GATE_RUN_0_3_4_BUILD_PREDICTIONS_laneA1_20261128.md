@@ -467,3 +467,69 @@ viewer defect — the same collision this release already renumbered once to avo
 
 **A third build is required**, from a tip that includes both. Its predictions are registered
 in post-lock section 4 before it is dispatched.
+
+---
+
+# Post-lock section 4 — the **third** build, predicted before it is dispatched
+
+**Date 2026-11-29.** Written before the dispatch, same rules as sections 1 and 2.
+
+## 14. Why a third build, and what is in it
+
+Build 46304125695 built `e75a397`. Section 13 measured that `1a3ba08` changes three files
+that **do** reach the api image, and that `backend/main.py`'s refusal log prefix moved
+`[D-008]` → `[D-010]`. Two further commits have landed since:
+
+- `cc9b40f` — the `--env` frame work. `evals/` is excluded by `.dockerignore`, so this
+  changes **no image byte**; it is here because the tip is what gets built.
+- `d0816a3` — the pin-state branch symmetry. Also `evals/` only.
+
+So the only image-relevant difference from the last build is the D-010 rename. This
+predictions section is itself the commit the build is dispatched on; it lives under
+`docs/`, which `.dockerignore` excludes and which is not under the ui image's
+`context: frontend`, so **the image content is identical to `d0816a3`'s** and the sha in
+P-s1 below is this commit's.
+
+**Tree state.** `git status --porcelain` shows one line: `?? charts/goat-yard-archive/Chart.lock`,
+untracked and deliberately so. The worktree is therefore **not clean**, and under the
+standing rule a run over a dirty tree is provisional. It does not taint this build, and the
+reason is checkable rather than asserted: `charts/` is excluded by `.dockerignore` for the
+api image, and the ui image is built with `context: frontend`, which `Chart.lock` is not
+under. **Both build contexts are clean even though the worktree is not.** That distinction is
+the thing being recorded; "the tree was dirty" and "the build saw a dirty input" are
+different claims.
+
+## 15. Predictions
+
+| # | Prediction | Falsified by |
+|---|---|---|
+| **P-s1** | The dispatch on `release-0.3.4` at the tip carrying this section succeeds and
+pushes both images. | any non-success conclusion |
+| **P-s2** | The **backend** digest differs from `bd2e1805`. **Registered as a weak test**, per section 11: the base image floats, so this would hold even if the rename were absent. It is recorded for the falsifier only. | an identical digest, which would mean the push did not happen |
+| **P-s3** | The **frontend** digest differs from `9e41f4bb`, although **no frontend byte has changed** since. | an **identical** digest. This is the real test of section 11's explanation, and it is deliberately the reverse of P-r3: if the frontend digest is reproducible this time, then floating inputs are *not* what moved it before and section 11 is wrong |
+| **P-s4** | The registry API still 403s for want of `read:packages`; both digests come from the build log. | a 200. The scope is still not being added |
+| **P-s5** | All four moving tags are repointed again. | the tags not moving |
+| **P-s6** | No values file changes as a result of the build. | a values diff appearing without my writing one |
+| **P-s7** | The pinned backend image logs `[D-010]`, not `[D-008]`, on a refusal. **Not observable by me** — it needs a pod log from a cluster, which is Chris's. Registered as a prediction the gya-test run can falsify, not as a claim I am making. | `[D-008]` in a gya-test pod log after the rollout |
+
+**P-s3 is the informative one this time.** P-r3 was wrong in the direction of expecting
+reproducibility; if P-s3 fails, I was wrong about the mechanism as well, and the right
+conclusion would be that something in *my* commits is reaching the frontend context after
+all.
+
+## 16. What the pin commit will contain, stated before it is written
+
+- `charts/goat-yard-archive/values-test.yaml` — api and ui digests from this build's log.
+- `evals/accept_0_3_3.py` — `TEST_API_DIGEST` / `TEST_UI_DIGEST`, the same two values.
+  Forced by the bidirectional guard in `evals/test_accept_0_3_3.py`; a half-done pin fails
+  the born-test.
+- **Not** `API_DIGEST` / `UI_DIGEST`, and **not** `values-frontend.yaml`. Prod is not being
+  repinned by this commit, and the 0.3.3 prod pins stay exactly where they are.
+- The born-test count stays **66**, proved in both pin states before the pin was written
+  (`d0816a3`).
+
+## 17. Out of scope, stated again
+
+No deploy. No tag. No helm against any cluster. No secret-printing command. No kube context
+selected. Nothing addresses `192.168.1.52`. The rollout and the acceptance run are Chris's,
+by item 3.3 — *"Deploys stay with Chris, gya-test included."*
