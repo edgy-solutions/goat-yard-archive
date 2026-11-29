@@ -92,7 +92,7 @@ D006_SIGNATURES = ("Error generating answer:",
                    "could not be verified against sources",
                    "The answer could not be generated for this question.")
 
-# D-008, reported by Chris 2026-11-29: "num 6:4" and "num 6:5" each work,
+# D-010, reported by Chris 2026-11-29: "num 6:4" and "num 6:5" each work,
 # "num 6:4-5" does not. Measured on gya-test before a line was changed, on
 # the backend digest 0.3.3 pins and prod runs: the range returned 12 chunks
 # from EIGHT OTHER BOOKS and `refused: true` -- a WRONG result, not an error
@@ -119,7 +119,7 @@ CHAPTER_KIND = "chapter"          # backend/verse_ref_query.py refusal kind
 # FLAT_REFUSAL_TEMPLATE owns the original; test_accept_0_3_3.py asserts the
 # copy has not drifted from it. The chapter item needs it because "refused"
 # alone cannot tell a reader-facing out-of-scope message apart from the stock
-# sentence that made D-008 look like an answer about Gill.
+# sentence that made D-010 look like an answer about Gill.
 REGRET_PREFIX = "I regret that the provided extracts"
 
 results = []
@@ -358,7 +358,7 @@ def main(argv=None):
                     help="record the x5 witness NOT OBSERVABLE and serve no "
                          "requests. Exits 2: the acceptance is then incomplete.")
     ap.add_argument("--skip-range", action="store_true",
-                    help="record the D-008 verse-range items NOT OBSERVABLE "
+                    help="record the D-010 verse-range items NOT OBSERVABLE "
                          "and serve no requests for them. Exits 2: the "
                          "acceptance is then incomplete.")
     args = ap.parse_args(argv)
@@ -499,7 +499,7 @@ def main(argv=None):
         else:
             record(name, True, "\n".join(lines))
 
-    # --- 5b. D-008: a verse range, and a named out-of-scope ----------------
+    # --- 5b. D-010: a verse range, and a named out-of-scope ----------------
     # Two requests. Placed after item 5 and before item 6 because item 6 has
     # to read /health/stages once requests have been served (D-004), and
     # because the budget matters: the anonymous limiter is RATE_LIMIT, default
@@ -512,7 +512,7 @@ def main(argv=None):
     # product DECLARES -- `evidence[].verse_ref`, `refused`,
     # `unsupported_query` -- for the reason D-006 taught: branch on the
     # deterministic signal, never on a lexical guess about the answer text.
-    name = "D-008 verse range + named out-of-scope"
+    name = "D-010 verse range + named out-of-scope"
     if args.skip_range:
         record(name, None, "--skip-range: no request served, nothing observed")
     else:
@@ -558,14 +558,14 @@ def main(argv=None):
                 # asked for "each verse in it, in order".
                 if refs != want_refs:
                     bad.append("%r returned %s, not %s in that order -- this\n"
-                               "                 is D-008 itself if the refs\n"
+                               "                 is D-010 itself if the refs\n"
                                "                 are other books, and an\n"
                                "                 ordering regression if they\n"
                                "                 are the right two reversed"
                                % (query, refs, want_refs))
                 if refused:
                     bad.append("%r came back refused -- the user-visible "
-                               "symptom of D-008" % query)
+                               "symptom of D-010" % query)
                 if kind is not None:
                     bad.append("%r declared unsupported_query=%r; a served "
                                "range must declare none" % (query, kind))

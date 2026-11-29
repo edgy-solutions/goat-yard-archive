@@ -1,4 +1,4 @@
-"""D-008: parse a bare verse reference, including a RANGE, out of a user query.
+"""D-010: parse a bare verse reference, including a RANGE, out of a user query.
 
 Reported by Chris on 2026-11-29: "num 6:4" and "num 6:5" each work, "num 6:4-5"
 does not.

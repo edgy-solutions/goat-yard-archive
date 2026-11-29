@@ -1,4 +1,4 @@
-"""verse_ref_query born tested. D-008: a verse range must look up.
+"""verse_ref_query born tested. D-010: a verse range must look up.
 
 Run: python test_verse_ref_query.py   (from backend/)
 
@@ -27,7 +27,7 @@ the target case changes outcome. A guard whose mutation still passes is not a
 guard; it is a comment. Two of the arms exist because a passing suite is cheap:
 MUT-FULLMATCH proves the 2026-06-21 embedded-reference fix is still load-bearing
 (neutralise fullmatch and an embedded ref starts hijacking the query again), and
-MUT-DASH reproduces the ORIGINAL D-008 failure in a fixture, so this file can
+MUT-DASH reproduces the ORIGINAL D-010 failure in a fixture, so this file can
 show the defect it closes.
 
 The check count is asserted at the end. A `raise` in a test file aborts the run
@@ -203,7 +203,7 @@ def mutant_result(ns, q):
     return r
 
 
-# MUT-DASH: take the dashes out of the character class and D-008 comes back
+# MUT-DASH: take the dashes out of the character class and D-010 comes back
 # exactly as it was measured -- the range stops being a reference at all.
 ns = mutant(u'DASHES = u"-‐‑‒–—―−"',
             u'DASHES = u"§"', "dash")

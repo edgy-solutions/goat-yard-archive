@@ -217,7 +217,7 @@ class GillSearchEngine:
         # audience — were the worst affected. fullmatch only fires on bare
         # verse-ref queries; embedded refs fall through to hybrid retrieval.
         ref_source = original_query if original_query and original_query.strip() else query
-        # D-008, 2026-11-29. The parse moved to backend/verse_ref_query.py,
+        # D-010, 2026-11-29. The parse moved to backend/verse_ref_query.py,
         # where it is a pure function with a born-test and seven mutation arms
         # -- gill_search cannot be imported without a Weaviate client, so a
         # parse living here could only be tested through the thing it is meant

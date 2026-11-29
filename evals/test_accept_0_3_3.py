@@ -75,7 +75,7 @@ check("api-deployment.yaml now carries checksum/config -- D-007 is FIXED "
 check("...and checksum/secret with it, the other half of 7f68d52",
       "checksum/secret" in api_dep, True)
 
-# D-008. REGRET_PREFIX is a COPY of the sentence backend/structured_answer.py
+# D-010. REGRET_PREFIX is a COPY of the sentence backend/structured_answer.py
 # owns; the chapter item uses it as a denylist, so a drifted copy would make
 # that item pass on silence.
 sa_py = read("backend/structured_answer.py")
@@ -255,7 +255,7 @@ check("the explicit decode call is in code, not only in a comment (the "
       "encoding literal is a STRING token and dropped here)",
       "raw . decode" in _code, True)
 
-# --- 8. the D-008 items, driven through main() with the cluster replaced --
+# --- 8. the D-010 items, driven through main() with the cluster replaced --
 #
 # accept_0_3_3.py's items live inside main(), so the only honest way to
 # exercise one is to call main() and stub what it talks to. Re-deriving the
@@ -304,7 +304,7 @@ SILENT_CHAPTER = dict(GOOD_CHAPTER, unsupported_query=None)
 
 def drive(g, responses, argv=("--skip-witness",)):
     """Run g['main'] with kubectl and in_pod_http replaced; return the
-    (name, ok, detail) tuple of the D-008 item.
+    (name, ok, detail) tuple of the D-010 item.
 
     `g` is a module __dict__, so the same driver works on the real module
     and on a mutated copy of its source.
@@ -339,9 +339,9 @@ def drive(g, responses, argv=("--skip-witness",)):
     finally:
         sys.stdout = out
         g.update(saved)
-        items = [r for r in g["results"] if r[0].startswith("D-008")]
+        items = [r for r in g["results"] if r[0].startswith("D-010")]
         g["results"][:] = []
-    assert len(items) == 1, ("the D-008 item did not run exactly once: %r"
+    assert len(items) == 1, ("the D-010 item did not run exactly once: %r"
                              % (items,))
     return items[0]
 
@@ -354,7 +354,7 @@ check("...and the PASS message names both verses it served",
 
 bad = drive(vars(acc), {acc.RANGE_QUERY: AS_MEASURED,
                         acc.CHAPTER_QUERY: GOOD_CHAPTER})
-check("D-008 AS MEASURED on gya-test FAILS the gate", bad[1], False)
+check("D-010 AS MEASURED on gya-test FAILS the gate", bad[1], False)
 check("...and the message shows the books it wrongly returned",
       "EXODUS 23:5" in bad[2], True)
 

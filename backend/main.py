@@ -393,7 +393,7 @@ class SearchResponse(BaseModel):
     # the http middleware rejects nothing, so this body is reachable
     # unauthenticated. The kind goes to the operator channels only.
     answer_unavailable: bool = False
-    # D-008. The query was a bare scripture reference this release does not
+    # D-010. The query was a bare scripture reference this release does not
     # serve, and `answer` carries the reason. Declared as a field for the same
     # reason answer_unavailable is: the eval gate and the frontend must branch
     # on a deterministic signal, not on a text match against a message someone
@@ -401,7 +401,7 @@ class SearchResponse(BaseModel):
     # "descending", "too_long" -- which says something only about the shape of
     # the caller's own query, so it exposes no internal state.
     unsupported_query: Optional[str] = None
-    # D-008. Verses inside a served range that Gill does not comment on. Empty
+    # D-010. Verses inside a served range that Gill does not comment on. Empty
     # for the ordinary case. Populated rather than dropped because a range is a
     # claimed region: "6:4-9" returning five verses must say which one is
     # missing, or the gap reads as Gill's silence being complete when it is
@@ -761,7 +761,7 @@ async def search(request: Request, req: SearchRequest):
     # 2. Retrieve Evidence
     t5 = time.perf_counter()
     retrieval_debug: dict = {}
-    # D-008. A bare reference this release does not serve returns the reason,
+    # D-010. A bare reference this release does not serve returns the reason,
     # instead of falling through to semantic retrieval and coming back with
     # other books. Caught here and not inside search_gill because the message
     # is for the reader and the response model is what reaches them.
@@ -781,7 +781,7 @@ async def search(request: Request, req: SearchRequest):
             ref_order_out=_ref_order,
         )
     except VerseQueryRefused as refusal:
-        print("[D-008] refusing %r: %s" % (req.query, refusal.kind))
+        print("[D-010] refusing %r: %s" % (req.query, refusal.kind))
         # A third exit needs a third record, or this request is invisible in
         # /health/stages. Same class as the empty-retrieval exit below:
         # nothing was generated and nothing verified, so answer_degraded is
@@ -823,7 +823,7 @@ async def search(request: Request, req: SearchRequest):
                 if sid:
                     return sid
         return chunk.get("verse_ref") or ""
-    # D-008. Verse position first, so a range reads 6:4 then 6:5 rather than
+    # D-010. Verse position first, so a range reads 6:4 then 6:5 rather than
     # in SID order, which is arbitrary with respect to the question the user
     # asked. Still fully deterministic -- (position, sid, chunk_id) is a total
     # order -- so the byte-identical bot prompt this sort exists for is
@@ -834,14 +834,14 @@ async def search(request: Request, req: SearchRequest):
                                                    _ref_order),
                                     _first_sid(c), c.get("chunk_id", "")))
 
-    # D-008. A served range is a CLAIMED REGION: the user asked for 6:4-9 and
+    # D-010. A served range is a CLAIMED REGION: the user asked for 6:4-9 and
     # is owed a statement about each of those six verses. Gill does not comment
     # on every verse, so a short answer is legitimate -- but it is reported,
     # not inferred from a gap in the output.
     _returned_refs = set((c.get("verse_ref") or "") for c in raw_results)
     _missing_range_refs = [r for r in _ref_order if r not in _returned_refs]
     if _missing_range_refs:
-        print("[D-008] no Gill commentary for %d of %d requested verses: %s"
+        print("[D-010] no Gill commentary for %d of %d requested verses: %s"
               % (len(_missing_range_refs), len(_ref_order),
                  ", ".join(_missing_range_refs)))
 
@@ -880,7 +880,7 @@ async def search(request: Request, req: SearchRequest):
             verifier_ran=False,
         )
         return SearchResponse(
-            # D-008. When the query named verses, say WHICH verses have no
+            # D-010. When the query named verses, say WHICH verses have no
             # entry. "No relevant commentary found." is true and useless: for
             # a reference query the reader already knows what they asked for
             # and needs to know whether Gill is silent or the lookup missed.
