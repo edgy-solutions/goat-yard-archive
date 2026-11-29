@@ -45,6 +45,7 @@ sys.path.insert(0, str(HERE))
 import httpx  # noqa: E402
 from PIL import Image  # noqa: E402
 
+import endpoint_guard as EG  # noqa: E402
 import hebrew_aperture_diag as diag  # noqa: E402
 import hebrew_frontier_or as H  # noqa: E402
 from hebrew_frontier_or import (APERTURE, BACKOFF, KEY_ENV, MAX_TOKENS, OUT_TOKEN_FLAG,  # noqa: E402
@@ -67,7 +68,43 @@ SET_DIGEST = "adb9a26835533dbc"
 ABSENT = "p245:n1"
 ABSENT_BASIS = ("the content witness disagrees with the region index; p245 is on A2's known "
                 "two-notes-one-region list (p107, p245, p306, p377, p677)")
-FORBIDDEN_HOSTS = ("192.168.1.179", "192.168.1.188", "192.168.1.169")
+# THE REFUSAL TABLES ARE NOT RESTATED HERE.  Until 2026-11-29 this line read
+#     FORBIDDEN_HOSTS = ("192.168.1.179", "192.168.1.188", "192.168.1.169")
+# which was a third copy of a list `pipeline/common/endpoint_guard.py` owns.  A copy is not a
+# weaker version of one list, it is a different list: a host added to the shared table went on
+# leaking through this script's artifact scan, and the scan looked exactly as clean as before.
+#
+# TWO POPULATIONS, ONE SCAN, and no address typed in this file:
+#   CLOSED_ENDPOINTS    E .179 / F .188 -- closed by gpu-servers.md, taken from the shared table.
+#   the local endpoint  C, by its ID.  Not forbidden to ADDRESS -- it is this project's assigned
+#                       testing endpoint -- but this run calls openrouter.ai, so a LAN address
+#                       inside a constructed request or a written record is a leak by
+#                       construction.  Its basis is this run's destination, not the register, so
+#                       it is unioned in here rather than expected from the guard's tables.  An
+#                       id survives a machine move and an address does not.
+#
+# WHAT IS DELIBERATELY *NOT* SCANNED FOR, named so the omission is visible rather than silent:
+# the guard's third table, REFUSED_DESTINATIONS (the production Weaviate corpus, whole host).
+# Adding it is one character of code and it would be a real widening -- and it would also move
+# every check-count pin in this file that counts a per-host loop.  Two of those
+# (EXPECTED_CHECKS, EXPECTED_CHECKS_BLANK) are real-run totals: by this file's own doctrine they
+# cannot be derived offline, so re-measuring them costs a PAID run.  Trading a measured spend
+# gate for a scan whose target this run never addresses is not a trade I make on my own, and
+# doing it silently is how a pin becomes decoration.  It is a priced decision for Chris:
+# widening costs one paid re-measure of two pins.  THE CHAIN, so a reader can check there is one
+# list and not two:
+#   this file  ->  endpoint_guard.py in this directory, which defines no table and re-exports
+#              ->  pipeline/common/endpoint_guard.py, which owns all three tables.
+# The import is the lane re-export rather than `from pipeline.common...` directly because
+# `pipeline/__init__.py` is the Dagster definitions module; see that file's note.
+_LOCAL_ENDPOINT = EG.host_ip(EG.ENDPOINTS_BY_ID["C"])
+FORBIDDEN_HOSTS = tuple(sorted(set(EG.CLOSED_ENDPOINTS) | {_LOCAL_ENDPOINT}))
+# A clean scan over an empty population answers nothing, and an import that silently returned an
+# empty table would make every leak check below pass.  Pinned by ARITY and by the endpoint IDS --
+# never by the addresses, which is what this change exists to stop restating.  The arity is also
+# what holds the check-count pins still: 3 here, 3 before this change, so no pin moved.
+assert sorted(EG.CLOSED_ENDPOINTS.values()) == ["E", "F"],     "the shared closed table is not the E/F pair: %r" % (EG.CLOSED_ENDPOINTS,)
+assert len(FORBIDDEN_HOSTS) == 3,     "the scanned population changed shape: %d hosts, which moves every per-host check count"     % len(FORBIDDEN_HOSTS)
 EXPECTED_CALLS = 178
 CLASSES = ("exact", "nikud_only", "wrong", "abstain", "error")
 CONSECUTIVE_FAIL_ABORT = 4

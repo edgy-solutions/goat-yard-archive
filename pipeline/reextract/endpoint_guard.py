@@ -18,6 +18,7 @@ if _PIPELINE not in sys.path:
 from common.endpoint_guard import (  # noqa: E402,F401
     ALLOWED_ENDPOINTS,
     CLOSED_ENDPOINTS,
+    ENDPOINTS_BY_ID,
     RESERVED,
     ClosedEndpointError,
     EndpointError,
