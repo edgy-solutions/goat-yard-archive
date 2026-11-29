@@ -74,9 +74,38 @@ client<llm> OpenRouterText {
   }
 }
 
+// Bounded retry for TRANSPORT faults, added 2026-10-04 after one scored eval arm was voided
+// by a single truncated HTTP response body:
+//   reqwest::Error { kind: Request, url: "http://localhost:4000/v1/chat/completions",
+//                    source: hyper::Error(IncompleteMessage) }
+// One request in 67. The expansion stage was healthy and the model was fine; the body did not
+// arrive whole. Before this policy existed there was NO retry anywhere in baml_src, so a
+// truncated body was an unretried hard failure on the expansion path -- in production as well
+// as in evals, where retrieval silently degrades to the raw query and the user is told nothing.
+//
+// BOUNDED on purpose: 3 retries, so at most 4 attempts. A retry that can loop silently is the
+// same defect under a new name.
+//
+// IN THIS RELEASE THE BOUND IS DECLARED BUT NOT OBSERVED. body-path's backend/stage_health.py
+// reads the attempt count off the BAML collector (len(log.calls) - 1) and keeps a
+// bound_exhausted counter; neither that reader nor any consumer of it exists in 0.3.2, so here
+// a call that burned all four attempts and then failed is indistinguishable in stage_health
+// from one that failed on its first try. What this buys production is the retry itself, not
+// evidence about it. Tracked as docs/defects/D-003 for 0.3.3.
+retry_policy BoundedTransport {
+  max_retries 3
+  strategy {
+    type exponential_backoff
+    delay_ms 200
+    multiplier 2
+    max_delay_ms 2000
+  }
+}
+
 // Define the LiteLLM proxy client (routes to local Ollama/gemma4 via cluster DNS)
 client<llm> LocalRouter {
   provider openai
+  retry_policy BoundedTransport
   options {
     base_url env.LITELLM_PROXY_URL
     api_key "anything"
