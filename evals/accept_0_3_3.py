@@ -92,6 +92,36 @@ D006_SIGNATURES = ("Error generating answer:",
                    "could not be verified against sources",
                    "The answer could not be generated for this question.")
 
+# D-008, reported by Chris 2026-11-29: "num 6:4" and "num 6:5" each work,
+# "num 6:4-5" does not. Measured on gya-test before a line was changed, on
+# the backend digest 0.3.3 pins and prod runs: the range returned 12 chunks
+# from EIGHT OTHER BOOKS and `refused: true` -- a WRONG result, not an error
+# and not an empty one, and the refusal reads to a reader as "Gill has
+# nothing on this". The parse at gill_search.py:219 had no range alternative,
+# so the whole string fell through to hybrid semantic retrieval.
+#
+# The same probe found a SECOND defect the bug report did not ask about:
+# "num 6" DID satisfy that regex, became the ref "NUMBERS 6", matched nothing
+# through an equality filter on verse_ref (every chunk is "NUMBERS 6:4"), and
+# fell back to hybrid under a comment claiming the user "still gets relevant
+# content". Measured: eight other books and a refusal.
+#
+# Both are now items here. The range is the fix; the chapter is the refusal,
+# and it is in the gate because a SILENT out-of-scope is the defect -- not
+# the out-of-scope itself.
+RANGE_QUERY = "num 6:4-5"
+RANGE_EXPECT = ["NUMBERS 6:4", "NUMBERS 6:5"]
+CHAPTER_QUERY = "num 6"
+CHAPTER_KIND = "chapter"          # backend/verse_ref_query.py refusal kind
+
+# A COPY, by the same rule as SID_RE and D006_SIGNATURES above: this script
+# must run without the backend importable. backend/structured_answer.py
+# FLAT_REFUSAL_TEMPLATE owns the original; test_accept_0_3_3.py asserts the
+# copy has not drifted from it. The chapter item needs it because "refused"
+# alone cannot tell a reader-facing out-of-scope message apart from the stock
+# sentence that made D-008 look like an answer about Gill.
+REGRET_PREFIX = "I regret that the provided extracts"
+
 results = []
 
 
@@ -327,6 +357,10 @@ def main(argv=None):
     ap.add_argument("--skip-witness", action="store_true",
                     help="record the x5 witness NOT OBSERVABLE and serve no "
                          "requests. Exits 2: the acceptance is then incomplete.")
+    ap.add_argument("--skip-range", action="store_true",
+                    help="record the D-008 verse-range items NOT OBSERVABLE "
+                         "and serve no requests for them. Exits 2: the "
+                         "acceptance is then incomplete.")
     args = ap.parse_args(argv)
 
     # --- 1-2. imageID x2 ---------------------------------------------------
@@ -343,11 +377,16 @@ def main(argv=None):
     # jsonpath over .spec.template.spec.containers[0].env[?(@.name==FLAG)] --
     # returns EMPTY here, because gya-test's flag was set by `kubectl set env`
     # and prod's comes from the chart. Reading the ConfigMap instead would
-    # answer a different question: `envFrom` is resolved at container start, and
-    # templates/api-deployment.yaml carries no `checksum/config` annotation
-    # (D-007), so an updated ConfigMap and a stale container are a consistent
-    # state. The only probe that answers "what did THIS container start with" is
-    # the container's own environment.
+    # answer a different question: `envFrom` is resolved at container start.
+    # Through 0.3.3, templates/api-deployment.yaml carried no `checksum/config`
+    # annotation (D-007), so an updated ConfigMap and a stale container were a
+    # consistent state. 0.3.4 fixes that (7f68d52 adds checksum/config and
+    # checksum/secret to both consumers), so a ConfigMap change now rolls the
+    # deployment -- but this item does not change, because a rolled deployment
+    # is not the same claim as "this process started with that value". The only
+    # probe that answers "what did THIS container start with" is the
+    # container's own environment. evals/test_accept_0_3_3.py pins both states
+    # by date rather than deleting the old one.
     r = kubectl("exec", API_DEPLOY, "-c", API_CONTAINER, "--",
                 "sh", "-c", "printenv " + FLAG)
     val = "" if r.fault else r.stdout.strip()
@@ -459,6 +498,117 @@ def main(argv=None):
             record(name, False, "\n".join(lines))
         else:
             record(name, True, "\n".join(lines))
+
+    # --- 5b. D-008: a verse range, and a named out-of-scope ----------------
+    # Two requests. Placed after item 5 and before item 6 because item 6 has
+    # to read /health/stages once requests have been served (D-004), and
+    # because the budget matters: the anonymous limiter is RATE_LIMIT, default
+    # 10/day (backend/main.py:398), and this script now spends 1 (item 4) + 5
+    # (item 5) + 2 (here) = 8 of it. /health/stages is not a search. If the
+    # operator runs the gate twice in a day the second run will 429, and a 429
+    # here is reported as a run-level abort, never spliced into a pass.
+    #
+    # Neither probe asserts anything a model produced. Both read fields the
+    # product DECLARES -- `evidence[].verse_ref`, `refused`,
+    # `unsupported_query` -- for the reason D-006 taught: branch on the
+    # deterministic signal, never on a lexical guess about the answer text.
+    name = "D-008 verse range + named out-of-scope"
+    if args.skip_range:
+        record(name, None, "--skip-range: no request served, nothing observed")
+    else:
+        lines, bad, aborted = [], [], None
+        for query, want_refs, want_kind in (
+                (RANGE_QUERY, RANGE_EXPECT, None),
+                (CHAPTER_QUERY, [], CHAPTER_KIND)):
+            status, text, fault = in_pod_http("/api/search", "POST",
+                                             {"query": query})
+            if fault:
+                aborted = "%r never ran: %s" % (query, fault)
+                break
+            if status == 429:
+                aborted = ("429 on %r -- rate limited (anonymous limit is "
+                           "RATE_LIMIT, default 10/day). These items did not "
+                           "run; they have not passed." % query)
+                break
+            if status != 200:
+                aborted = "%r returned status %s: %s" % (query, status,
+                                                         text[:200])
+                break
+            try:
+                doc = json.loads(text)
+            except Exception as exc:
+                aborted = "%r unparseable: %r" % (query, exc)
+                break
+
+            ev = doc.get("evidence") or []
+            refs = [e.get("verse_ref") for e in ev]
+            kind = doc.get("unsupported_query")
+            refused = doc.get("refused")
+            answer = doc.get("answer") or ""
+            lines.append("                 %r -> refused=%s "
+                         "unsupported_query=%r evidence=%d refs=%s"
+                         % (query, refused, kind, len(ev), refs))
+            for e in ev:
+                lines.append("                   %s  %s  printed_page=%s"
+                             % (e.get("verse_ref"), e.get("citation"),
+                                e.get("printed_page")))
+
+            if want_kind is None:
+                # The served range. The ORDER is part of the claim: Chris
+                # asked for "each verse in it, in order".
+                if refs != want_refs:
+                    bad.append("%r returned %s, not %s in that order -- this\n"
+                               "                 is D-008 itself if the refs\n"
+                               "                 are other books, and an\n"
+                               "                 ordering regression if they\n"
+                               "                 are the right two reversed"
+                               % (query, refs, want_refs))
+                if refused:
+                    bad.append("%r came back refused -- the user-visible "
+                               "symptom of D-008" % query)
+                if kind is not None:
+                    bad.append("%r declared unsupported_query=%r; a served "
+                               "range must declare none" % (query, kind))
+                if len(set(e.get("chunk_id") for e in ev)) != len(ev):
+                    bad.append("%r returned the same chunk twice; a range is "
+                               "N verses, not one repeated" % query)
+                if not all(e.get("citation") for e in ev):
+                    bad.append("%r returned a verse with no citation" % query)
+            else:
+                # The out-of-scope. It must fail by NAME. A refusal that
+                # cannot be told from "Gill has nothing" is the defect.
+                if kind != want_kind:
+                    bad.append("%r declared unsupported_query=%r, not %r -- "
+                               "an out-of-scope reference that does not name "
+                               "itself is the silent failure this item "
+                               "exists for" % (query, kind, want_kind))
+                if ev:
+                    bad.append("%r returned %d evidence chunk(s) %s -- a "
+                               "refused query must retrieve nothing, and 12 "
+                               "chunks from eight other books is what the "
+                               "old hybrid fallback did" % (query, len(ev),
+                                                            refs))
+                if REGRET_PREFIX in answer:
+                    bad.append("%r answered with the stock refusal sentence; "
+                               "that sentence says Gill has nothing to say, "
+                               "which is not what an unsupported reference "
+                               "means" % query)
+                for sig in D006_SIGNATURES:
+                    if sig in answer:
+                        bad.append("%r answer carries the D-006 signature "
+                                   "%r" % (query, sig))
+
+        if aborted:
+            lines.append("                 ABORTED: " + aborted)
+            record(name, None, "\n".join([name] + lines))
+        elif bad:
+            lines.extend("                 BAD " + b for b in bad)
+            record(name, False, "\n".join([name] + lines))
+        else:
+            record(name, True, "\n".join(
+                ["%s -- the range serves %s in order, each with its own "
+                 "citation, and %r names itself as out of scope"
+                 % (name, RANGE_EXPECT, CHAPTER_QUERY)] + lines))
 
     # --- 6. /health/stages, read LAST (D-004) ------------------------------
     status, text, fault = in_pod_http("/health/stages")

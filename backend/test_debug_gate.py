@@ -149,17 +149,77 @@ def _debug_consumers():
     return hits
 
 
-def test_EVERY_eval_script_that_requests_a_debug_capture_handles_the_403():
+_REMEDY_WINDOW = 600
+
+
+def _names_the_remedy_at_its_403(body):
+    """True when `body` branches on a 403 AND names the env var inside that
+    branch -- not merely somewhere else in the file.
+
+    The window is lexical and deliberately tight. "the file mentions the
+    variable" would be satisfied by an unrelated comment three hundred lines
+    away, and the claim being made is about what an operator reading THIS
+    branch's output learns.
+    """
+    i = body.find("== 403")
+    if i < 0:
+        return False
+    return dg.ENV_VAR in body[i:i + _REMEDY_WINDOW]
+
+
+def test_EVERY_eval_script_that_requests_a_debug_capture_makes_the_403_LEGIBLE():
+    """One rule, two mechanisms.
+
+    The shared helper is for a CONSUMER: a script that wanted the capture, was
+    refused, and must tell the operator what to set. It does that by calling
+    sys.exit -- right for a consumer, and wrong for a PROBER, a script that
+    requests a debug capture in order to assert that the deployment refuses.
+    For a prober a 403 is the expected observation, and aborting on it would
+    end the run exactly when the gate is working.
+
+    Found 2026-11-29 on release-0.3.4: evals/accept_0_3_3.py item 4 is a
+    prober, and the earlier rule here ("the body must contain
+    refuse_if_debug_disabled") failed it. The rule was wrong, not the file.
+    What both kinds owe the operator is the same and is what is asserted: the
+    403 must arrive with the remedy named.
+    """
     hits = _debug_consumers()
     # Liveness: a probe that matched nothing would pass on nothing, and this
     # one's whole job is to notice a consumer nobody wired up.
     assert len(hits) >= 2, sorted(hits)
-    bare = [fn for fn, body in hits.items()
-            if "refuse_if_debug_disabled" not in body]
+
+    shared, probers, bare = {}, {}, []
+    for fn, body in hits.items():
+        if "refuse_if_debug_disabled" in body:
+            shared[fn] = body
+        elif _names_the_remedy_at_its_403(body):
+            probers[fn] = body
+        else:
+            bare.append(fn)
+
     assert not bare, (
-        "these evals request debug captures but do not route the response "
-        "through evals/debug_capture.py, so the gate's 403 reaches the "
-        "operator as a bare HTTP error: %r" % bare)
+        "these evals request debug captures but neither route the response "
+        "through evals/debug_capture.py nor handle the 403 themselves while "
+        "naming %s in that branch, so the gate's 403 reaches the operator as "
+        "a bare HTTP error: %r" % (dg.ENV_VAR, bare))
+
+    # Liveness on the helper itself: the module exists for consumers, and the
+    # defect this test was born from was a consumer that did not use it. If
+    # nothing routes through it any more, this test has stopped testing that.
+    assert shared, (
+        "no eval routes a debug response through evals/debug_capture.py; the "
+        "shared remedy has no consumers and this test is asserting nothing "
+        "about it: %r" % sorted(hits))
+
+    # The prober exception is EARNED PER FILE. Removing the variable from the
+    # file must reclassify it as bare -- otherwise the window check is passing
+    # on something other than the remedy being named.
+    for fn, body in probers.items():
+        mutated = body.replace(dg.ENV_VAR, "SOME_UNRELATED_VAR")
+        assert not _names_the_remedy_at_its_403(mutated), (
+            "%s is classified a prober, but it stays classified one with %s "
+            "removed, so the exception is not being earned by naming the "
+            "remedy" % (fn, dg.ENV_VAR))
 
 
 def test_the_shared_refusal_NAMES_the_env_var_and_the_restart():

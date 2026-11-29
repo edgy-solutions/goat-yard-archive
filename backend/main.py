@@ -34,6 +34,7 @@ from .webhooks import router as webhook_router
 from .bible_api import router as bible_router
 from .auth import get_optional_user_id, security
 from .bible_mapping import format_book_ranges
+from .verse_ref_query import VerseQueryRefused, verse_sort_key
 from . import printed_pages
 from . import stage_health
 from . import answer_failure
@@ -392,6 +393,20 @@ class SearchResponse(BaseModel):
     # the http middleware rejects nothing, so this body is reachable
     # unauthenticated. The kind goes to the operator channels only.
     answer_unavailable: bool = False
+    # D-008. The query was a bare scripture reference this release does not
+    # serve, and `answer` carries the reason. Declared as a field for the same
+    # reason answer_unavailable is: the eval gate and the frontend must branch
+    # on a deterministic signal, not on a text match against a message someone
+    # will reword. Carries the refusal KIND -- "chapter", "cross_chapter",
+    # "descending", "too_long" -- which says something only about the shape of
+    # the caller's own query, so it exposes no internal state.
+    unsupported_query: Optional[str] = None
+    # D-008. Verses inside a served range that Gill does not comment on. Empty
+    # for the ordinary case. Populated rather than dropped because a range is a
+    # claimed region: "6:4-9" returning five verses must say which one is
+    # missing, or the gap reads as Gill's silence being complete when it is
+    # the corpus that stops.
+    range_verses_without_commentary: List[str] = []
     # D-009. The printed-page mapping for each volume this response mentions,
     # so the viewer badge and the scan gallery can label a leaf the evidence
     # list does not itself contain -- the gallery renders one page either side
@@ -746,14 +761,51 @@ async def search(request: Request, req: SearchRequest):
     # 2. Retrieve Evidence
     t5 = time.perf_counter()
     retrieval_debug: dict = {}
-    raw_results = await search_engine.search_gill(
-        query=search_text,
-        entities=mapped_entities,
-        limit=12,
-        volume_filter=req.volume_limit,
-        original_query=req.query,
-        _debug_capture=retrieval_debug if stages_capture is not None else None,
-    )
+    # D-008. A bare reference this release does not serve returns the reason,
+    # instead of falling through to semantic retrieval and coming back with
+    # other books. Caught here and not inside search_gill because the message
+    # is for the reader and the response model is what reaches them.
+    #
+    # _ref_order is this request's own list. search_gill fills it with the refs
+    # a range asked for, in order, and the determinism sort below reads it. A
+    # list per request, never an attribute on the shared engine.
+    _ref_order: List[str] = []
+    try:
+        raw_results = await search_engine.search_gill(
+            query=search_text,
+            entities=mapped_entities,
+            limit=12,
+            volume_filter=req.volume_limit,
+            original_query=req.query,
+            _debug_capture=retrieval_debug if stages_capture is not None else None,
+            ref_order_out=_ref_order,
+        )
+    except VerseQueryRefused as refusal:
+        print("[D-008] refusing %r: %s" % (req.query, refusal.kind))
+        # A third exit needs a third record, or this request is invisible in
+        # /health/stages. Same class as the empty-retrieval exit below:
+        # nothing was generated and nothing verified, so answer_degraded is
+        # None rather than UNOBSERVABLE -- we KNOW the stage did not run.
+        # test_stage_health.py asserts the two counts stay equal.
+        stage_health.record_request(
+            expansion_error=locals().get("_expansion_error", None),
+            expansion_fallback=locals().get("fallback_kind", None),
+            entity_lookup_mode=locals().get("entity_lookup_mode", None),
+            answer_degraded=None,
+            verification_failure=None,
+            answer_ran=False,
+            verifier_ran=False,
+        )
+        return SearchResponse(
+            answer=refusal.message,
+            citations=[],
+            evidence=[],
+            verified=False,
+            refused=True,
+            unsupported_query=refusal.kind,
+            expanded_query=None,
+            mapped_entities=[],
+        )
     t6 = time.perf_counter()
     print(f"[TIMING] search_gill (embed+weaviate): {t6-t5:.3f}s")
 
@@ -771,7 +823,27 @@ async def search(request: Request, req: SearchRequest):
                 if sid:
                     return sid
         return chunk.get("verse_ref") or ""
-    raw_results.sort(key=lambda c: (_first_sid(c), c.get("chunk_id", "")))
+    # D-008. Verse position first, so a range reads 6:4 then 6:5 rather than
+    # in SID order, which is arbitrary with respect to the question the user
+    # asked. Still fully deterministic -- (position, sid, chunk_id) is a total
+    # order -- so the byte-identical bot prompt this sort exists for is
+    # preserved. _range_order is empty for every non-range query, and then
+    # verse_sort_key returns the same constant for every chunk and the
+    # remaining two keys decide, exactly as before.
+    raw_results.sort(key=lambda c: (verse_sort_key(c.get("verse_ref") or "",
+                                                   _ref_order),
+                                    _first_sid(c), c.get("chunk_id", "")))
+
+    # D-008. A served range is a CLAIMED REGION: the user asked for 6:4-9 and
+    # is owed a statement about each of those six verses. Gill does not comment
+    # on every verse, so a short answer is legitimate -- but it is reported,
+    # not inferred from a gap in the output.
+    _returned_refs = set((c.get("verse_ref") or "") for c in raw_results)
+    _missing_range_refs = [r for r in _ref_order if r not in _returned_refs]
+    if _missing_range_refs:
+        print("[D-008] no Gill commentary for %d of %d requested verses: %s"
+              % (len(_missing_range_refs), len(_ref_order),
+                 ", ".join(_missing_range_refs)))
 
     if stages_capture is not None:
         stages_capture["embedding_input"] = retrieval_debug.get("embedding_input")
@@ -808,10 +880,17 @@ async def search(request: Request, req: SearchRequest):
             verifier_ran=False,
         )
         return SearchResponse(
-            answer="No relevant commentary found.",
+            # D-008. When the query named verses, say WHICH verses have no
+            # entry. "No relevant commentary found." is true and useless: for
+            # a reference query the reader already knows what they asked for
+            # and needs to know whether Gill is silent or the lookup missed.
+            answer=("No relevant commentary found." if not _ref_order else
+                    "Gill's commentary has no entry for %s."
+                    % ", ".join(_ref_order)),
             citations=[],
             evidence=[],
-            verified=True
+            verified=True,
+            range_verses_without_commentary=_missing_range_refs,
         )
 
     # 3. Generate Answer (if Bot available)
@@ -1200,6 +1279,7 @@ async def search(request: Request, req: SearchRequest):
         mapped_entities=mapped_entities,
         trace_id=trace_id if 'trace_id' in locals() else None,
         stages=stages_capture,
+        range_verses_without_commentary=_missing_range_refs,
     )
 
 @app.get("/api/books")

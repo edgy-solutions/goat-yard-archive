@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 
 import accept_0_3_3 as acc  # noqa: E402
 
-EXPECTED_CHECKS = 38
+EXPECTED_CHECKS = 56
 checks = []
 
 
@@ -62,8 +62,45 @@ api_dep = read("charts/goat-yard-archive/templates/api-deployment.yaml")
 # cheaper jsonpath probe becomes available.
 check("the api container still gets the flag via envFrom, not explicit env",
       "envFrom" in api_dep and "GILL_STRUCTURED_ANSWER" not in api_dep, True)
-check("and api-deployment.yaml still has no checksum/config (D-007)",
-      "checksum/config" in api_dep, False)
+# INVERTED for 0.3.4, with the commit named. Through 0.3.3 this asserted
+# that api-deployment.yaml carried NO checksum/config -- D-007 unfixed, and
+# the stated reason item 3 reads the container's own environment. 7f68d52
+# fixed D-007 on both consumers, so the old assertion FAILED when this
+# born-test was next run, which is the whole point of pinning a
+# precondition instead of writing it in a comment. Item 3 is unchanged:
+# "the deployment rolled" and "this process started with that value" are
+# different claims, and only the container's environment answers the second.
+check("api-deployment.yaml now carries checksum/config -- D-007 is FIXED "
+      "on 0.3.4 (7f68d52)", "checksum/config" in api_dep, True)
+check("...and checksum/secret with it, the other half of 7f68d52",
+      "checksum/secret" in api_dep, True)
+
+# D-008. REGRET_PREFIX is a COPY of the sentence backend/structured_answer.py
+# owns; the chapter item uses it as a denylist, so a drifted copy would make
+# that item pass on silence.
+sa_py = read("backend/structured_answer.py")
+check("REGRET_PREFIX is still backend/structured_answer.py's sentence",
+      acc.REGRET_PREFIX in sa_py, True)
+check("...and structured_answer.py really defines the template (the probe "
+      "did not miss)", "FLAT_REFUSAL_TEMPLATE" in sa_py, True)
+
+# RANGE_EXPECT and CHAPTER_KIND are DERIVED from the module that decides
+# them, not restated beside it. If backend/verse_ref_query.py changes the
+# ref spelling or the refusal kind, the gate is describing a release that no
+# longer exists and these two checks say so.
+sys.path.insert(0, os.path.join(ROOT, "backend"))
+import verse_ref_query as vrq  # noqa: E402
+
+check("RANGE_EXPECT is what backend/verse_ref_query.py actually enumerates "
+      "for the range query",
+      vrq.parse_verse_query(acc.RANGE_QUERY).refs, acc.RANGE_EXPECT)
+try:
+    vrq.parse_verse_query(acc.CHAPTER_QUERY)
+    _chapter_kind = None       # it did not refuse at all
+except vrq.VerseQueryRefused as _exc:
+    _chapter_kind = _exc.kind
+check("CHAPTER_KIND is the kind backend/verse_ref_query.py raises for the "
+      "chapter query", _chapter_kind, acc.CHAPTER_KIND)
 
 
 # --- 2. context_sids ------------------------------------------------------
@@ -217,6 +254,158 @@ check("no `capture_output` survives in code", "capture_output" in _code, False)
 check("the explicit decode call is in code, not only in a comment (the "
       "encoding literal is a STRING token and dropped here)",
       "raw . decode" in _code, True)
+
+# --- 8. the D-008 items, driven through main() with the cluster replaced --
+#
+# accept_0_3_3.py's items live inside main(), so the only honest way to
+# exercise one is to call main() and stub what it talks to. Re-deriving the
+# behaviour from the source would pass while dispatch did the opposite.
+import io  # noqa: E402
+import json  # noqa: E402
+
+
+def ev(ref, cid, printed):
+    return {"verse_ref": ref, "chunk_id": cid, "printed_page": printed,
+            "citation": "[Vol 1, p. %s]" % printed, "content": "Gill ..."}
+
+
+GOOD_RANGE = {"answer": "Gill on Numbers 6:4 and 6:5 ...", "refused": False,
+              "unsupported_query": None, "verified": True,
+              "evidence": [ev("NUMBERS 6:4", "c1", 730),
+                           ev("NUMBERS 6:5", "c2", 731)]}
+
+GOOD_CHAPTER = {"answer": "A whole chapter is not supported yet: Numbers 6. "
+                          "Ask for a verse (Numbers 6:1) or a range inside "
+                          "the chapter (Numbers 6:1-5).",
+                "refused": True, "unsupported_query": "chapter",
+                "verified": False, "evidence": []}
+
+# The response gya-test actually served on 2026-11-29, for BOTH "num 6:4-5"
+# and "num 6": twelve chunks, none of them from Numbers, plus the stock
+# refusal sentence. This is the defect, in a fixture.
+AS_MEASURED = {
+    "answer": acc.REGRET_PREFIX + " from the Doctor's writings do not "
+              "appear to address this specific inquiry.",
+    "refused": True, "unsupported_query": None, "verified": False,
+    "evidence": [ev(r, "x%d" % i, 100 + i) for i, r in enumerate(
+        ["EXODUS 23:5", "EXODUS 38:24", "GENESIS 18:28", "GENESIS 25:13",
+         "LEVITICUS 15:1", "LUKE 9:50", "MARK 10", "MATTHEW 18:4"])]}
+
+REVERSED_RANGE = dict(GOOD_RANGE,
+                      evidence=[ev("NUMBERS 6:5", "c2", 731),
+                                ev("NUMBERS 6:4", "c1", 730)])
+
+DUPLICATED_RANGE = dict(GOOD_RANGE,
+                        evidence=[ev("NUMBERS 6:4", "c1", 730),
+                                  ev("NUMBERS 6:5", "c1", 731)])
+
+SILENT_CHAPTER = dict(GOOD_CHAPTER, unsupported_query=None)
+
+
+def drive(g, responses, argv=("--skip-witness",)):
+    """Run g['main'] with kubectl and in_pod_http replaced; return the
+    (name, ok, detail) tuple of the D-008 item.
+
+    `g` is a module __dict__, so the same driver works on the real module
+    and on a mutated copy of its source.
+    """
+    saved = {k: g.get(k) for k in ("kubectl", "in_pod_http")}
+    g["results"][:] = []
+
+    def fake_kubectl(*a, **k):
+        return FakeRun("", 1, "", "no cluster in a born-test")
+
+    def fake_http(path, method="GET", body=None, timeout=120):
+        if path == "/health/stages":
+            return 200, json.dumps({"stages": {"retrieval": True},
+                                    "not_observable": ["answer",
+                                                       "verifier"]}), ""
+        body = body or {}
+        if body.get("debug"):
+            return 403, "GYA_DEBUG_STAGES is 0", ""
+        r = responses.get(body.get("query"))
+        if r is None:
+            raise AssertionError("the item asked for %r, which this case "
+                                 "does not answer" % (body.get("query"),))
+        if isinstance(r, tuple):
+            return r
+        return 200, json.dumps(r), ""
+
+    g["kubectl"], g["in_pod_http"] = fake_kubectl, fake_http
+    buf, out = io.StringIO(), sys.stdout
+    sys.stdout = buf
+    try:
+        g["main"](list(argv))
+    finally:
+        sys.stdout = out
+        g.update(saved)
+        items = [r for r in g["results"] if r[0].startswith("D-008")]
+        g["results"][:] = []
+    assert len(items) == 1, ("the D-008 item did not run exactly once: %r"
+                             % (items,))
+    return items[0]
+
+
+ok = drive(vars(acc), {acc.RANGE_QUERY: GOOD_RANGE,
+                       acc.CHAPTER_QUERY: GOOD_CHAPTER})
+check("a served range and a named refusal PASS", ok[1], True)
+check("...and the PASS message names both verses it served",
+      "NUMBERS 6:4" in ok[2] and "NUMBERS 6:5" in ok[2], True)
+
+bad = drive(vars(acc), {acc.RANGE_QUERY: AS_MEASURED,
+                        acc.CHAPTER_QUERY: GOOD_CHAPTER})
+check("D-008 AS MEASURED on gya-test FAILS the gate", bad[1], False)
+check("...and the message shows the books it wrongly returned",
+      "EXODUS 23:5" in bad[2], True)
+
+rev = drive(vars(acc), {acc.RANGE_QUERY: REVERSED_RANGE,
+                        acc.CHAPTER_QUERY: GOOD_CHAPTER})
+check("the right two verses in the WRONG order FAIL -- \"in order\" is "
+      "part of the claim", rev[1], False)
+
+dup = drive(vars(acc), {acc.RANGE_QUERY: DUPLICATED_RANGE,
+                        acc.CHAPTER_QUERY: GOOD_CHAPTER})
+check("one chunk returned twice FAILS", dup[1], False)
+
+sil = drive(vars(acc), {acc.RANGE_QUERY: GOOD_RANGE,
+                        acc.CHAPTER_QUERY: SILENT_CHAPTER})
+check("a chapter refusal that does not NAME itself FAILS", sil[1], False)
+
+loud = drive(vars(acc), {acc.RANGE_QUERY: GOOD_RANGE,
+                         acc.CHAPTER_QUERY: AS_MEASURED})
+check("the chapter defect as measured (12 chunks + the stock sentence) "
+      "FAILS", loud[1], False)
+
+lim = drive(vars(acc), {acc.RANGE_QUERY: (429, "rate limited", ""),
+                        acc.CHAPTER_QUERY: GOOD_CHAPTER})
+check("a 429 is NOT OBSERVABLE, never a pass and never a FAIL", lim[1],
+      None)
+
+flt = drive(vars(acc), {acc.RANGE_QUERY: (0, "", "kubectl is not there"),
+                        acc.CHAPTER_QUERY: GOOD_CHAPTER})
+check("a probe fault is NOT OBSERVABLE", flt[1], None)
+
+skp = drive(vars(acc), {}, argv=("--skip-witness", "--skip-range"))
+check("--skip-range records NOT OBSERVABLE and serves nothing", skp[1],
+      None)
+
+# The ordering assertion, proved by MUTATION rather than by reading it.
+# With the order comparison neutralised in a copy of the source, the
+# reversed-range case must PASS -- which is what makes its FAIL above
+# evidence about the assertion and not about the fixture.
+with open(os.path.join(HERE, "accept_0_3_3.py"), encoding="utf-8") as _fh:
+    _src = _fh.read()
+_FIND = "if refs != want_refs:"
+check("the order comparison is uniquely locatable for the mutation",
+      _src.count(_FIND), 1)
+_ns = {"__name__": "accept_mutant_order"}
+exec(compile(_src.replace(_FIND, "if sorted(refs) != sorted(want_refs):"),
+             "<mutant:order>", "exec"), _ns)
+_mut = drive(_ns, {_ns["RANGE_QUERY"]: REVERSED_RANGE,
+                   _ns["CHAPTER_QUERY"]: GOOD_CHAPTER})
+check("MUT-ORDER: with the order comparison neutralised, the reversed "
+      "range passes", _mut[1], True)
+
 
 failed = [c for c in checks if not c[1]]
 for name, ok, got, want in checks:

@@ -9,6 +9,7 @@ import weaviate.classes as wvc
 from typing import List, Dict, Any, Optional
 from langfuse import observe
 from .bible_mapping import BIBLE_BOOK_MAP
+from .verse_ref_query import parse_verse_query, verse_sort_key
 from . import printed_pages
 
 class GillSearchEngine:
@@ -139,6 +140,7 @@ class GillSearchEngine:
         volume_filter: int = None,
         original_query: str = None,
         _debug_capture: dict = None,
+        ref_order_out: list = None,
     ) -> List[Dict[str, Any]]:
         """
         Perform Hybrid Search + Graph Boost.
@@ -215,12 +217,29 @@ class GillSearchEngine:
         # audience — were the worst affected. fullmatch only fires on bare
         # verse-ref queries; embedded refs fall through to hybrid retrieval.
         ref_source = original_query if original_query and original_query.strip() else query
-        ref_source_clean = (ref_source or "").strip().rstrip('?.!').strip()
-        ref_match = re.fullmatch(
-            r'\s*((?:\d\s*)?[A-Za-z]+)\.?\s+(\d+(?:[:.]\d+)?)\s*',
-            ref_source_clean,
-            re.IGNORECASE,
-        )
+        # D-008, 2026-11-29. The parse moved to backend/verse_ref_query.py,
+        # where it is a pure function with a born-test and seven mutation arms
+        # -- gill_search cannot be imported without a Weaviate client, so a
+        # parse living here could only be tested through the thing it is meant
+        # to constrain.
+        #
+        # It returns THREE outcomes where this code had two:
+        #   None          not a bare reference -> hybrid retrieval, unchanged.
+        #                 The 2026-06-21 fullmatch behaviour is preserved and
+        #                 has its own mutation arm.
+        #   VerseQuery    serve these exact refs, in this order. One verse, or
+        #                 a range inside one chapter.
+        #   raises        VerseQueryRefused -- a reference this release does
+        #                 not serve, carrying a message for the reader.
+        #
+        # The third outcome is the point. "num 6" used to take the None path by
+        # accident: it satisfied the old regex, became the equality filter
+        # "NUMBERS 6", matched nothing because every chunk is "NUMBERS 6:4",
+        # and fell through to hybrid. Measured on gya-test 2026-11-29 that
+        # returned twelve chunks from eight OTHER books and refused: true,
+        # which reads to the user as "Gill has nothing on this". The refusal is
+        # allowed to propagate to the caller on purpose.
+        verse_query = parse_verse_query(ref_source)
 
         import time
         t_weaviate_start = time.perf_counter()
@@ -240,36 +259,60 @@ class GillSearchEngine:
 
         response = None
         used_hybrid_fallback = False
-        if ref_match:
-            # New regex (fullmatch) has 2 groups: book, verse_part.
-            raw_book = ref_match.group(1).lower()
-            raw_book = re.sub(r'\s+', ' ', raw_book)
-            verse_part = ref_match.group(2).replace('.', ':')
+        ref_order = []
+        if verse_query is not None:
+            ref_order = list(verse_query.refs)
+            # Handed BACK to the caller through a list it owns, one per
+            # request. An attribute on the engine would be shared by every
+            # concurrent request on this process, so two users asking at once
+            # could sort each other's results.
+            if ref_order_out is not None:
+                ref_order_out.extend(ref_order)
+            print("Detected verse reference(s): %s" % ", ".join(ref_order))
 
-            if raw_book in BIBLE_BOOK_MAP:
-                canonical_ref = f"{BIBLE_BOOK_MAP[raw_book]} {verse_part}"
-                print(f"Detected verse reference: {canonical_ref}")
-
-                ref_filter = wvc.query.Filter.by_property("verse_ref").equal(canonical_ref)
-
-                print(f"Executing Direct Lookup for {canonical_ref}")
-                response = await self.chunks.query.fetch_objects(
-                    filters=ref_filter,
-                    limit=limit,
-                    return_properties=["content", "verse_ref", "page_number", "volume", "scan_json", "footnotes", "sentence_data", "lemma"],
-                    return_references=[wvc.query.QueryReference(link_on="mentions_entity")]
-                )
-
-                # Safety net: if exact verse-ref lookup found nothing (often because
-                # the user gave a chapter-only ref like "Leviticus 16" but chunks are
-                # stored per-verse as "LEVITICUS 16:9"), fall through to hybrid so the
-                # user still gets relevant content instead of an empty response.
-                if not response.objects:
-                    print(f"Direct lookup empty for {canonical_ref}; falling back to hybrid.")
-                    response = await _do_hybrid()
-                    used_hybrid_fallback = True
+            if len(ref_order) == 1:
+                ref_filter = wvc.query.Filter.by_property("verse_ref").equal(
+                    ref_order[0])
             else:
-                response = await _do_hybrid()
+                # any_of over exact equals, NOT contains_any. verse_ref is a
+                # text property, so contains_any token-matches: asking for
+                # "NUMBERS 6:4" that way also returns 6:40 through 6:49.
+                ref_filter = wvc.query.Filter.any_of([
+                    wvc.query.Filter.by_property("verse_ref").equal(r)
+                    for r in ref_order
+                ])
+
+            # The budget is measured, not guessed. On the gya-test corpus
+            # 2026-11-29, CommentaryChunk holds 7294 objects over 7294
+            # distinct verse_refs -- exactly one chunk per verse, corpus-wide
+            # -- so a range of N verses needs N objects. max() keeps that true
+            # if the 1:1 ever stops holding, instead of truncating the tail of
+            # a range in silence.
+            direct_limit = max(limit, len(ref_order))
+
+            print("Executing Direct Lookup for %d ref(s), limit %d"
+                  % (len(ref_order), direct_limit))
+            response = await self.chunks.query.fetch_objects(
+                filters=ref_filter,
+                limit=direct_limit,
+                return_properties=["content", "verse_ref", "page_number", "volume", "scan_json", "footnotes", "sentence_data", "lemma"],
+                return_references=[wvc.query.QueryReference(link_on="mentions_entity")]
+            )
+
+            # The old "safety net" fell back to hybrid whenever the exact
+            # lookup came back empty, and its comment claimed the user "still
+            # gets relevant content instead of an empty response". Measured,
+            # that was false: for "num 6" the user got eight unrelated books
+            # and a refusal. It only ever fired for the chapter-only case,
+            # which verse_ref_query now refuses by name, so what is left is a
+            # real absence -- Gill does not comment on every verse. An absence
+            # is reported, never papered over with unrelated retrieval.
+            if not response.objects:
+                print("Direct lookup empty for %s -- no Gill commentary on "
+                      "these verses. NOT falling back to hybrid: a reference "
+                      "query that found nothing is an absence, and hybrid "
+                      "would answer a question nobody asked."
+                      % ", ".join(ref_order))
         else:
             response = await _do_hybrid()
 
@@ -280,18 +323,21 @@ class GillSearchEngine:
         # actually ran the direct-lookup path (not when we fell back to hybrid,
         # since hybrid returns related per-verse chunks like "LEVITICUS 16:9"
         # that we WANT to keep for a chapter-only query like "Leviticus 16").
-        if ref_match and 'canonical_ref' in locals() and not used_hybrid_fallback:
-            target_ref = canonical_ref
+        # A SET now, because a range has more than one legitimate ref. Still
+        # only enforced on the direct-lookup path, for the reason the original
+        # comment gives.
+        if ref_order and not used_hybrid_fallback:
+            target_refs = set(ref_order)
         else:
-            target_ref = None
+            target_refs = None
 
         results = []
         for obj in response.objects:
             # Post-filter for Exact Reference Match (if active)
             extracted_ref = obj.properties.get("verse_ref")
             
-            if target_ref:
-                if extracted_ref != target_ref:
+            if target_refs is not None:
+                if extracted_ref not in target_refs:
                      continue
 
             # Parse scan_json safety
@@ -358,7 +404,20 @@ class GillSearchEngine:
                 "lemma": obj.properties.get("lemma"),
                 "score": obj.metadata.score if (obj.metadata and obj.metadata.score is not None) else 1.0 # Boost score for lookup
             })
-            
+
+        # Verse order is decided HERE as well as in main.py's determinism
+        # sort. Measured on gya-test 2026-11-29: the patched direct lookup
+        # for "num 6:4-5" returned NUMBERS 6:5 before NUMBERS 6:4, because
+        # fetch_objects returns objects in its own order. main.py sorts, so
+        # the API was already right -- but this function's contract is "each
+        # verse in order", and any other caller would have got Weaviate's
+        # order. One rule (verse_sort_key) at both layers: it is stable, so
+        # main.py's sort re-affirms this one instead of competing with it.
+        if ref_order and not used_hybrid_fallback:
+            results.sort(
+                key=lambda c: verse_sort_key(c.get("verse_ref") or "",
+                                             ref_order))
+
         return results
 
     async def get_available_books(self) -> List[str]:
