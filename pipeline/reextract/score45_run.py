@@ -110,8 +110,11 @@ ABSENT_BASIS = ("the content witness disagrees with the region index; p245 is on
 # (EXPECTED_CHECKS, EXPECTED_CHECKS_BLANK) are real-run totals: by this file's own doctrine they
 # cannot be derived offline, so re-measuring them costs a PAID run.  Trading a measured spend
 # gate for a scan whose target this run never addresses is not a trade I make on my own, and
-# doing it silently is how a pin becomes decoration.  It is a priced decision for Chris:
-# widening costs one paid re-measure of two pins.  THE CHAIN, so a reader can check there is one
+# doing it silently is how a pin becomes decoration.  RULED by Chris 2026-11-29: .52 stays
+# unscanned, EXPECTED_CHECKS (1611) and EXPECTED_CHECKS_BLANK (1685) stand, and no paid run is
+# made to widen this scan.  So this omission is now a decision of record, not an open question --
+# anyone reopening it is reopening the ruling, and still owes the paid re-measure of two pins.
+# THE CHAIN, so a reader can check there is one
 # list and not two:
 #   this file  ->  endpoint_guard.py in this directory, which defines no table and re-exports
 #              ->  pipeline/common/endpoint_guard.py, which owns all three tables.

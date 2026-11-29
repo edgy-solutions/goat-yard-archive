@@ -19,7 +19,10 @@ that.  The question that design point left open is therefore closed by this impo
 ruling of mine, and that is the one thing a reader should check before trusting this file: the
 basis is Chris's instruction of 2026-11-29 ("import the closed list from
 pipeline/common/endpoint_guard.py, on apparatus-next too") plus the shared module having landed
-on `main`, where its own suite asserts the allow-list.
+on `main`, where its own suite asserts the allow-list.  RATIFIED by Chris 2026-11-29 after the
+widening was reported to him in those terms: "the stricter shared allow-list at your five call
+sites is intended".  So it is no longer an inference from an instruction about one table -- the
+breadth itself is the decision, and a later narrowing is a change to it, not a repair.
 
 WHAT IT DOES NOT CHANGE.  `resolve_host(explicit, env, who)` keeps this tree's signature, returns
 the value as given, and still has no default and no override flag.  Lane B's born-test
