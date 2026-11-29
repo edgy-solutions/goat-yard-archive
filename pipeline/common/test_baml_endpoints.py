@@ -66,7 +66,12 @@ TREES = ("baml_src", "baml_client")
 LIVENESS_FILE = os.path.join("pipeline", "common", "endpoint_guard.py")
 
 PRIVATE_RE = re.compile(r"192\.168\.\d{1,3}\.\d{1,3}")
-BASE_URL_IP_RE = re.compile(r'^\s*base_url\s+"[^"]*(\d{1,3}(?:\.\d{1,3}){3})[^"]*"', re.M)
+# Non-greedy, and (?<![\d.]) so the capture starts at the FIRST octet. With a greedy
+# [^"]* the group began inside the address and the check reported 2.168.1.169 for
+# 192.168.1.169 -- right about whether, wrong about which, and the wrong one is not a
+# host in the register. The trailing [^"]* is dropped: it constrained nothing.
+BASE_URL_IP_RE = re.compile(
+    r'^\s*base_url\s+"[^"]*?(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})', re.M)
 # (?<!:) so that the `//` in `http://` is not mistaken for a comment. See _strip_comments.
 COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 
@@ -208,11 +213,20 @@ def t_no_live_base_url_names_an_ip_literal():
     # could not: the comment stripper ate `http://` and the check passed over a hardcoded
     # endpoint. A gate that cannot see the failure is not a gate.
     probe = 'client<llm> Probe {\n  options {\n    base_url "http://10.1.2.3:11434/v1"\n'
-    if not BASE_URL_IP_RE.search(_strip_comments(probe)):
+    hit = BASE_URL_IP_RE.search(_strip_comments(probe))
+    if not hit:
         raise AssertionError(
             "this check cannot find a hardcoded base_url even in a synthetic probe, so a "
             "pass from it would mean nothing. Most likely the comment stripper is eating "
             "the URL scheme.")
+    # Assert the REPORTED address, not merely that something matched. A greedy [^"]* made
+    # this check report 2.168.1.169 for 192.168.1.169: it found the offender and named a
+    # host that does not exist. "Did it match" is satisfied by a wrong capture; only
+    # comparing the captured string to the known answer is not.
+    if hit.group(1) != "10.1.2.3":
+        raise AssertionError(
+            "this check captured %r from a probe whose address is 10.1.2.3, so its "
+            "offender list would name the wrong host" % (hit.group(1),))
     if BASE_URL_IP_RE.search(_strip_comments('    // base_url "http://10.1.2.3:11434/v1"\n')):
         raise AssertionError(
             "this check fires on a COMMENTED base_url, so it would report a send that "
