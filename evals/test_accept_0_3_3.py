@@ -432,19 +432,25 @@ check("a probe fault is NOT OBSERVABLE", flt[1], None)
 import argparse  # noqa: E402
 
 
+class _ReachedCluster(Exception):
+    """main() got past the refusals and tried to run kubectl."""
+
+
 def run_main(argv):
     """Call the real main() with argv and return (exit_code, stdout).
 
-    Nothing is stubbed, because nothing should be REACHED: both cases under
-    test must return before the first kubectl. If one of them ever does
-    reach the cluster this raises instead of passing quietly.
+    acc.run is replaced so that no born-test can reach a cluster. Getting
+    that far is not an error in itself -- a PINNED frame is SUPPOSED to
+    proceed to the first kubectl -- so it is reported as the code "REACHED"
+    and every case states which outcome it expects. Reaching a cluster
+    SILENTLY stays impossible: no case accepts "REACHED" without saying so.
     """
     import contextlib
     buf = io.StringIO()
     saved = acc.run
 
     def _no(*a, **k):
-        raise AssertionError("reached the cluster: " + repr(a))
+        raise _ReachedCluster(repr(a))
 
     acc.run = _no
     try:
@@ -453,6 +459,8 @@ def run_main(argv):
                 code = acc.main(list(argv))
             except SystemExit as exc:
                 code = exc.code
+            except _ReachedCluster:
+                code = "REACHED"
     finally:
         acc.run = saved
     return code, buf.getvalue()
@@ -466,9 +474,17 @@ check("a run with NO --env exits 2 and never reaches the cluster",
       no_env[0], 2)
 
 unpinned = run_main(["--env", "test", "--skip-witness", "--skip-range"])
+# TWO checks in EACH branch, deliberately, so that EXPECTED_CHECKS does not
+# move when the pin lands. An asymmetric branch would have dropped the total
+# by one on the pin commit and fired the count guard as a false alarm -- and
+# a count cannot tell a lost check from the other branch running.
 if acc.TEST_API_DIGEST:
-    check("test frame IS pinned, so --env test does not refuse",
-          unpinned[0] != 3, True)
+    check("test frame IS pinned, so --env test resolves and PROCEEDS "
+          "to the first kubectl instead of refusing",
+          unpinned[0], "REACHED")
+    check("...and the header it printed names the gya-test frame, not prod",
+          "namespace=gya-test" in unpinned[1]
+          and "instance=gya-frontend-test" in unpinned[1], True)
 else:
     check("an unpinned frame REFUSES with exit 3 before touching the cluster",
           unpinned[0], 3)
