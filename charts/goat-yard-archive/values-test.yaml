@@ -27,22 +27,44 @@ api:
     GILL_STRUCTURED_ANSWER: "1"
 
   image:
-    # Pinned to the exact 0.3.3 artefact smoked here on 2026-10-18
-    # (docs/releases/0.3.3.md). digest WINS over tag, so the tag below is inert
-    # while this is set; it is kept only as the fallback for a deliberate un-pin.
+    # Pinned to the 0.3.4 BACKEND artefact built by CI run 46305854660 from
+    # release-0.3.4 @ 155a381 on 2026-11-29. Manifest-list digest, read from
+    # the build log (the registry API needs read:packages, which was refused).
+    # This artefact is the one that carries D-010's fix (the verse-range
+    # fall-through) and D-008's (the viewer page offset).
+    #
+    # NOT YET SMOKED. Pinning records which artefact gya-test is to receive;
+    # only the acceptance run verifies it, and that run is Chris's.
+    # The superseded 0.3.3 pin was sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433.
+    #
+    # A digest identifies an ARTEFACT, not a source tree: the same commit
+    # built twice yields different images here (measured over three builds --
+    # docs/audits/GATE_RUN_0_3_4_BUILD_PREDICTIONS_laneA1_20261128.md s11,
+    # s20). So a rollback repins the old digest and NEVER rebuilds, and
+    # nothing in this line proves the image contains the fix -- item 5b of the
+    # acceptance run is the only thing that can.
+    #
+    # digest WINS over tag, so the tag below is inert while this is set; it is
+    # kept only as the fallback for a deliberate un-pin.
     # `:latest` is never a deploy target again (ruling, Chris 2026-10-18).
-    digest: "sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433"
+    digest: "sha256:8e0a8132910e84fb7386208f5099c656444944ba021e0520da36b2b59bae6148"
     tag: "latest"
     
 ui:
   image:
-    # The frontend digest gya-test is ACTUALLY serving, read 2026-10-25.
-    # Labelled honestly: as-running, NOT smoked as a release artefact.
-    # 0.3.3 smoked the backend; this only records what the ui pod
-    # resolved, so a helm upgrade stops moving it silently. Pinning
-    # records what runs; the paired 0.3.3 gate run is what verifies it.
+    # Pinned to the 0.3.4 FRONTEND artefact built by CI run 46305854660 from
+    # release-0.3.4 @ 155a381 on 2026-11-29. Manifest-list digest, read from
+    # the build log. The superseded pin was sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4.
+    #
+    # NOT SMOKED, and labelled honestly: no frontend BYTE changed in 0.3.4.
+    # This digest moved anyway -- three builds of one unchanged frontend tree
+    # produced three distinct digests (c76e3e7e, 9e41f4bb, ab6f1292), because
+    # frontend/Dockerfile floats its base image and resolves npm at build
+    # time. It is pinned so that a helm upgrade stops moving it silently, NOT
+    # because it is a new release of anything.
+    #
     # digest WINS over tag, so the tag below is inert while this is set.
-    digest: "sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4"
+    digest: "sha256:ab6f1292ba6c8ddd49b3810d4c4a34eb71d8816cc20a7330a4f7e233d77144bc"
     tag: "latest"
 
 # 2. Postgres Configuration

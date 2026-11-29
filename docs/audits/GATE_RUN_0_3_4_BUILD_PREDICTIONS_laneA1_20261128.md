@@ -342,17 +342,29 @@ about the build system rather than about my commit."* It failed. Here is what it
 **It is not the attestation metadata.** That was the cheap explanation —
 `docker/build-push-action@v5` attaches provenance by default, and an attestation carries the
 run id and a timestamp, so an OCI *index* digest would differ per run even over identical
-layers. Four attestation manifests are exported per build, so that mechanism is certainly
-present. But it is **not sufficient to explain this**, because the four **per-platform image
-manifests** also differ between the two builds:
+layers. That mechanism is certainly present. But it is **not sufficient to explain this**,
+because the per-platform **image** manifests also differ between the two builds.
+
+**Corrected 2026-11-29 — this passage first pooled two images into one population.** It
+said "the four per-platform image manifests" and listed four digests. The workflow builds
+**two** platforms, not four: `.github/workflows/build-containers.yml:42` and `:55` both say
+`platforms: linux/amd64,linux/arm64`. So **each image** exports 2 per-platform image
+manifests plus 2 attestation manifests, and the four digests I listed were **2 frontend +
+2 backend**, read off a sorted list and written up as if they were one image's set. Split by
+image, which is the only split that can answer the question:
 
 ```
-46226059982:  5361fdbc35f7  acbb19f295fe  b8e1e7a7c498  beea4c14941a
-46304125695:  2245eea32f9f  3c6dc7afb4b2  54f7b4da6cd1  9ac54b8c3856
+                 frontend (amd64, arm64)      backend (amd64, arm64)
+46226059982      5361fdbc35f7  b8e1e7a7c498   acbb19f295fe  beea4c14941a
+46304125695      54f7b4da6cd1  9ac54b8c3856   2245eea32f9f  3c6dc7afb4b2
 ```
 
-All four moved. The frontend's two are among them. So the **layer content** changed, not
-just the index wrapping it — for a frontend tree in which **not one byte changed** between
+**The conclusion survives the recount, and for the stated reason rather than in spite of
+it:** the frontend's **own** two image manifests moved, `5361fdbc`/`b8e1e7a7` →
+`54f7b4da`/`9ac54b8c`. That sentence was already in the passage — *"the frontend's two are
+among them"* — and it was the load-bearing one; the pooled count around it added nothing
+and obscured which image the evidence was about. So the **layer content** changed, not just
+the index wrapping it — for a frontend tree in which **not one byte changed** between
 `a963915` and `e75a397`.
 
 **Two sufficient causes are in the build definition, both measured:**
@@ -533,3 +545,96 @@ all.
 No deploy. No tag. No helm against any cluster. No secret-printing command. No kube context
 selected. Nothing addresses `192.168.1.52`. The rollout and the acceptance run are Chris's,
 by item 3.3 — *"Deploys stay with Chris, gya-test included."*
+
+---
+
+# Post-lock section 5 — the third build scored
+
+**Lane A1 / session 2102d9d0.** Date 2026-11-29. Scored against the predictions
+registered in section 15, which were written and committed (`155a381`) **before** the
+dispatch.
+
+## 18. The run
+
+| | |
+|---|---|
+| run id | **46305854660** |
+| head sha | `155a3818f06ea9cd87b258bab924844f8e4ebf0b` (`release-0.3.4`) |
+| started / ended | 2026-11-29T20:19:29Z → 20:27:13Z |
+| conclusion | **success** |
+| backend manifest list | **`sha256:8e0a8132910e84fb7386208f5099c656444944ba021e0520da36b2b59bae6148`** |
+| frontend manifest list | **`sha256:ab6f1292ba6c8ddd49b3810d4c4a34eb71d8816cc20a7330a4f7e233d77144bc`** |
+
+Both digests were read from **two independent places in the build log** and agree: the
+`#26`/`#18 exporting manifest list … done` line and the action's own `##[group]Digest`
+block. The registry API was not consulted.
+
+## 19. Score
+
+| # | Prediction | Verdict |
+|---|---|---|
+| **P-s1** | the dispatch succeeds and pushes both images | **HOLDS** — `success`; four `pushing manifest for …` lines |
+| **P-s2** | the backend digest differs from `bd2e1805` | **HOLDS** — `8e0a8132`. Still the **weak** test it was registered as; see section 11 |
+| **P-s3** | the frontend digest differs from `9e41f4bb` although no frontend byte changed | **HOLDS** — `ab6f1292`. See §20 |
+| **P-s4** | both digests come from the build log; the registry API still 403s | **HOLDS as to the log.** The 403 half was **not re-tested** — see §21 |
+| **P-s5** | all four moving tags are repointed | **HOLDS** — `backend:latest`, `backend:release-0.3.4`, `frontend:latest`, `frontend:release-0.3.4` |
+| **P-s6** | no values file changes as a result of the build | **HOLDS** — `git status --porcelain` on the chart is unchanged by the build; the pin below is a change I write, not one the build made |
+| **P-s7** | the pinned backend logs `[D-010]`, not `[D-008]`, on a refusal | **NOT OBSERVABLE BY ME**, as registered. It needs a pod log. Carried to Chris's gya-test run |
+
+## 20. P-s3 held, which is the one that mattered
+
+P-s3 was registered as *the reverse of P-r3*: an **identical** frontend digest would have
+falsified it and shown section 11's floating-input explanation to be wrong. The digest moved
+again — `9e41f4bb` → `ab6f1292` — across a third build in which **no frontend byte changed**
+since `e75a397`. The per-platform **image** manifests moved with it,
+`54f7b4da`/`9ac54b8c` → `f84fca05`/`31034d32`, so it is layer content again and not only the
+index wrapping.
+
+That is now **three builds, three distinct frontend digests, one unchanged frontend tree.**
+Section 11's conclusion stands:
+
+> A digest identifies **an artefact**. It does not identify **a source tree**.
+
+What this still does **not** do is separate cause 1 (the floating `ubi9/nodejs-22` base) from
+cause 2 (the native s2i assemble resolving npm at build time). Three repetitions of the same
+pooled experiment are three samples of the *conjunction*; neither arm was ablated, and
+pinning the base image by digest is the only test that would split them. That is out of
+0.3.4's scope and is recorded, not done.
+
+## 21. Two corrections this build forced on my own record
+
+**(a) Section 11 pooled two images into one population.** It said *"the four per-platform
+image manifests also differ"* and listed four digests. Build 3's log made the count
+checkable: the workflow builds **two** platforms
+(`build-containers.yml:42`, `:55` — `linux/amd64,linux/arm64`), so each image exports
+2 image manifests + 2 attestations, and the four digests I had listed were **2 frontend +
+2 backend**. Section 11 is corrected in place, split by image, with the correction named and
+dated rather than reworded away. The conclusion survives because the frontend's *own* two
+moved — a clause that was already in the passage and was the only part carrying weight.
+
+This is the second time in this audit that a *pooled* figure turned out to be the defect
+rather than the measurement. Section 5.1 was right about the per-platform manifests
+(it said "backend … and …; frontend … and …"); section 11 was written later, off a sorted
+list, and lost the split. **The earlier, more careful statement was available in the same
+document.**
+
+**(b) P-s4 is half-scored, not scored.** It bundled two claims: *digests come from the build
+log* and *the registry API still 403s*. The first is confirmed. The second **was not
+re-tested in this build** — I did not call the API, because calling it would require the
+`read:packages` scope whose refusal stands from 2026-11-28. So its "HOLDS" is an inference
+from an unchanged token, not a measurement, and is recorded that way. A prediction that
+bundles a measurement with a policy is a prediction that cannot be cleanly scored; the
+policy half should not have been in it.
+
+## 22. What this section does NOT establish
+
+- Nothing is deployed. No helm ran against any cluster, no kube context was selected,
+  no secret-printing command ran, and nothing addressed `192.168.1.52`.
+- The digests above are **manifest lists**. A pod reports a resolved single-platform
+  imageID, which is a different number in a different form. The gate's imageID items
+  compare against what the chart pins, which is the manifest list, and that is what the
+  cluster resolves from — but the two numbers are not interchangeable in a report.
+- P-s7 is unresolved and is the only remaining evidence that the pinned image contains
+  D-010's fix. Nothing in a digest can supply it; see section 11.
+- The frontend digest's instability is **recorded, not fixed.** Pinning both base images by
+  digest would change both images and is not in 0.3.4's scope.

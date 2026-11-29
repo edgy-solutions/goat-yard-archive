@@ -62,11 +62,15 @@ UI_DIGEST = ("sha256:f386254ee465b77ceee57b3f11ad8f1742e8"
 # here that disagrees with the chart means this script and the chart are
 # describing different releases.
 #
-# EMPTY until the 0.3.4 pin commit fills them from the build log. An empty
-# digest is not a wildcard: --env test REFUSES while it is empty, because a
-# gate that cannot name the artefact it is accepting is not a gate.
-TEST_API_DIGEST = ""
-TEST_UI_DIGEST = ""
+# Filled by the 0.3.4 pin commit from the build log of CI run 46305854660
+# (release-0.3.4 @ 155a381, 2026-11-29). These are MANIFEST-LIST digests, the
+# same kind of number values-test.yaml pins; image_id_check compares them as a
+# substring of the pod's imageID, which is why the empty string was a refusal
+# and not a wildcard -- it is a substring of every imageID.
+TEST_API_DIGEST = ("sha256:8e0a8132910e84fb7386208f5099c656"
+                   "444944ba021e0520da36b2b59bae6148")
+TEST_UI_DIGEST = ("sha256:ab6f1292ba6c8ddd49b3810d4c4a34eb"
+                  "71d8816cc20a7330a4f7e233d77144bc")
 
 # One row per deployable frame. Measured 2026-11-29 by rendering the chart:
 # values-frontend.yaml:14 sets fullnameOverride "gya-frontend", so the object
