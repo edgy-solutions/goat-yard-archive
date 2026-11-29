@@ -205,7 +205,7 @@ r = b.request.NormalizeGillMarkdown('x')
 d = r.body.json()
 print('BARE', r.url, d['model'], d['temperature'])
 """
-_env = dict(os.environ, PYTHONIOENCODING="utf-8", BAML_LOG="off")
+_env = dict(os.environ, PYTHONIOENCODING="utf-8", BAML_LOG="off", OLLAMA_BASE_URL="http://192.0.2.1:11434/v1")
 _r = subprocess.run([sys.executable, "-c", _probe, str(HERE.parents[1])], capture_output=True, text=True,
                     encoding="utf-8", errors="replace", timeout=120, env=_env)
 _req = [l.split()[1:] for l in _r.stdout.splitlines() if l.startswith("REQ ")]
@@ -215,9 +215,10 @@ check("every spelling resolves to the supplied endpoint",
       all(x[0] == "http://192.168.1.169:11434/v1/chat/completions" for x in _req) and _req, str(_req))
 check("model and temperature equal the client main.baml declares",
       all(x[1:] == y[1:] for x in _req for y in _bare) and _bare, f"{_req} {_bare}")
-# The control says why the override exists. If main.baml stops naming a closed endpoint, revisit it.
-check("control: without the override the request names a closed endpoint",
-      any(ip in y[0] for y in _bare for ip in RESERVED), str(_bare))
+# main.baml either names an address (before 7b98a10) or reads OLLAMA_BASE_URL unguarded (after it). Either way
+# the request without the override must go elsewhere, or the three checks above prove nothing.
+check("control: without the override the request does not go to the supplied endpoint",
+      bool(_bare) and all("192.168.1.169" not in y[0] for y in _bare), str(_bare))
 
 print()
 # 32 before the swap + 4 allow-list + 6 identity + 2 message + 54 entry point + 15 cleared files + 4 request. A check that stops being
