@@ -243,3 +243,64 @@ stay blank."* No pod was read.
 No command addressed `192.168.1.52`. No tag was created. No deploy happened. No helm command
 touched a cluster. No secret-printing command was run, and no Secret object was rendered.
 `.env` was not read. No model call and no GPU endpoint were involved in any of this.
+
+---
+
+# Post-lock section 2 — the 0.3.4 **rebuild**, predicted before it is dispatched
+
+**Date 2026-11-29.** Second post-lock section, same rules as the first: dated, headed as
+such, written **before the dispatch**, so it cannot be read as part of the original lock.
+
+**Ruling it serves** (Chris, 2026-11-29, item 3.1), verbatim:
+
+> *"Do not deploy build 46226059982. First fix D-008 (verse range "num 6:4-5" fails...),
+> add the range cases to evals/accept, then rebuild 0.3.4 through CI."*
+
+So **build 46226059982 is superseded by instruction, not by failure.** It succeeded. Its
+digests (backend `13ca9975`, frontend `c76e3e7e`) are recorded in section 1 above and must
+not reach a values file or a cluster.
+
+## 6. What is being built
+
+`release-0.3.4` @ **`e6e5878`** — `fix(search): D-008 verse ranges resolve; out-of-scope
+refs refuse by name`. Seven files: `backend/verse_ref_query.py` (new),
+`backend/test_verse_ref_query.py` (new), `backend/gill_search.py`, `backend/main.py`,
+`backend/test_debug_gate.py`, `evals/accept_0_3_3.py`, `evals/test_accept_0_3_3.py`.
+
+**Nothing under `frontend/` changed.** That is the hinge of P-r3 below.
+
+Pushing the branch triggers nothing: `release-*` matches no push trigger in
+`build-containers.yml`, as section 0 measured. The build below is an explicit
+`workflow_dispatch` and nothing happens implicitly.
+
+## 7. Predictions, with what would falsify each
+
+| # | Prediction | Falsified by |
+|---|---|---|
+| **P-r1** | The dispatch on `release-0.3.4` @ `e6e5878` succeeds and pushes both images. | any non-success conclusion |
+| **P-r2** | The **backend** manifest digest **differs** from `13ca9975`. | an identical digest — which would mean the backend image does not contain my commit, and the whole rebuild is a no-op |
+| **P-r3** | The **frontend** manifest digest is **identical** to `c76e3e7e`. | a different digest. That would not be a defect in `e6e5878` — no frontend byte changed — it would be evidence the frontend image is **not reproducible from source**, which matters because the pin commit is about to assert a digest is a function of a tree |
+| **P-r4** | Reading the digests from the **registry API** still fails 403 for want of `read:packages`, so both come from the **build log** again. | a 200. I am not adding the scope to find out; the refusal stands from 2026-11-28 |
+| **P-r5** | The moving tags `backend:latest`, `backend:release-0.3.4` and the two frontend equivalents are **repointed again**, as section 1 named. Anything pulling `:latest` moves. | the tags not moving |
+| **P-r6** | **No values file changes as a result of the build.** The pin is a separate commit, by Chris's item 3.2 — *"That is a commit, not a deploy."* | a values diff appearing without my writing one |
+
+**P-r3 is the one I expect to be most informative,** because it is the only prediction whose
+failure says something about the build system rather than about my commit.
+
+## 8. Predicted consequence for the gate's own pins
+
+`evals/accept_0_3_3.py` carries `API_DIGEST` and `UI_DIGEST`, and
+`evals/test_accept_0_3_3.py` asserts both **match the chart's prod pins**. Those are prod
+pins and prod is **not** being repinned here, so I predict:
+
+- **P-r7**: the pin commit changes `values-test.yaml` only, and `API_DIGEST`/`UI_DIGEST` in
+  the gate stay on the **prod** digests. The gate born-test therefore still passes
+  unchanged. Falsified if the born-test fails after the pin commit — which would mean the
+  gate's pins and the chart's prod pins have been coupled to the **test** namespace by
+  accident, and item 5's prod witness would be checking the wrong image.
+
+## 9. Out of scope for this dispatch, stated
+
+No deploy. No tag. No helm against any cluster. No secret-printing command. No context
+selected. Nothing addresses `192.168.1.52`. The `gya-test` rollout and the acceptance run
+are **Chris's**, by item 3.3 — *"Deploys stay with Chris, gya-test included."*
