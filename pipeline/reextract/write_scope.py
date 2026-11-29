@@ -46,7 +46,10 @@ def inside(path, root):
 
 def assert_inside(path, why=""):
     """Refuse `path` unless it is under one of Lane B's two roots. Returns the path, so it can wrap
-    the write target in place: `io.open(assert_inside(OUT), "w")`."""
+    the write target in place: `io.open(assert_inside(OUT), "x")`.  Mode "x", not "w": this
+    function owns WHERE a file lands and says nothing about whether it may replace one, and
+    an example here is how a mode spreads.  Returns the path AS GIVEN -- it resolves only to
+    decide -- so a caller wanting a canonical path must realpath it itself."""
     if any(inside(path, r) for r in ALLOWED):
         return path
     raise WriteScopeError(

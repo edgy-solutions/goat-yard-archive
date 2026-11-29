@@ -1074,6 +1074,11 @@ def report_lines(header, decisions, sec, fals, score, recs, arms):
 
 def write_artifacts(out_dir, header, recs, decisions, sec, fals, score, arms):
     out_dir = Path(WS.assert_inside(Path(out_dir), why="the run's artifacts"))
+    # `assert_inside` returns the REQUEST, not a realized path: it resolves only to decide
+    # and hands back what it was given, so nothing downstream holds a canonical directory.
+    # The cleanup block needs to know whether this run MADE the directory it removes, and
+    # the only moment that is knowable is here, before the mkdir.
+    created_dir = None if out_dir.exists() else out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     run = header["run_sha16"]
     # THE FILENAME TOKEN, sanitised.  "stub:normal" put all three artifacts into NTFS alternate
@@ -1084,12 +1089,36 @@ def write_artifacts(out_dir, header, recs, decisions, sec, fals, score, arms):
         "the mode slug %r is not a safe filename token" % slug)
     md = "\n".join(report_lines(header, decisions, sec, fals, score, recs, arms)) + "\n"
     scan_for_leaks(md, "the report")
+    def _new(p):
+        # THE CLOBBER AXIS.  Mode "x", not "w".  `write_scope` owns WHERE the file lands and
+        # nothing here owned whether it may replace one -- the exact mirror of the sibling, where
+        # two guards sat on the clobber axis and none on location.  `write_scope`'s own docstring
+        # models `io.open(assert_inside(OUT), "w")`, which is how the mode spread.  A collision
+        # here needs an identical run_sha16 and mode slug, so the file on disk came from this
+        # same configuration and refusing loses nothing.  WHAT THIS IS AND IS NOT: no rerun
+        # can collide, because run_sha16 is sha16 over payload_identity + mode + endpoint
+        # hostport + int(t0) -- a start-second and the stub's ephemeral port.  So this closes
+        # nothing that is reachable by running the script twice, and the measured arm that
+        # looked like a clobber test was really two differently named artifact sets.  What it
+        # buys is a change of kind: the clobber axis stops resting on a PROPERTY OF THE NAME
+        # (that it happens to carry a timestamp) and starts resting on the open mode, which is
+        # what the sibling needed for real -- its stem takes a caller-supplied token.  Proven
+        # by replaying `write_artifacts` with a recorded header, same run_sha16, same
+        # directory: refused, and the six files on disk byte-identical afterwards.
+        try:
+            return io.open(str(p), "x", encoding="utf-8", newline="\n")
+        except FileExistsError:
+            raise S.RunFault(
+                "%s already exists: same run_sha16, same mode slug, so an identical run wrote it "
+                "(a previous --keep).  Refusing to overwrite; pass a fresh --out-dir, or remove "
+                "that file if you mean to replace it." % p)
+
     paths = {}
     p = out_dir / ("LOCALIZER45_%s_%s.md" % (slug, run))
-    io.open(str(p), "w", encoding="utf-8", newline="\n").write(md)
+    _new(p).write(md)
     paths["report"] = p
     p = out_dir / ("LOCALIZER45_%s_%s.jsonl" % (slug, run))
-    with io.open(str(p), "w", encoding="utf-8", newline="\n") as f:
+    with _new(p) as f:
         for r in recs:
             line = json.dumps(r, ensure_ascii=False, sort_keys=True)
             scan_for_leaks(line, "a record")
@@ -1099,7 +1128,7 @@ def write_artifacts(out_dir, header, recs, decisions, sec, fals, score, arms):
     obj = dict(header, decisions=decisions, secondary=sec, falsifiers=fals, scoreability=score)
     txt = json.dumps(obj, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
     scan_for_leaks(txt, "the header artifact")
-    io.open(str(p), "w", encoding="utf-8", newline="\n").write(txt)
+    _new(p).write(txt)
     paths["header"] = p
     # WITNESSED BY THE DIRECTORY, not by the path that wrote the file.  `exists()` and `stat()`
     # both answered yes about three data streams nobody can open by name, because they ask through
@@ -1117,7 +1146,7 @@ def write_artifacts(out_dir, header, recs, decisions, sec, fals, score, arms):
             chk(v.stat().st_size == wrote[k],
                 "the %s artifact is %d bytes on disk and %d were written"
                 % (k, v.stat().st_size, wrote[k]))
-    return paths
+    return paths, created_dir
 
 
 # ------------------------------------------------------------------------------------- the stub
@@ -1514,7 +1543,11 @@ def main():
                                                     a.expect_payload_digest))
         key = os.environ.get(H.KEY_ENV)
         chk(bool(key), "%s is not set" % H.KEY_ENV)
-        out_dir = Path(a.out_dir) if a.out_dir else A
+        # GATED HERE, not at the write.  The write is post-spend: a paid run would pay in
+        # full and then be refused for an argument that was already wrong at parse time.
+        # `assert_inside` does not go through `chk`, so no pinned count moves.
+        out_dir = Path(WS.assert_inside(Path(a.out_dir) if a.out_dir else A,
+                                        why="--out-dir, before anything is spent"))
         url = H.URL
         srv = None
         census = census_by_page()
@@ -1522,7 +1555,8 @@ def main():
         chk(a.out_dir is not None,
             "--stub-run needs --out-dir: a run that picks its own output directory can write over "
             "something, and the directory is the one argument a stub run must state")
-        out_dir = Path(a.out_dir)
+        out_dir = Path(WS.assert_inside(Path(a.out_dir),
+                                        why="--out-dir, before the stub server starts"))
         census = census_by_page()
         table, notes = stub_table(rows, facts["arms"], census)
         srv, url = start_stub(a.stub_scenario, table, payloads)
@@ -1613,7 +1647,7 @@ def main():
                                  "mode": header["mode"], "endpoint": endpoint["hostport"],
                                  "started": int(t0)})
     header["checks_total"] = CHECKS
-    paths = write_artifacts(out_dir, header, recs, decisions, sec, fals, score, facts["arms"])
+    paths, created_dir = write_artifacts(out_dir, header, recs, decisions, sec, fals, score, facts["arms"])
     print("")
     print("  verdicts        %s" % ", ".join(
         "%s %d" % (v, sum(1 for d in decisions if d["verdict"] == v)) for v in VERDICTS))
@@ -1637,12 +1671,26 @@ def main():
     if not a.send and not a.keep:
         for p in sorted(paths.values()):
             p.unlink()
-        try:
-            Path(out_dir).rmdir()
-        except OSError:
-            pass
-        print("  removed         the stub artifacts (pass --keep to leave them); the audits "
-              "directory is as it was")
+        # AIM THE DELETE AT WHAT THIS RUN CREATED, not at what --out-dir resolves to.  The
+        # location gate admits `AUDITS/x/..` correctly -- it IS inside the allowed root --
+        # and the artifacts then land in the signed audits root itself, which this block
+        # used to hand to rmdir with the OSError swallowed.  329 entries are the only
+        # reason that attempt failed; an empty allowed directory the run did not create
+        # would have gone, and silently, because `pass` cannot report anything.
+        if created_dir is None:
+            print("  kept            %s pre-existed this run, so only the artifacts it "
+                  "wrote were removed; the directory is left alone" % out_dir)
+        else:
+            try:
+                created_dir.rmdir()
+            except OSError as e:
+                print("  NOT removed     %s: %s.  Something this run did not write is in "
+                      "the directory it created; left in place rather than forced"
+                      % (created_dir, e.__class__.__name__))
+            if not created_dir.exists():
+                print("  removed         the stub artifacts and the directory this run "
+                      "created (pass --keep to leave them); the audits directory is as it "
+                      "was")
     return 0
 
 
