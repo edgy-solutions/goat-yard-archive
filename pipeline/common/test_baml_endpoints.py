@@ -67,6 +67,8 @@ LIVENESS_FILE = os.path.join("pipeline", "common", "endpoint_guard.py")
 
 PRIVATE_RE = re.compile(r"192\.168\.\d{1,3}\.\d{1,3}")
 BASE_URL_IP_RE = re.compile(r'^\s*base_url\s+"[^"]*(\d{1,3}(?:\.\d{1,3}){3})[^"]*"', re.M)
+# (?<!:) so that the `//` in `http://` is not mistaken for a comment. See _strip_comments.
+COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 
 _results = []
 
@@ -95,6 +97,17 @@ def _read(path):
             return fh.read()
     except (IOError, OSError):
         return ""
+
+
+def _strip_comments(src):
+    """Remove BAML line comments WITHOUT eating a URL scheme.
+
+    The negative lookbehind is the whole point. `re.sub(r"//[^\n]*", "", src)` truncates
+    `base_url "http://192.168.1.169:11434/v1"` to `base_url "http:` -- so the check that
+    searches for a hardcoded base_url could never match one, and it passed green over
+    exactly the thing it was written to find. A `//` preceded by a colon is a scheme.
+    """
+    return COMMENT_RE.sub("", src)
 
 
 def t_the_detector_is_live_before_anything_passes():
@@ -191,9 +204,23 @@ def t_no_live_base_url_names_an_ip_literal():
     unguarded and currently harmless. The property is that the BAML transport takes its
     endpoint from the environment, not from a literal.
     """
+    # Prove this check can SEE a failure before it is allowed to report a pass. It once
+    # could not: the comment stripper ate `http://` and the check passed over a hardcoded
+    # endpoint. A gate that cannot see the failure is not a gate.
+    probe = 'client<llm> Probe {\n  options {\n    base_url "http://10.1.2.3:11434/v1"\n'
+    if not BASE_URL_IP_RE.search(_strip_comments(probe)):
+        raise AssertionError(
+            "this check cannot find a hardcoded base_url even in a synthetic probe, so a "
+            "pass from it would mean nothing. Most likely the comment stripper is eating "
+            "the URL scheme.")
+    if BASE_URL_IP_RE.search(_strip_comments('    // base_url "http://10.1.2.3:11434/v1"\n')):
+        raise AssertionError(
+            "this check fires on a COMMENTED base_url, so it would report a send that "
+            "cannot happen")
+
     offenders = []
     for path in _files("baml_src"):
-        src = re.sub(r"//[^\n]*", "", _read(path))  # a comment is not a send
+        src = _strip_comments(_read(path))  # a comment is not a send
         for m in BASE_URL_IP_RE.finditer(src):
             offenders.append((os.path.relpath(path, REPO).replace(os.sep, "/"),
                               m.group(1)))
