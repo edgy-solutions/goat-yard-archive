@@ -485,14 +485,38 @@ previous releases skipped.
 
 **Pin the old digest. Never rebuild.**
 
-This is not a stylistic preference, it is measured. Building `release-0.3.4` twice from an
-*identical* tree produced different images both times: the frontend manifest moved
-`c76e3e7e` → `9e41f4bb` although **no frontend byte changed**, and all four per-platform
-manifests moved with it. Two floating inputs in the build definition explain it —
-`frontend/Dockerfile:2` is `FROM registry.access.redhat.com/ubi9/nodejs-22`, a tag Red Hat
-rebuilds, and the base image's native s2i assemble resolves the npm tree over the network.
-The api shares the first (`python:3.12-slim`), though `uv.lock` pins its Python tree. Full
-measurement: `docs/audits/GATE_RUN_0_3_4_BUILD_PREDICTIONS_laneA1_20261128.md` § 11.
+This is not a stylistic preference, it is measured. `release-0.3.4` was built **three
+times** from a frontend tree in which **not one byte changed**, and produced three
+different frontend images: `c76e3e7e` → `9e41f4bb` → `ab6f1292`. The per-platform **image**
+manifests moved each time, not just the index wrapping them, so it is layer content.
+Two floating inputs in the build definition explain it — `frontend/Dockerfile:2` is
+`FROM registry.access.redhat.com/ubi9/nodejs-22`, a tag Red Hat rebuilds, and the base
+image's native s2i assemble resolves the npm tree over the network. The api shares the
+first (`python:3.12-slim`), though `uv.lock` pins its Python tree. Full measurement:
+`docs/audits/GATE_RUN_0_3_4_BUILD_PREDICTIONS_laneA1_20261128.md` §§ 11, 20.
+
+> ### This is EXPECTED. Do not investigate it.
+>
+> **Ruled closed by Chris, 2026-11-29.** A frontend digest that differs from the one you
+> last saw, over a tree that did not change, is **normal here and is not evidence of
+> anything** — not of drift, not of a bad build, not of someone editing the tree. No
+> further work is to be done on reproducibility, and nothing in this release pins the base
+> images.
+>
+> **What to compare instead, when you want to know whether a build carries a change:**
+>
+> 1. **The backend digest.** All of 0.3.4's behaviour lives in `backend/`. It floats too
+>    (one base image), so a *changed* backend digest proves nothing either — but it is the
+>    digest the chart pins and the one worth reading.
+> 2. **The acceptance run — the only thing that actually answers it.** Item 5b asks the
+>    running pod for `num 6:4-5` and checks it serves `NUMBERS 6:4` then `NUMBERS 6:5` in
+>    order. That is behaviour, not provenance, and no digest comparison can substitute for
+>    it.
+>
+> *Note, 2026-11-29: an earlier draft of this paragraph said "all four per-platform
+> manifests moved". That was wrong — the workflow builds two platforms, so each image has
+> two image manifests plus two attestations, and the four digests I had listed were two
+> frontend plus two backend. The conclusion is unchanged: the frontend's own two moved.*
 
 **So a digest identifies an artefact, not a source tree, and rebuilding 0.3.3 would not
 reproduce 0.3.3.** To roll back:
