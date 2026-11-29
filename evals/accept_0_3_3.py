@@ -56,6 +56,46 @@ API_DIGEST = ("sha256:2fce1e3467d5f53e4f0700cdd51530db86cc"
 UI_DIGEST = ("sha256:f386254ee465b77ceee57b3f11ad8f1742e8"
              "f6d671e1fa71452aa819c1996da4")
 
+# The gya-test pins. Separate constants, not a flag, so that
+# test_accept_0_3_3.py can assert them against values-test.yaml exactly as it
+# already asserts API_DIGEST/UI_DIGEST against values-frontend.yaml. A digest
+# here that disagrees with the chart means this script and the chart are
+# describing different releases.
+#
+# EMPTY until the 0.3.4 pin commit fills them from the build log. An empty
+# digest is not a wildcard: --env test REFUSES while it is empty, because a
+# gate that cannot name the artefact it is accepting is not a gate.
+TEST_API_DIGEST = ""
+TEST_UI_DIGEST = ""
+
+# One row per deployable frame. Measured 2026-11-29 by rendering the chart:
+# values-frontend.yaml:14 sets fullnameOverride "gya-frontend", so the object
+# NAMES are identical in both frames and only the helm release -- the
+# app.kubernetes.io/instance label -- tells them apart. Selecting on the name
+# alone would match prod-shaped pods in either namespace.
+ENVIRONMENTS = {
+    "prod": {
+        "namespace": "gya-frontend",
+        "instance": "gya-frontend",
+        "api_digest": API_DIGEST,
+        "ui_digest": UI_DIGEST,
+        "values": "charts/goat-yard-archive/values-frontend.yaml",
+    },
+    "test": {
+        "namespace": "gya-test",
+        "instance": "gya-frontend-test",
+        "api_digest": TEST_API_DIGEST,
+        "ui_digest": TEST_UI_DIGEST,
+        "values": "charts/goat-yard-archive/values-test.yaml",
+    },
+}
+
+# Set by main() from the chosen row, before any kubectl runs. Module-level
+# because kubectl() and image_id_check() read them; the defaults are prod so
+# that an import-time reader sees the historical frame, but main() always
+# overwrites them from an explicitly chosen --env.
+INSTANCE = "gya-frontend"
+
 FLAG = "GILL_STRUCTURED_ANSWER"
 
 # The x5 witness query. NOT chosen for being interesting: `predestination_001`
@@ -213,9 +253,13 @@ def kubectl(*args, **kw):
 
 def image_id_check(name, selector_name, repo, digest):
     """One imageID item. The kubelet's resolved digest, not the manifest's ask."""
+    # The instance label is the ONLY thing distinguishing the prod and
+    # gya-test pods: fullnameOverride makes the names identical. It comes
+    # from the resolved frame, never from a literal.
     r = kubectl("get", "pod",
                 "-l", "app.kubernetes.io/name=%s,"
-                      "app.kubernetes.io/instance=gya-frontend" % selector_name,
+                      "app.kubernetes.io/instance=%s"
+                      % (selector_name, INSTANCE),
                 "-o", "jsonpath={range .items[*]}{.metadata.name}"
                       "{\" \"}{.status.containerStatuses[*].imageID}{\"|\"}{end}")
     if r.fault:
@@ -229,8 +273,12 @@ def image_id_check(name, selector_name, repo, digest):
         # An empty selector result is not "no drift": it is a probe that missed,
         # and a probe that misses must not pass on nothing.
         record(name, False,
-               "no pod matched app.kubernetes.io/name=%s -- nothing to accept"
-               % selector_name)
+               "no pod matched app.kubernetes.io/name=%s,"
+               "app.kubernetes.io/instance=%s in namespace %s -- nothing to "
+               "accept. Both halves of the selector are printed because the "
+               "names are identical in prod and gya-test and only the "
+               "instance differs, so a wrong --env looks exactly like this."
+               % (selector_name, INSTANCE, NS))
         return
     bad = [x for x in rows if digest not in x]
     detail = "; ".join(rows)
@@ -361,11 +409,45 @@ def main(argv=None):
                     help="record the D-010 verse-range items NOT OBSERVABLE "
                          "and serve no requests for them. Exits 2: the "
                          "acceptance is then incomplete.")
+    ap.add_argument("--env", required=True, choices=sorted(ENVIRONMENTS),
+                    help="which deployable frame to accept. REQUIRED and "
+                         "deliberately undefaulted: the prod and gya-test "
+                         "pods have identical names and differ only by the "
+                         "instance label, so a forgotten flag would spend "
+                         "production's rate-limit budget and report PASSes "
+                         "about the wrong cluster.")
     args = ap.parse_args(argv)
 
+    # --- 0. resolve the frame, and SAY which one ---------------------------
+    global NS, INSTANCE
+    env = ENVIRONMENTS[args.env]
+    NS = env["namespace"]
+    INSTANCE = env["instance"]
+    api_digest, ui_digest = env["api_digest"], env["ui_digest"]
+
+    # An unpinned frame refuses before it touches the cluster. Accepting
+    # against an empty digest would make every imageID row pass on a
+    # substring test against "" -- the gate agreeing with itself.
+    missing = [k for k in ("api_digest", "ui_digest") if not env[k]]
+    if missing:
+        print("REFUSED: --env %s has no %s pinned in %s.\n"
+              "         The pin commit has not run, so this gate cannot name "
+              "the artefact it\n         would be accepting, and an empty "
+              "digest is a substring of every imageID."
+              % (args.env, " and ".join(m.replace("_", " ") for m in missing),
+                 __file__))
+        return 3
+
+    print("ACCEPTANCE RUN -- env=%s namespace=%s instance=%s" 
+          % (args.env, NS, INSTANCE))
+    print("  api expected %s" % api_digest)
+    print("  ui  expected %s" % ui_digest)
+    print("  pins declared in %s" % env["values"])
+    print("")
+
     # --- 1-2. imageID x2 ---------------------------------------------------
-    image_id_check("api imageID", "gya-frontend-api", API_REPO, API_DIGEST)
-    image_id_check("ui imageID", "gya-frontend-ui", UI_REPO, UI_DIGEST)
+    image_id_check("api imageID", "gya-frontend-api", API_REPO, api_digest)
+    image_id_check("ui imageID", "gya-frontend-ui", UI_REPO, ui_digest)
 
     # --- 3. did the flag actually LAND in the running container? -----------
     # Not the same question as the imageID above, and this is the one item

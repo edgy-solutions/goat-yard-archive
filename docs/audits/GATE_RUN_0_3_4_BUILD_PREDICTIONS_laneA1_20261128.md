@@ -304,3 +304,166 @@ pins and prod is **not** being repinned here, so I predict:
 No deploy. No tag. No helm against any cluster. No secret-printing command. No context
 selected. Nothing addresses `192.168.1.52`. The `gya-test` rollout and the acceptance run
 are **Chris's**, by item 3.3 — *"Deploys stay with Chris, gya-test included."*
+
+---
+
+# Post-lock section 3 — the rebuild **scored**, 2026-11-29
+
+Run **46304125695**, `workflow_dispatch` on `release-0.3.4` @ `e75a397`, conclusion
+**success**. Digests read from the build log, per P-r4:
+
+| image | manifest-list digest |
+|---|---|
+| backend `:latest` and `:release-0.3.4` | `sha256:bd2e18058691057eeebb8e89b16d671aae027d904b808fab2f3e17a0d6202300` |
+| frontend `:latest` and `:release-0.3.4` | `sha256:9e41f4bb5e304bf1ff3e2779ef897d473e6fd107dda7c3aab4a006b521c50a7d` |
+
+The previous build's digests were re-read **from build 46226059982's own log**, not from
+section 1 of this file, because section 1 is my transcription and a tally cannot audit its
+own standard: `backend 13ca9975433187844ab287f5e02bf95d1a1b530bf9cfdcfec25853a48008c2b8`,
+`frontend c76e3e7ed23e6c061291a8f6dff261c673b165d026d679d1a40cf4f84a62603e`. They agree.
+
+## 10. Score
+
+| # | Prediction | Verdict |
+|---|---|---|
+| **P-r1** | the dispatch succeeds and pushes both images | **HOLDS** — success, 4 image manifests + 4 attestation manifests exported |
+| **P-r2** | the backend digest **differs** from `13ca9975` | **HOLDS, but the test is weak** — see below |
+| **P-r3** | the frontend digest is **identical** to `c76e3e7e` | **FALSIFIED** — `9e41f4bb` |
+| **P-r4** | the digests come from the build log, the registry API still 403s | **HOLDS** — read from the log; no scope added, no re-auth |
+| **P-r5** | the moving tags are repointed again | **HOLDS** — all four tags point at the new digests |
+| **P-r6** | no values file changes as a result of the build | **HOLDS** — `git status` on the branch shows only the two eval files I edited |
+| **P-r7** | the pin commit touches `values-test.yaml` only; the gate's `API_DIGEST`/`UI_DIGEST` stay on prod | **WRONG AS REGISTERED** — see section 12 |
+
+## 11. P-r3, and what its failure says
+
+P-r3 was the one I flagged in advance as *"the only prediction whose failure says something
+about the build system rather than about my commit."* It failed. Here is what it says.
+
+**It is not the attestation metadata.** That was the cheap explanation —
+`docker/build-push-action@v5` attaches provenance by default, and an attestation carries the
+run id and a timestamp, so an OCI *index* digest would differ per run even over identical
+layers. Four attestation manifests are exported per build, so that mechanism is certainly
+present. But it is **not sufficient to explain this**, because the four **per-platform image
+manifests** also differ between the two builds:
+
+```
+46226059982:  5361fdbc35f7  acbb19f295fe  b8e1e7a7c498  beea4c14941a
+46304125695:  2245eea32f9f  3c6dc7afb4b2  54f7b4da6cd1  9ac54b8c3856
+```
+
+All four moved. The frontend's two are among them. So the **layer content** changed, not
+just the index wrapping it — for a frontend tree in which **not one byte changed** between
+`a963915` and `e75a397`.
+
+**Two sufficient causes are in the build definition, both measured:**
+
+1. `frontend/Dockerfile:2` — `FROM registry.access.redhat.com/ubi9/nodejs-22`. A floating
+   tag. Red Hat rebuilds UBI images for errata, so the base layers are whatever that tag
+   resolved to on the day.
+2. `frontend/Dockerfile:15` — `RUN /usr/libexec/s2i/assemble`, the base image's native
+   assemble, which resolves the npm tree **over the network at build time**. A
+   `frontend/package-lock.json` exists and is committed, but nothing in the Dockerfile
+   proves the assemble honours it, and registry content is outside the tree either way.
+
+The backend shares the first cause but **not** the second: `Dockerfile:2` is
+`FROM python:3.12-slim`, also floating, but `Dockerfile:22` is
+`uv sync --extra backend --no-dev --no-install-project` against a copied `uv.lock`, so its
+Python dependency tree **is** pinned. One floating input is enough. There is no
+`cache-from`/`cache-to` in the workflow either, so each run builds from scratch and no
+layer cache pins anything.
+
+I cannot separate cause 1 from cause 2 with the evidence I have, and I do not need to: both
+are properties of the build definition, and both support the same conclusion.
+
+**The conclusion, which the pin commit depends on:**
+
+> A digest identifies **an artefact**. It does not identify **a source tree**. The same
+> commit, built twice, yields different images here — demonstrated, not supposed.
+
+Two consequences that are now operational facts and not observations:
+
+- **A rollback pins the old digest; it never rebuilds.** Rebuilding `0.3.3` would not
+  reproduce `0.3.3`. The runbook's rollback step has to name a digest.
+- **Nothing in the pin ties the running image to the fix.** Which makes the acceptance
+  run's behavioural items the only evidence that the deployed backend contains D-010's
+  fix — item 5b in particular. That is an argument for the gate, not a decoration on it.
+
+### P-r2 passed and I am recording it as a weak test
+
+P-r2's falsifier was sound: an identical backend digest *would* have meant the image does
+not contain my commit. But the converse does not follow, and I wrote the prediction as if it
+did. The backend base image floats, so the backend digest would have changed **whether or
+not `e6e5878` was in the tree**. P-r2 therefore did not rule
+out a no-op rebuild; it cannot. A right answer off a shared base corroborates nothing.
+
+What would have tested it: a behavioural probe through the built image, or a digest
+comparison against a control build of the *unmodified* tree on the same day. Neither was
+run. The honest position is that the backend image is **believed** to contain the fix because
+CI checked out the branch, and that belief is tested for the first time by Chris's gya-test
+acceptance run — not by any digest in this file.
+
+## 12. P-r7 was wrong when I wrote it, and not because the build surprised me
+
+P-r7 predicted the pin commit would touch `values-test.yaml` only, leaving
+`evals/accept_0_3_3.py`'s `API_DIGEST`/`UI_DIGEST` on the prod pins and the gate's born-test
+passing unchanged.
+
+The first half still holds — the prod pins do not move, because prod is not being repinned.
+The prediction is wrong in what it omitted: it assumed the gate had somewhere to put a
+*test* digest. It did not. `NS = "gya-frontend"`, the instance label, and the two digests
+were **production literals**, so the gate could not be pointed at `gya-test` at all. I
+measured that after registering P-r7, while preparing the runbook's acceptance step.
+
+Worse, the way it would have failed is quiet. `values-frontend.yaml:13-14` sets
+`nameOverride`/`fullnameOverride: "gya-frontend"`, so rendering the chart under either
+release name produces **identically named objects**:
+
+```
+prod : deployment/gya-frontend-api   app.kubernetes.io/instance=gya-frontend
+test : deployment/gya-frontend-api   app.kubernetes.io/instance=gya-frontend-test
+```
+
+Only the instance label differs. A `-n gya-test` with the literal selector would have
+matched nothing and recorded *"no pod matched … nothing to accept"* — a FAIL that reads as
+cluster drift and is actually a selector that missed. A frame-relative measurement is blind
+to a displaced frame.
+
+So the pin commit is **larger than P-r7 predicted**: `values-test.yaml` *and* the gate's new
+`TEST_API_DIGEST`/`TEST_UI_DIGEST`. The two are held together in both directions by
+`evals/test_accept_0_3_3.py`, so a half-done pin fails the born-test rather than producing a
+gate that refuses a frame the cluster is already running.
+
+**Recorded as wrong rather than amended.** The prediction was registered; it was mistaken
+about the system it was predicting. Editing it into correctness would destroy the only thing
+it is now good for.
+
+## 13. Why this build is still not the one that gets pinned
+
+Build 46304125695 built `e75a397`. Two things have landed since:
+
+- `1a3ba08` — the `D-008` → `D-010` rename. The images from this build still log
+  `[D-008]` on a refusal, and `docs/defects/D-010-…` is not in them.
+- the `--env` frame work in `evals/accept_0_3_3.py` and `evals/test_accept_0_3_3.py`,
+  uncommitted at the time of the dispatch.
+
+Which of those reach an image is **not** a guess — the root `Dockerfile` does `COPY . /app/`,
+so the answer is `.dockerignore`, which excludes `evals/`, `docs/`, `*.md` and
+`**/test_*.py`. Checked against the seven paths in `git diff --stat e75a397 1a3ba08`:
+
+| path | in the api image |
+|---|---|
+| `backend/main.py` | **yes** |
+| `backend/gill_search.py` | **yes** |
+| `backend/verse_ref_query.py` | **yes** |
+| `backend/test_verse_ref_query.py` | no — `**/test_*.py` |
+| `evals/accept_0_3_3.py`, `evals/test_accept_0_3_3.py` | no — `evals/` |
+| `docs/defects/D-010-….md` | no — `docs/` and `*.md` |
+
+So the uncommitted `--env` work does not change the artefact, and the rename does. Measured:
+`backend/main.py` carries `[D-008]` twice at `e75a397` and `[D-010]` twice at `1a3ba08`.
+Pinning `bd2e1805` would pin an image whose refusal logs cite a defect number that no longer
+exists in the repository, and an operator reading `[D-008]` in a pod log would land on the
+viewer defect — the same collision this release already renumbered once to avoid.
+
+**A third build is required**, from a tip that includes both. Its predictions are registered
+in post-lock section 4 before it is dispatched.

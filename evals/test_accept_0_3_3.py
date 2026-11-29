@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 
 import accept_0_3_3 as acc  # noqa: E402
 
-EXPECTED_CHECKS = 56
+EXPECTED_CHECKS = 66
 checks = []
 
 
@@ -53,6 +53,49 @@ check("...and backend/main.py really does define one (the probe did not miss)",
 vf = read("charts/goat-yard-archive/values-frontend.yaml")
 check("API_DIGEST matches the prod chart pin", acc.API_DIGEST in vf, True)
 check("UI_DIGEST matches the prod chart pin", acc.UI_DIGEST in vf, True)
+
+# --- the deployable frame -------------------------------------------------
+# Measured 2026-11-29 by rendering the chart under both release names:
+#   prod : name=gya-frontend-api  instance=gya-frontend
+#   test : name=gya-frontend-api  instance=gya-frontend-test
+# The NAMES are identical, because values-frontend.yaml:14 sets
+# fullnameOverride "gya-frontend". So the instance label is the whole
+# discriminator, and these checks exist because a selector built from a
+# literal would have matched prod-shaped pods in whichever namespace it was
+# pointed at and reported PASSes about the wrong cluster.
+check("both frames are declared", sorted(acc.ENVIRONMENTS), ["prod", "test"])
+check("the two frames differ by INSTANCE, which is the only discriminator",
+      acc.ENVIRONMENTS["prod"]["instance"]
+      != acc.ENVIRONMENTS["test"]["instance"], True)
+check("...and by namespace",
+      acc.ENVIRONMENTS["prod"]["namespace"]
+      != acc.ENVIRONMENTS["test"]["namespace"], True)
+check("no literal instance= survives in the selector (that was the bug)",
+      'app.kubernetes.io/instance=gya-frontend"' in read("evals/accept_0_3_3.py"),
+      False)
+check("the selector interpolates the resolved INSTANCE",
+      "% (selector_name, INSTANCE)" in read("evals/accept_0_3_3.py"), True)
+
+# THE PIN COMMIT CANNOT BE HALF-DONE. The gate's test digests and the
+# chart's test pins move together or this fails. Asserted in BOTH
+# directions: a guard that only notices one of the two accidents is a guard
+# against one accident.
+vt = read("charts/goat-yard-archive/values-test.yaml")
+if acc.TEST_API_DIGEST:
+    check("TEST_API_DIGEST matches the gya-test chart pin",
+          acc.TEST_API_DIGEST in vt, True)
+    check("TEST_UI_DIGEST matches the gya-test chart pin",
+          acc.TEST_UI_DIGEST in vt, True)
+else:
+    # Unpinned gate. Then the CHART must still carry the 0.3.3 pins -- if it
+    # has been repinned to 0.3.4 while these constants stayed empty, the
+    # gate would refuse a frame the cluster is already running, or worse be
+    # "fixed" by deleting the refusal.
+    check("gate unpinned for test, so the chart must still carry the 0.3.3 "
+          "api pin -- otherwise the pin commit was half done",
+          acc.API_DIGEST in vt, True)
+    check("...and the 0.3.3 ui pin",
+          acc.UI_DIGEST in vt, True)
 check("...and the chart really pins by digest (the probe did not miss)",
       vf.count("digest:") >= 2, True)
 
@@ -302,7 +345,7 @@ DUPLICATED_RANGE = dict(GOOD_RANGE,
 SILENT_CHAPTER = dict(GOOD_CHAPTER, unsupported_query=None)
 
 
-def drive(g, responses, argv=("--skip-witness",)):
+def drive(g, responses, argv=("--env", "prod", "--skip-witness")):
     """Run g['main'] with kubectl and in_pod_http replaced; return the
     (name, ok, detail) tuple of the D-010 item.
 
@@ -385,7 +428,55 @@ flt = drive(vars(acc), {acc.RANGE_QUERY: (0, "", "kubectl is not there"),
                         acc.CHAPTER_QUERY: GOOD_CHAPTER})
 check("a probe fault is NOT OBSERVABLE", flt[1], None)
 
-skp = drive(vars(acc), {}, argv=("--skip-witness", "--skip-range"))
+# --- the frame is named, or the run does not start ------------------------
+import argparse  # noqa: E402
+
+
+def run_main(argv):
+    """Call the real main() with argv and return (exit_code, stdout).
+
+    Nothing is stubbed, because nothing should be REACHED: both cases under
+    test must return before the first kubectl. If one of them ever does
+    reach the cluster this raises instead of passing quietly.
+    """
+    import contextlib
+    buf = io.StringIO()
+    saved = acc.run
+
+    def _no(*a, **k):
+        raise AssertionError("reached the cluster: " + repr(a))
+
+    acc.run = _no
+    try:
+        with contextlib.redirect_stdout(buf):
+            try:
+                code = acc.main(list(argv))
+            except SystemExit as exc:
+                code = exc.code
+    finally:
+        acc.run = saved
+    return code, buf.getvalue()
+
+
+with open(os.devnull, "w") as _dn:
+    import contextlib
+    with contextlib.redirect_stderr(_dn):
+        no_env = run_main(["--skip-witness", "--skip-range"])
+check("a run with NO --env exits 2 and never reaches the cluster",
+      no_env[0], 2)
+
+unpinned = run_main(["--env", "test", "--skip-witness", "--skip-range"])
+if acc.TEST_API_DIGEST:
+    check("test frame IS pinned, so --env test does not refuse",
+          unpinned[0] != 3, True)
+else:
+    check("an unpinned frame REFUSES with exit 3 before touching the cluster",
+          unpinned[0], 3)
+    check("...and the refusal says WHY an empty digest is not a wildcard",
+          "substring of every imageID" in unpinned[1], True)
+
+skp = drive(vars(acc), {}, argv=("--env", "prod", "--skip-witness",
+                                 "--skip-range"))
 check("--skip-range records NOT OBSERVABLE and serves nothing", skp[1],
       None)
 
