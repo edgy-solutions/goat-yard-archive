@@ -144,7 +144,11 @@ RIDE_DOC = "REPLICATE45_sheet_and_lock_20261108.md"
 SITTING2_MANIFEST_PREFIX = "SITTING2LAYER_"
 
 STUB_HOST = "127.0.0.1"
-FORBIDDEN_HOSTS = S.FORBIDDEN_HOSTS          # one list, shared: .179 / .188 / .169
+FORBIDDEN_HOSTS = S.FORBIDDEN_HOSTS          # one list, and now ONE SOURCE: score45_run
+# derives it from pipeline/common/endpoint_guard.py (2026-11-29) instead of transcribing it.
+# Still the same three hosts -- the closed pair by the shared table, the local endpoint by its
+# id -- so no check-count pin in either file moved.  See score45_run.py for what that scan
+# deliberately does NOT cover and what widening it would cost.
 RETRY_CODES = S.RETRY_CODES
 RETRIES = H.RETRIES
 BACKOFF = H.BACKOFF
