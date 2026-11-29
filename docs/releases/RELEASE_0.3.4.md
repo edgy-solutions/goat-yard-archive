@@ -1,5 +1,30 @@
 # RELEASE 0.3.4 — the production deploy
 
+> ## ⚠ SUPERSEDED AS AN OPERATOR DOCUMENT — 2026-11-29
+>
+> **The runbook to follow is
+> [`RELEASE_0_3_4_RUNBOOK.md`](RELEASE_0_3_4_RUNBOOK.md).** This file calls itself "the
+> runbook" below; it was, until the images existed. Three of its facts have expired:
+>
+> | it says | now |
+> |---|---|
+> | branch `release-0.3.4` at `ee1a415` | `3bb6313` |
+> | chart subtree `cccf840f` | `ad82631c` |
+> | **Step −1**: "no image anywhere contains this release's code" | **false.** Three builds
+> exist; `46305854660` is pinned for gya-test |
+>
+> **Why it is kept.** It is the pre-registration: it recorded what was predicted about
+> this release *before* any image was built, including the Step −1 measurement that
+> stopped the release at the paperwork. Deleting it would remove the only evidence that
+> those predictions preceded the builds, which is the whole point of registering them.
+> Read it as a dated record, not as instructions.
+>
+> **One row of its acceptance table is also a different defect than the number suggests.**
+> Row 5 is `D-008`, the **viewer page offset** (fixed by `be5d916`). The verse-range
+> fall-through reported later as "D-008" is registered as **D-010**, because D-008 was
+> already taken by this release. Both ship in 0.3.4. See
+> [`D-010`](../defects/D-010-verse-range-falls-through-to-semantic-retrieval.md).
+
 `docs/releases/0.3.4.md` is what the release **contains**. This file is what
 happens when it is **deployed**, written for whoever runs the upgrade. Same
 split as 0.3.2 (`798baa4`) and 0.3.3.
