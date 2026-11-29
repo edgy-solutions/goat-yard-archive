@@ -49,6 +49,7 @@ from PIL import Image  # noqa: E402
 import hebrew_aperture_diag as diag  # noqa: E402
 import hebrew_frontier_or as H  # noqa: E402
 import send_refusal as SR  # noqa: E402
+import write_scope as WS  # noqa: E402
 from hebrew_frontier_or import (APERTURE, BACKOFF, KEY_ENV, MAX_TOKENS, OUT_TOKEN_FLAG,  # noqa: E402
                                 RETRIES, _ctx, _no_hebrew_outbound, _parse, _prompt_text,
                                 REASONING_LADDER)
@@ -1584,6 +1585,14 @@ def rescore(run_sha, attempt_sfx=""):
 
 
 def write_new(path, text):
+    # ONE RULE, TWO AXES.  `x` and the clobber check are the same axis -- both refuse to overwrite,
+    # and neither says anything about WHERE the file lands.  The stem interpolates `--rescore`'s
+    # token unvalidated, and the sibling entry point already sanitises its own filename token after
+    # a mode string put three artifacts into NTFS alternate data streams on a zero-byte file.  This
+    # is the location axis: `write_scope.AUDITS` is byte-identical to `A`, so it admits every
+    # legitimate target here and refuses a traversal out of it or a write into another lane's tree.
+    # It does not go through `chk`, so CHECKS -- and every count pinned against it -- is unchanged.
+    WS.assert_inside(path, why="a score45 artifact belongs under Lane B's audits root")
     chk(not path.exists(), f"refuse to clobber {path.name}; pass --attempt N (N>1) for a legitimate rerun")
     with open(path, "x", encoding="utf-8", newline="\n") as f:
         f.write(text)
