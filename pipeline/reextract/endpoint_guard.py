@@ -29,5 +29,6 @@ from common.endpoint_guard import (  # noqa: E402,F401
     UnresolvableEndpointError,
     host_ip,
     resolve_host,
+    resolve_ollama_bare_host,
     set_resolver,
 )

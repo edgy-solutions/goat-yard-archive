@@ -19,6 +19,11 @@ from datetime import datetime
 from dotenv import load_dotenv
 from abc import ABC, abstractmethod
 
+# pipeline/ on the path for common.endpoint_guard. Not `pipeline.common...`:
+# pipeline/__init__.py imports dagster_slack, which is not in every environment.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common.endpoint_guard import resolve_ollama_base_url, EndpointError
+
 # Load environment variables
 load_dotenv()
 
@@ -112,16 +117,28 @@ class NormalizerBackend(ABC):
 class BAMLBackend(NormalizerBackend):
     """BAML-based normalization backend."""
     
-    def __init__(self):
+    def __init__(self, api_base: str = None):
+        # baml_src/main.baml hardcodes endpoint F for this function's client, so the endpoint is supplied
+        # at run time instead. Same model and temperature as OllamaGPT; only base_url differs. No default.
+        base = resolve_ollama_base_url(api_base, purpose="normalize_markdown (baml backend)")
+        base = base.rstrip("/")
+        if not base.endswith("/v1"):
+            base += "/v1"
         from baml_client import b
+        from baml_py import ClientRegistry
         self._client = b
+        registry = ClientRegistry()
+        registry.add_llm_client("NormalizerEndpoint", "openai", {
+            "model": "qwen3-8k:32b", "base_url": base, "api_key": "ollama", "temperature": 0.1})
+        registry.set_primary("NormalizerEndpoint")
+        self._baml_options = {"client_registry": registry}
     
     @property
     def name(self) -> str:
         return "BAML"
     
     def normalize(self, raw_markdown: str) -> str:
-        return asyncio.run(self._client.NormalizeGillMarkdown(raw_markdown))
+        return asyncio.run(self._client.NormalizeGillMarkdown(raw_markdown, baml_options=self._baml_options))
 
 
 class DSPyBackend(NormalizerBackend):
@@ -147,8 +164,7 @@ class DSPyBackend(NormalizerBackend):
             )
         else:
             # Local Ollama configuration
-            if api_base is None:
-                api_base = "http://192.168.1.188:11434"
+            api_base = resolve_ollama_base_url(api_base, purpose="normalize_markdown (dspy backend)")
             self._lm = dspy.LM(
                 model=model,
                 api_base=api_base,
@@ -1099,14 +1115,14 @@ def create_backend(backend_name: str, model: str = None, api_base: str = None, t
     Args:
         backend_name: 'baml' or 'dspy'
         model: Model name for DSPy backend
-        api_base: API base URL for DSPy backend
+        api_base: API base URL for a local backend (baml, or dspy with an ollama model). No default.
         temperature: Temperature for DSPy backend
         
     Returns:
         NormalizerBackend instance
     """
     if backend_name.lower() == 'baml':
-        return BAMLBackend()
+        return BAMLBackend(api_base=api_base)
     elif backend_name.lower() == 'dspy':
         kwargs = {}
         if model:
@@ -1140,7 +1156,7 @@ def main():
     parser.add_argument("--model", "-m", type=str,
                         help="Model name for DSPy backend (default: ollama_chat/qwen3-8k:32b)")
     parser.add_argument("--api-base", type=str,
-                        help="API base URL for DSPy backend (default: http://192.168.1.188:11434)")
+                        help="API base URL for a local backend, or $OLLAMA_HOST. No default; not used by OpenRouter models.")
     parser.add_argument("--temperature", "-t", type=float, default=0.1,
                         help="Temperature for DSPy backend (default: 0.1)")
     
@@ -1170,6 +1186,9 @@ def main():
     try:
         backend = create_backend(args.backend, args.model, args.api_base, args.temperature)
         logging.info(f"Initialized {backend.name} backend with model={args.model or 'default'}")
+    except EndpointError as e:
+        print("", file=sys.stderr); print(e, file=sys.stderr)
+        sys.exit(2)
     except Exception as e:
         logging.error(f"Failed to initialize backend: {e}")
         sys.exit(1)

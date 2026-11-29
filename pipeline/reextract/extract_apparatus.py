@@ -13,6 +13,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import cv_footnote_presplit as presplit
 import assembler as A
+from endpoint_guard import resolve_ollama_bare_host, EndpointError
 
 TRANSCRIBE_PROMPT = (
     "This image is a strip of footnotes from an early Bible commentary, already cropped and placed "
@@ -177,9 +178,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("images", nargs="+", help="page image path(s)")
     ap.add_argument("--profile", default=str(Path(__file__).parent / "book_profile.gill.yaml"))
-    ap.add_argument("--host", default=os.getenv("OLLAMA_HOST", "192.168.1.179"))
+    ap.add_argument("--host", default=None, help="bare address; or $OLLAMA_HOST. No default.")
     ap.add_argument("--body-dir", default="", help="dir of body .md files (for anchor matching)")
     a = ap.parse_args()
+    # No default endpoint (ruling 2026-09-20; these defaults removed 2026-11-28). Resolved before any page
+    # is loaded or any file is opened. Bare host, because the request URL adds :11434 itself.
+    try:
+        host = resolve_ollama_bare_host(a.host, env_vars=("OLLAMA_HOST",), purpose="extract_apparatus")
+    except EndpointError as e:
+        print("", file=sys.stderr); print(e, file=sys.stderr); return 2
     try: sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
     except Exception: pass
     profile = A.load_profile(a.profile)
@@ -187,7 +194,7 @@ def main():
         body_md = ""
         if a.body_dir:
             body_md = str(Path(a.body_dir) / (Path(img).stem + ".md"))
-        res = extract_page(img, profile, a.host, body_md=body_md or None)
+        res = extract_page(img, profile, host, body_md=body_md or None)
         print(f"\n{'='*66}\np{res['page']}: {res['status']}  notes={res.get('n_notes')} "
               f"done={res.get('done_reason')}  dropped_furniture={len(res.get('dropped_furniture',[]))}")
         if res.get("violations"): print("  !! STITCH VIOLATIONS:", res["violations"])
@@ -199,4 +206,4 @@ def main():
         print("-" * 66); print(res.get("markdown", ""))
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

@@ -25,8 +25,8 @@ This test makes no network call and loads no page. It is pure CPU and runs in un
 SCOPE. It asserts refusal and requirement. It does NOT assert that a permitted host is reachable, holds the
 model, or is the endpoint the caller meant. `endpoint_guard.py` here re-exports `pipeline/common/`; the rule
 itself is tested there. Section (2) covers the two scripts Lane B owns and (2b) every entry point that
-resolves a host through the guard; `extract_apparatus.py` and `run_vol1.py` are shared substrate and are Lane A's to
-change (they are listed below as UNGUARDED so their absence is documented, not silent)."""
+resolves a host through the guard. (3) asserts that the files whose .179/.188 defaults were removed on 2026-11-28 name
+neither address."""
 import os
 import subprocess
 import sys
@@ -43,9 +43,16 @@ OWNED = ["build_truthset.py", "nikud_audit_run.py"]
 # The unassigned probe is 192.0.2.1 (TEST-NET): if a guard is broken, the stray request goes nowhere.
 _TMP = Path(tempfile.mkdtemp(prefix="endpoint_guard_"))
 ENTRY_POINTS = {"build_truthset.py": ["--out", str(_TMP / "bt")], "nikud_audit_run.py": [],
-                "hebrew_local_arms.py": ["run", "--out", str(_TMP / "hla.jsonl")], "vol7_run.py": []}
-# Shared substrate — Lane A's to change. Named so the gap is documented, not silent.
-SUBSTRATE = ["extract_apparatus.py", "run_vol1.py"]
+                "hebrew_local_arms.py": ["run", "--out", str(_TMP / "hla.jsonl")], "vol7_run.py": [],
+                "extract_apparatus.py": [str(_TMP / "absent.png")], "run_vol1.py": [],
+                "two_model_corpus.py": ["--census", str(_TMP / "absent.jsonl"), "--out", str(_TMP / "tmc")],
+                "../scripts/normalize_markdown.py --backend baml":
+                    ["--backend", "baml", "--file", str(_TMP / "absent.md")],
+                "../scripts/normalize_markdown.py --backend dspy":
+                    ["--backend", "dspy", "--file", str(_TMP / "absent.md")]}
+# Files that defaulted to E or F until 2026-11-28. They may not name either address again.
+CLEARED = ["extract_apparatus.py", "run_vol1.py", "two_model_corpus.py", "vol7_run.py",
+           "../scripts/normalize_markdown.py"]
 
 SPELLINGS = ["{ip}", "{ip}:11434", "http://{ip}:11434", "http://{ip}:11434/v1", "  {ip}  ", "HTTP://{IP}:11434"]
 
@@ -163,10 +170,11 @@ for script, argv in ENTRY_POINTS.items():
     for label, host, want in (("unassigned", "192.0.2.1", "REFUSED"), ("missing", None, "NO DEFAULT")):
         env3 = {k: v for k, v in os.environ.items() if k != "OLLAMA_HOST"}
         env3["PYTHONIOENCODING"] = "utf-8"
-        if host:
-            env3["OLLAMA_HOST"] = host
+        env3["VOL1_OUT"] = str(_TMP / "run_vol1.jsonl")
+        env3["OLLAMA_HOST"] = host or ""     # blank counts as missing, and stops a .env file supplying one
+        env3["OLLAMA_BASE_URL"] = ""
         try:
-            r3 = subprocess.run([sys.executable, str(HERE / script)] + argv, capture_output=True, text=True,
+            r3 = subprocess.run([sys.executable, str(HERE / script.split(" ")[0])] + argv, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=60, cwd=str(HERE), env=env3)
             rc3, out3 = r3.returncode, (r3.stdout or "") + (r3.stderr or "")
         except subprocess.TimeoutExpired:
@@ -175,18 +183,46 @@ for script, argv in ENTRY_POINTS.items():
         check(f"{script}: {label} says {want}", want in out3.upper(), out3.strip()[-200:])
         check(f"{script}: {label} is a clean refusal", "Traceback" not in out3, out3.strip()[-200:])
 
-print("\n(3) shared substrate — NOT guarded here, documented so the gap is not silent")
-for script in SUBSTRATE:
-    txt = (HERE / script).read_text(encoding="utf-8", errors="replace") if (HERE / script).exists() else ""
-    guarded = "endpoint_guard" in txt
-    still_defaults = "192.168.1.179" in txt
-    print(f"  {'GUARDED' if guarded else 'UNGUARDED'}  {script}"
-          + ("   still defaults to 192.168.1.179 — Lane A's change to make" if still_defaults else ""))
+print("\n(3) files whose E/F defaults were removed name neither address")
+for script in CLEARED:
+    txt = (HERE / script).read_text(encoding="utf-8")
+    check(f"{script}: was read", len(txt) > 500, f"{len(txt)} chars")
+    for ip in RESERVED:
+        check(f"{script}: does not name {ip}", ip not in txt)
+
+print("\n(4) normalize_markdown: the baml request goes to the supplied endpoint, not main.baml's (built, not sent)")
+_probe = r"""
+import sys
+sys.path[:0] = [sys.argv[1] + '/pipeline/scripts', sys.argv[1]]
+import normalize_markdown as N
+from baml_client.sync_client import b
+for base in ('192.168.1.169', '192.168.1.169:11434', 'http://192.168.1.169:11434/v1'):
+    k = N.BAMLBackend(api_base=base)
+    r = b.request.NormalizeGillMarkdown('x', baml_options=k._baml_options)
+    d = r.body.json()
+    print('REQ', r.url, d['model'], d['temperature'])
+r = b.request.NormalizeGillMarkdown('x')
+d = r.body.json()
+print('BARE', r.url, d['model'], d['temperature'])
+"""
+_env = dict(os.environ, PYTHONIOENCODING="utf-8", BAML_LOG="off")
+_r = subprocess.run([sys.executable, "-c", _probe, str(HERE.parents[1])], capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=120, env=_env)
+_req = [l.split()[1:] for l in _r.stdout.splitlines() if l.startswith("REQ ")]
+_bare = [l.split()[1:] for l in _r.stdout.splitlines() if l.startswith("BARE ")]
+check("three requests and one control were built", len(_req) == 3 and len(_bare) == 1, _r.stderr[-300:])
+check("every spelling resolves to the supplied endpoint",
+      all(x[0] == "http://192.168.1.169:11434/v1/chat/completions" for x in _req) and _req, str(_req))
+check("model and temperature equal the client main.baml declares",
+      all(x[1:] == y[1:] for x in _req for y in _bare) and _bare, f"{_req} {_bare}")
+# The control says why the override exists. If main.baml stops naming a closed endpoint, revisit it.
+check("control: without the override the request names a closed endpoint",
+      any(ip in y[0] for y in _bare for ip in RESERVED), str(_bare))
 
 print()
-# 32 before the swap + 4 allow-list + 6 identity + 2 message + 24 entry point. A check that stops being
+# 32 before the swap + 4 allow-list + 6 identity + 2 message + 54 entry point + 15 cleared files + 4 request. A check that stops being
 # reached must fail, not shrink the tally.
-EXPECTED_CHECKS = 68
+EXPECTED_CHECKS = 117
 if n_checks != EXPECTED_CHECKS:
     fails.append(f"check count: {n_checks} ran, {EXPECTED_CHECKS} expected")
 if fails:
@@ -194,5 +230,5 @@ if fails:
     for f in fails:
         print(f"  - {f}")
     sys.exit(1)
-print("PASS: no default endpoint, and the reserved pair is refused in the guard AND in both owned scripts.")
+print("PASS: no default endpoint, and the reserved pair is refused in the guard AND at every entry point.")
 sys.exit(0)

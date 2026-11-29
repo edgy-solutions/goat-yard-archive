@@ -6,7 +6,7 @@ accept/gated stats, presplit mode + footnote-gutter + rule geometry, furniture d
 
 CHECKPOINTED per-page (JSONL append): a crash RESUMES (skips pages already in the file), never
 restarts. Re-running when stage-3 changes outputs is free. Summarize with summarize_vol1.py.
-Env: OLLAMA_HOST (default .179).
+Env: OLLAMA_HOST (REQUIRED, no default; a bare address).
 """
 import sys, os, re, json, time, hashlib, subprocess
 from pathlib import Path
@@ -14,13 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
 from extract_apparatus import extract_page
+from endpoint_guard import resolve_ollama_bare_host, EndpointError
 from data_config import data_path                      # the one data root (private dr-voluminous)
 
 IMGDIR = Path(os.getenv("VOL1_IMG", "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"))
 BODYDIR = IMGDIR / "qwen_qwen3-vl-235b-a22b-thinking"
 # output is DATA -> private root, never the code tree (default), overridable with VOL1_OUT
 OUT = Path(os.getenv("VOL1_OUT", str(data_path("vol1_apparatus.jsonl"))))
-HOST = os.getenv("OLLAMA_HOST", "192.168.1.179")
 PROFILE = Path(__file__).parent / "book_profile.gill.yaml"
 
 def config_hash():
@@ -61,6 +61,12 @@ def done_pages():
     return d
 
 def main():
+    # No default endpoint (ruling 2026-09-20; these defaults removed 2026-11-28). Resolved before any page
+    # is loaded or any file is opened. Bare host, because the request URL adds :11434 itself.
+    try:
+        host = resolve_ollama_bare_host(None, env_vars=("OLLAMA_HOST",), purpose="run_vol1")
+    except EndpointError as e:
+        print("", file=sys.stderr); print(e, file=sys.stderr); return 2
     profile = A.load_profile(str(PROFILE))
     imgs = sorted(IMGDIR.glob("page*_image1.png"),
                   key=lambda p: int(re.search(r"page(\d+)", p.name).group(1)))
@@ -78,7 +84,7 @@ def main():
             body = str(BODYDIR / f"{img.stem}.md")
             t0 = time.perf_counter()
             try:
-                r = extract_page(str(img), profile, HOST, body_md=body if Path(body).exists() else None)
+                r = extract_page(str(img), profile, host, body_md=body if Path(body).exists() else None)
                 rc = r.get("recrop_changes", []); m = r.get("anchor_match") or {}
                 info = r.get("presplit_info") or {}
                 rec = {"page": pg, "status": refine_status(r), "n_notes": r.get("n_notes"),
@@ -100,4 +106,4 @@ def main():
                 print(f"  ...{pg} [{rec['status']}] ({i+1}/{len(imgs)})", flush=True)
     print("DONE vol1 run", flush=True)
 
-if __name__ == "__main__": main()
+if __name__ == "__main__": sys.exit(main() or 0)
