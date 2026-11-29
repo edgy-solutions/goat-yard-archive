@@ -99,3 +99,147 @@ Item 3 says *"up to the first step that needs Chris."* I expect that to be the
   cluster without a secret-printing command, the digest slots **stay blank** and I report
   that rather than filling them from the chart.
 - No command here addresses `192.168.1.52`, which is hard-refused.
+
+---
+
+# 5. Results, and a correction that reverses §1 and §2
+
+**Dated 2026-11-28, written after the build completed.** Everything above this line was
+registered before the dispatch and is left exactly as written, including the part of it
+that turned out to be wrong. The wrong text is not edited out; it is corrected here.
+
+## 5.1 The build
+
+| | |
+|---|---|
+| run | `46226059982`, `workflow_dispatch` on `release-0.3.4` |
+| head | `a963915a3d2911e6b982509ce274c74cd12b13c8` |
+| conclusion | **success**, 04:43:42Z -> 04:50:14Z (2026-11-29 UTC) |
+
+- **P-b1 holds.** The dispatch was accepted on a ref that matches no push trigger.
+- **P-b2 holds.** Both images built for `linux/amd64` and `linux/arm64`. The
+  `.dockerignore` added by `f43be0b` did not break the api build context. This was the
+  prediction I held with low confidence; it survived.
+- **P-b3 holds.** Exactly four tags were pushed: `backend:latest`,
+  `backend:release-0.3.4`, `frontend:latest`, `frontend:release-0.3.4`.
+- **P-b4 holds.** backend manifest list
+  **`sha256:13ca9975433187844ab287f5e02bf95d1a1b530bf9cfdcfec25853a48008c2b8`**;
+  frontend manifest list
+  **`sha256:c76e3e7ed23e6c061291a8f6dff261c673b165d026d679d1a40cf4f84a62603e`**.
+  Neither matches `2fce1e34...` or `f386254e...`, so the tree's changes do reach the images.
+- **P-b5 holds, and matters more than I expected.** Both figures above are **manifest list**
+  digests, read from the build log's `exporting manifest list` / `pushing manifest for`
+  lines -- **not** from the registry API, which refused with `403 ... read:packages`. I did
+  not add a scope or re-authenticate. The per-platform manifests exist separately
+  (backend `beea4c14...` and `acbb19f2...`; frontend `5361fdbc...` and `b8e1e7a7...`), plus
+  attestation manifests. A pod reports a resolved single-platform imageID, so it may print a
+  value in a different *form* from the two quoted above. These are manifest lists; anything
+  compared against them must be the same kind of number.
+
+## 5.2 The correction: §1's table was wrong about `gya-test`
+
+§1 said `gya-test` selects by `tag: "latest"` at lines 35 and 46 and would therefore be
+**moved** by this build. **That is false.** Lines **34 and 45** are `digest:` pins, sitting
+directly above the two `tag:` lines I cited:
+
+```
+34:    digest: "sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433"
+35:    tag: "latest"
+45:    digest: "sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4"
+46:    tag: "latest"
+```
+
+I read the tag lines and did not read the two lines above them. The file says so in a
+comment -- *"digest WINS over tag, so the tag below is inert while this is set"* -- and the
+**code** says so too, which is the part that decides it:
+`templates/_helpers.tpl:71-77` emits `printf "%s@%s" $repo $digest` whenever `digest` is
+set, and never reads `tag` on that branch.
+
+Rendered, not inferred --
+`helm template gya-frontend charts/goat-yard-archive -f values-test.yaml --show-only
+templates/api-deployment.yaml --show-only templates/frontend-deployment.yaml`, which
+contacts no cluster and renders no Secret object:
+
+```
+image: "ghcr.io/edgy-solutions/goat-yard-archive/backend@sha256:2fce1e34..."
+image: "ghcr.io/edgy-solutions/goat-yard-archive/frontend@sha256:f386254e..."
+```
+
+`:latest` does not appear in the rendered output at all. The corrected table:
+
+| target | how it selects an image | moved by this build? |
+|---|---|---|
+| production (`values-frontend.yaml`) | digest-pinned | **No** |
+| `gya-test` (`values-test.yaml`) | **digest-pinned -- the same two digests as prod** | **No** |
+
+**What this costs me.** The sentence *"`:latest` is not an accident to be suppressed -- it
+is the mechanism by which 0.3.4's code reaches `gya-test`"* is withdrawn. There is no such
+mechanism. I abandoned a drafted workflow change on the strength of that false claim;
+abandoning it was still right, but not for the reason I gave -- it was not mine to make and
+the ruling did not ask for it. §2's hazard ("`gya-test` selects by tag, not digest") is also
+withdrawn: it selects by digest, and the chart is therefore **not** the loose end I called
+it.
+
+## 5.3 The finding this produces: 0.3.4 has no deploy path
+
+Both charts resolve by digest, and **no values file references either digest this build
+produced.** The build published four tags that nothing deploys. Concretely:
+
+- A `helm upgrade` of `gya-test` today would redeploy the **0.3.2-era api image**
+  `2fce1e34...`.
+- A drift gate run against it would come back clean **and say nothing about 0.3.4**, which
+  is the lock's own trap in a new form. §0 of the lock recorded *"no image contains 0.3.4's
+  code"*; an image now exists, and the gap moved from the registry to the chart.
+
+So the lock's insistence that the digest slots be filled from the running pod is no longer
+the binding constraint. The binding constraint is upstream of it: **until a digest pin
+moves, there is nothing of 0.3.4 to read out of a pod.**
+
+## 5.4 Where this stops, and why it is not where §4 predicted
+
+§4 predicted the stop would be the `helm upgrade` itself. It is **earlier**, and for a
+better reason than cluster access. Three separate blockers, in the order they bite:
+
+1. **A deploy-target edit is Chris's.** Moving `values-test.yaml:34` to `13ca9975...` and
+   `:45` to `c76e3e7e...` changes what a namespace runs. That is a deploy decision, and the
+   ruling authorizes a build, not a deploy. **I have not made that edit.** It also needs the
+   form question from P-b5 settled: the two existing pins and the two new manifest-list
+   digests must be the same kind of number, and I cannot check how the existing pins were
+   obtained without the registry scope I was refused.
+2. **The drift gate's second input cannot be produced by me.** `~/.gya/drift_hash.py` takes
+   two files -- `rendered.yaml live_objects.yaml` -- and fetches nothing itself. I can
+   produce the rendered side locally; `live_objects.yaml` means reading live objects
+   including Secrets out of the cluster, which is `kubectl get secret -o yaml` by another
+   name and is **operator-only** under the standing law of 2026-10-18. I did not run it. One
+   side of a comparison is not evidence, so I did not write a half-gate input either.
+3. **There is no `gya-test` context, and the cluster holding it is the forbidden one.**
+   `gya-test` is a **namespace** (`kubectl -n gya-test`), not a context; prod is namespace
+   `gya-frontend`. `kubectl config get-contexts` offers `docker-desktop`, `edge`
+   (cluster `edge-direct`) and `edge-rancher` (cluster `edge`), **none of them current** --
+   `kubectl get ns` fails against `localhost:8080` because nothing is selected. Reaching the
+   `gya-test` namespace means selecting an `edge` context, and item 3 says verbatim
+   *"no helm against edge."* I did not select a context and ran no helm command against a
+   cluster. Whether that prohibition was meant to cover the test namespace on the edge
+   cluster, or only the production release, is **Chris's reading to give, not mine to
+   assume.**
+
+**Per the lock, the §0 digest slots stay blank.** *"They come from the running pod or they
+stay blank."* No pod was read.
+
+## 5.5 Also unrun, and recorded as unrun
+
+- `check_api_build_context.py` (repo root, not `charts/`) still **exits 3 -- REFUSED**. The docker CLI is
+  present but there is no daemon. Exit 3 is not a pass. **P-g34-3 remains unrun**, exactly
+  as the lock says it must be recorded.
+- `charts/goat-yard-archive/Chart.lock` is still **untracked and deliberately left so.**
+  Committing it would change the chart subtree and invalidate the subtree hash
+  `cccf840f6d9622eec614b0d51e628d5a1d70152a` that the lock records. It does not enter the CI
+  build, which renders from the committed tree. The `minio-5.3.0.tgz` dependency is already
+  vendored, which is why the `helm template` above ran offline without
+  `helm dependency build` -- a command that would itself have rewritten that subtree.
+
+## 5.6 What was not done
+
+No command addressed `192.168.1.52`. No tag was created. No deploy happened. No helm command
+touched a cluster. No secret-printing command was run, and no Secret object was rendered.
+`.env` was not read. No model call and no GPU endpoint were involved in any of this.
