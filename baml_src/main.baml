@@ -27,14 +27,26 @@ class ExtractedText {
   text string @description("The extracted text from the image")
 }
 
-// Define the Ollama client using OpenAI-compatible endpoint
+// Define the Ollama client using OpenAI-compatible endpoint.
+//
+// The endpoint is NOT hardcoded and has NO default. It comes from OLLAMA_BASE_URL,
+// which is the same variable pipeline/common/endpoint_guard.py names in
+// DEFAULT_ENV_VARS; an unset variable fails at client construction rather than
+// quietly reaching whatever address this file last carried. Until 2026-11-28 this
+// client hardcoded endpoint F and named endpoint E in a commented alternate. Both
+// are CLOSED (production and goatyardtest) per the GPU register, and the guard
+// refuses both in every spelling. Set OLLAMA_BASE_URL to an allowed endpoint by
+// address; the guard names which those are and refuses the rest.
+//
+// Named limit: this client and OllamaGPT below read the SAME variable, because they
+// have always addressed the same host. Splitting vision and text across two
+// endpoints (C and D differ only by port) needs a second variable, deliberately,
+// rather than one of them silently inheriting the other's box.
 client<llm> Ollama {
   provider openai
   options {
     model "qwen2.5vl:32b"
-    base_url "http://192.168.1.188:11434/v1"
-    //model "qwen3-vl-8k:32b"
-    //base_url "http://192.168.1.179:11434/v1"
+    base_url env.OLLAMA_BASE_URL
     api_key "ollama"
     temperature 0.1
     options: {
@@ -43,12 +55,14 @@ client<llm> Ollama {
   }
 }
 
-// Define the Ollama client for oss-gpt:20b (text normalization)
+// Define the Ollama client for oss-gpt:20b (text normalization).
+// Endpoint from OLLAMA_BASE_URL, no default, same reasoning as the Ollama client
+// above. Hardcoded endpoint F until 2026-11-28.
 client<llm> OllamaGPT {
   provider openai
   options {
     model "qwen3-8k:32b"
-    base_url "http://192.168.1.188:11434/v1"
+    base_url env.OLLAMA_BASE_URL
     api_key "ollama"
     temperature 0.1
   }
@@ -74,9 +88,38 @@ client<llm> OpenRouterText {
   }
 }
 
+// Bounded retry for TRANSPORT faults, added 2026-10-04 after one scored eval arm was voided
+// by a single truncated HTTP response body:
+//   reqwest::Error { kind: Request, url: "http://localhost:4000/v1/chat/completions",
+//                    source: hyper::Error(IncompleteMessage) }
+// One request in 67. The expansion stage was healthy and the model was fine; the body did not
+// arrive whole. Before this policy existed there was NO retry anywhere in baml_src, so a
+// truncated body was an unretried hard failure on the expansion path -- in production as well
+// as in evals, where retrieval silently degrades to the raw query and the user is told nothing.
+//
+// BOUNDED on purpose: 3 retries, so at most 4 attempts. A retry that can loop silently is the
+// same defect under a new name.
+//
+// IN THIS RELEASE THE BOUND IS DECLARED BUT NOT OBSERVED. body-path's backend/stage_health.py
+// reads the attempt count off the BAML collector (len(log.calls) - 1) and keeps a
+// bound_exhausted counter; neither that reader nor any consumer of it exists in 0.3.2, so here
+// a call that burned all four attempts and then failed is indistinguishable in stage_health
+// from one that failed on its first try. What this buys production is the retry itself, not
+// evidence about it. Tracked as docs/defects/D-003 for 0.3.3.
+retry_policy BoundedTransport {
+  max_retries 3
+  strategy {
+    type exponential_backoff
+    delay_ms 200
+    multiplier 2
+    max_delay_ms 2000
+  }
+}
+
 // Define the LiteLLM proxy client (routes to local Ollama/gemma4 via cluster DNS)
 client<llm> LocalRouter {
   provider openai
+  retry_policy BoundedTransport
   options {
     base_url env.LITELLM_PROXY_URL
     api_key "anything"
