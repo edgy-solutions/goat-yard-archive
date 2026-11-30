@@ -539,11 +539,31 @@ def gate_sitting2(dry):
         rec = json.loads(mans[0].read_text(encoding="utf-8"))
         state["manifest"] = mans[0].name
         lay = rec.get("layer") or rec.get("layer_file")
-        state["layer"] = lay
-        p = A / lay if lay else None
+        # `layer` is a MAPPING in the shape sitting2_signed_layer actually writes --
+        # {"file", "name_sha16", "bytes_sha16", "spans", "glyphs"} -- and this branch was written
+        # against a guessed string.  Nothing could reach it until the sitting was held, so it ran
+        # for the first time on 2026-11-29 and raised TypeError on `A / lay`, after every other
+        # gate had passed.  Both shapes are read now, and the mapping's digest is USED: the gate
+        # asks whether this manifest describes the layer on disk, not merely whether a file of
+        # that name exists.  An existence test would pass over a layer rebuilt from other verdicts.
+        if isinstance(lay, dict):
+            lay_name, want_bytes = lay.get("file"), lay.get("bytes_sha16")
+        else:
+            lay_name, want_bytes = lay, None
+        state["layer"] = lay_name
+        p = A / lay_name if lay_name else None
         chk(p is not None and p.exists(),
-            "%s names layer %r, which is not on disk" % (mans[0].name, lay))
+            "%s names layer %r, which is not on disk" % (mans[0].name, lay_name))
         state["layer_rows"] = sum(1 for l in io.open(str(p), encoding="utf-8") if l.strip())
+        state["layer_bytes_sha16"] = sha16_bytes(p.read_bytes())
+        state["layer_bytes_sha16_claimed"] = want_bytes
+        chk(want_bytes is not None,
+            "%s carries no bytes_sha16 for its layer, so nothing here can tell that layer from "
+            "another file of the same name" % mans[0].name)
+        chk(state["layer_bytes_sha16"] == want_bytes,
+            "%s describes a layer whose bytes are %s, but %s on disk hashes to %s -- the manifest "
+            "and the layer are not the same document"
+            % (mans[0].name, want_bytes, lay_name, state["layer_bytes_sha16"]))
     if dry:
         chk(True, "sitting-2 gate evaluated (dry: reported, not fatal): manifest=%r"
                   % state["manifest"])
