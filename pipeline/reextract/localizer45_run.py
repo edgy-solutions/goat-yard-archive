@@ -164,7 +164,7 @@ CONSECUTIVE_FAIL_ABORT = S.CONSECUTIVE_FAIL_ABORT
 NIKUD = S.NIKUD
 HEB = S.HEB
 
-MUST_FAULT = ("fault-head", "dead-items")   # scenarios whose WHOLE POINT is the abort
+MUST_FAULT = ("fault-head", "fault-head-last-arm", "dead-items")  # scenarios whose WHOLE POINT is the abort
 
 VERDICTS = ("present", "absent_candidate", "disputed", "unmeasured")
 STRATA = ("clean", "control")
@@ -888,25 +888,68 @@ def send_all(payloads, key, url, endpoint):
 
     A faulted HEAD poisons the load: if the FIRST call of an arm fails, that arm's whole pass is
     discarded, not patched around -- every later item of it would be unmeasured rather than fine.
-    Four consecutive dead items is a run-level fault too.  Both abort and write nothing."""
-    recs, consecutive, first_of_arm = [], 0, {}
+    Four consecutive dead items is a run-level fault too.  Both abort and write nothing.
+
+    EVERY ARM'S HEAD IS CALLED BEFORE ANY ARM'S BODY, and that ordering is the whole point of the
+    first stanza below.  `build_payloads` emits arm-major (`for arm in arms: for r in rows`), so in
+    call order the second arm's head is payload 46 of 90.  On 2026-11-30 that cost real money: the
+    opus arm's 45 calls were all billed, then the qwen arm's head returned an empty body and the
+    write-nothing rule discarded the lot -- $0.2965 to learn one fact about call 46.  A probe pass
+    buys the same fact for one call per arm, and the fact is worth having early precisely BECAUSE
+    the remedy is to discard: a rule that throws work away should be reached before the work is
+    paid for, not after.  Nothing about the payloads changes here, only the order in which they are
+    called, and the records are sorted back into payload order before returning so that no
+    consumer -- the written .jsonl included -- can tell the difference."""
+    heads, rest, seen = [], [], set()
     for i, p in enumerate(payloads):
+        if p["arm"] in seen:
+            rest.append((i, p))
+        else:
+            seen.add(p["arm"])
+            heads.append((i, p))
+    chk(len(heads) == len(set(p["arm"] for p in payloads)),
+        "the head probe picked %d payloads for %d arms" % (len(heads), len(seen)))
+    chk(len(heads) + len(rest) == len(payloads),
+        "the head/rest split lost or duplicated payloads: %d + %d != %d"
+        % (len(heads), len(rest), len(payloads)))
+
+    by_payload = []
+    for i, p in heads:
         rec = do_call(p, key, url, endpoint)
-        recs.append(rec)
-        dead = bool(rec["error"])
-        if p["arm"] not in first_of_arm:
-            first_of_arm[p["arm"]] = dead
-            if dead:
-                raise S.RunFault(
-                    "the FIRST call of arm %s faulted (%s).  A `done: false` at the head of a load "
-                    "leaves every later item of it UNMEASURED, not fine: the arm's pass is "
-                    "discarded and the run is rerun from the top, never spliced."
-                    % (p["arm"], rec["error"]))
-        consecutive = consecutive + 1 if dead else 0
+        by_payload.append((i, rec))
+        if rec["error"]:
+            f = S.RunFault(
+                "the FIRST call of arm %s faulted (%s).  A `done: false` at the head of a load "
+                "leaves every later item of it UNMEASURED, not fine: the arm's pass is discarded "
+                "and the run is rerun from the top, never spliced.  This is the head PROBE, so the "
+                "other arms' bodies have not been paid for: %d of %d calls were made."
+                % (p["arm"], rec["error"], len(by_payload), len(payloads)))
+            # Carried on the exception, not only in the prose, so the caller can ASSERT the bound
+            # instead of a reader checking a sentence.  The invariant is the repair: a head fault
+            # can have paid for at most one call per arm.
+            f.head_fault, f.calls_made = True, len(by_payload)
+            raise f
+
+    consecutive = 0
+    for i, p in rest:
+        rec = do_call(p, key, url, endpoint)
+        by_payload.append((i, rec))
+        consecutive = consecutive + 1 if rec["error"] else 0
         if consecutive >= CONSECUTIVE_FAIL_ABORT:
             raise S.RunFault("%d consecutive dead items ending at %s %s: run-level fault, the run "
                              "aborts and writes nothing"
                              % (consecutive, p["row"]["span_id"], p["arm"]))
+
+    # Back into payload order, so the call order is invisible downstream.  Asserted rather than
+    # trusted: a sort that silently dropped or duplicated a record would be a quiet miscount in
+    # every later denominator.
+    by_payload.sort(key=lambda t: t[0])
+    recs = [rec for _, rec in by_payload]
+    chk(sorted(i for i, _ in by_payload) == list(range(len(payloads))),
+        "the restored order is not a permutation of the %d payloads" % len(payloads))
+    chk([(r["span_id"], r["arm"]) for r in recs]
+        == [(p["row"]["span_id"], p["arm"]) for p in payloads],
+        "the records are not in payload order after the head probe was sorted back")
     return recs
 
 
@@ -1341,6 +1384,24 @@ def start_stub(scenario, table, payloads):
     dead = set()
     if scenario == "fault-head":
         dead = {keys[0]}
+    elif scenario == "fault-head-last-arm":
+        # The head of the LAST arm in planned order -- payload 46 of 90, and the exact item that
+        # cost a paid run on 2026-11-30.  `fault-head` kills payload 1, which aborted at call 1
+        # even BEFORE the head probe existed, so it could never have caught the defect: the
+        # scenario that can see the failure is this one, and it did not exist until the failure
+        # had already been paid for.  Derived from the order like every other dead set, so it
+        # follows the arm list rather than restating it.
+        seen, heads = set(), []
+        for k in keys:
+            if k[0] not in seen:
+                seen.add(k[0])
+                heads.append(k)
+        chk(len(heads) > 1, "this scenario needs at least two arms to say anything; the payloads "
+                            "carry %d" % len(heads))
+        chk(keys.index(heads[-1]) > 1, "the last arm's head is at planned index %d, so this "
+                                       "scenario would not be distinguishable from fault-head"
+                                       % keys.index(heads[-1]))
+        dead = {heads[-1]}
     elif scenario == "dead-items":
         chk(len(keys) > CONSECUTIVE_FAIL_ABORT,
             "the population is too small to script %d consecutive dead items"
@@ -1546,7 +1607,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--stub-run", action="store_true")
     ap.add_argument("--stub-scenario", default="normal",
-                    choices=["normal", "retry", "fault-head", "dead-items", "cap"])
+                    choices=["normal", "retry", "fault-head", "fault-head-last-arm",
+                             "dead-items", "cap"])
     ap.add_argument("--out-dir", default=None,
                     help="required for --stub-run; must be inside Lane B's write scope")
     ap.add_argument("--keep", action="store_true",
@@ -1660,6 +1722,19 @@ def main():
         if mode == "stub":
             chk(a.stub_scenario in MUST_FAULT,
                 "scenario %r faulted, and only %r are supposed to" % (a.stub_scenario, MUST_FAULT))
+        # THE BOUND THE HEAD PROBE EXISTS TO ESTABLISH, asserted rather than printed.  Before
+        # 2026-11-30 a fault at the second arm's head arrived at call 46 of 90 with the first arm's
+        # 45 calls already billed and about to be discarded; now no more than one call per arm can
+        # have been made when a head faults, whichever arm it is.
+        if getattr(e, "head_fault", False):
+            cm, n_arms = getattr(e, "calls_made", None), len(facts["arms"])
+            chk(cm is not None and cm <= n_arms,
+                "a head fault reports %r calls made for %d arms.  The head probe calls every arm's "
+                "head before any arm's body, so a head fault can have paid for at most one call "
+                "per arm -- %r means some arm's body was billed before the fault was reached, "
+                "which is the defect the probe was added to remove" % (cm, n_arms, cm))
+            print("  head probe: %d of %d calls made (at most one per arm), so no arm's body was "
+                  "paid for before the fault was reached" % (cm, len(payloads)))
         print("  nothing was written.  The run is rerun from the top, never spliced.")
         left = sorted(p.name for p in Path(out_dir).glob("LOCALIZER45_*")) \
             if Path(out_dir).exists() else []
