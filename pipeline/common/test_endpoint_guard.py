@@ -829,8 +829,25 @@ def t_the_hosted_route_is_refused_by_default():
         _raises(lambda: G.hosted_route(""), G.MissingEndpointError, "empty endpoint")
         _raises(lambda: G.hosted_route(None), G.MissingEndpointError, "None endpoint")
 
-        others = ("api.openai.com", "https://api.anthropic.com/v1", "example.com",
-                  "openrouter.ai.evil.test", "192.168.1.169")
+        # The negative population is DERIVED, not listed. A hardcoded probe here would be a
+        # trap: this suite shipped asserting that api.anthropic.com is refused, and Lane A2
+        # expects to ask for exactly that host next. Had it stayed hardcoded, sanctioning it
+        # would turn this check red and the obvious repair would be to delete the probe --
+        # editing a test to accommodate the change it exists to notice. Filtering instead
+        # means a newly sanctioned host leaves the negative population by rule.
+        CANDIDATES = ("api.openai.com", "https://api.anthropic.com/v1",
+                      "api.deepseek.com", "example.com", "192.168.1.169")
+        sanctioned = set(G.HOSTED_ENDPOINTS)
+        others = [c for c in CANDIDATES
+                  if c.split("//")[-1].split("/")[0].split(":")[0] not in sanctioned]
+        skipped = [c for c in CANDIDATES if c not in others]
+        assert others, (
+            "every candidate unsanctioned provider is now in HOSTED_ENDPOINTS (%s), so this "
+            "check has nothing left to refuse and proves nothing. Add a candidate that is not "
+            "sanctioned." % sorted(sanctioned))
+        # Not derived, and must not be: a subdomain of a sanctioned host is refused whatever
+        # the table says, because a table of hosts is not a table of suffixes.
+        others = others + ["%s.evil.test" % HOSTED_HOST]
         for other in others:
             e = _raises(lambda o=other: G.hosted_route(o, approval=record, key_file=None),
                         G.HostedEndpointError, "unsanctioned provider %s" % other)
@@ -884,9 +901,11 @@ def t_the_hosted_route_is_refused_by_default():
             assert r.read_key() == SENTINEL
     finally:
         G.set_resolver(prev)
-    return ("refused with no provider, with %d unsanctioned providers, with no approval, with "
-            "the wrong approval, with an empty or off-subject record, and with no key file; "
-            "admitted once all of it checks out" % len(others))
+    return ("refused with no provider, with %d unsanctioned providers%s, with no approval, "
+            "with the wrong approval, with an empty or off-subject record, and with no key "
+            "file; admitted once all of it checks out"
+            % (len(others),
+               " (%s now sanctioned, so not probed)" % ", ".join(skipped) if skipped else ""))
 
 
 def t_the_key_file_must_be_outside_every_git_working_tree():
