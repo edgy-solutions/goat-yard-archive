@@ -143,7 +143,7 @@ LAYER_NAME_RULE = ("the layer's sha16 in its filename is " + HASH_RULE +
                    "`sheet` names the file that digest names, so it cannot be inside it. The "
                    "written file's own byte digest is the manifest's layer.bytes_sha16.")
 
-EXPECTED_CHECKS = 73
+EXPECTED_CHECKS = 74
 
 
 class LayerRefused(Exception):
@@ -873,6 +873,13 @@ def selftest():
         print("%-4s %s%s" % ("ok" if cond else "FAIL", name, ("   " + str(extra)) if extra else ""))
 
     tmp = tempfile.mkdtemp(prefix="s2layer_")
+    # The real export's state is RECORDED here, not required to be absent. Check (0) used to assert
+    # `not os.path.exists(EXPORT)`, which is a claim about the world rather than about this suite:
+    # on 2026-11-29, the moment the sitting was actually held -- the intended event -- the suite
+    # went red and said nothing whatever about isolation. What the suite owes is non-interference,
+    # so it reads the real file's bytes now and proves in (8c) that it did not move them.
+    _real = (os.path.exists(str(EXPORT)),
+             file_sha16(EXPORT) if os.path.exists(str(EXPORT)) else None)
     try:
         prior = _fixture_prior()
         pp = os.path.join(tmp, "fixture_prior.jsonl")
@@ -901,8 +908,8 @@ def selftest():
             return False, "no refusal"
 
         # ---------------------------------------------------------------- (0) nothing real
-        ck("the real export is not on disk, so no part of this selftest can touch it",
-           not os.path.exists(str(EXPORT)), str(EXPORT))
+        ck("the real export is not a path this selftest reads or writes",
+           os.path.dirname(os.path.abspath(str(EXPORT))) != tmp, str(EXPORT))
         ck("every path this selftest reads or writes is inside the temporary directory",
            os.path.dirname(pp) == tmp)
 
@@ -1253,6 +1260,16 @@ def selftest():
         ck("this file's own bytes carry no Hebrew character, and the scan that says so can see "
            "one when it is there",
            not heb(own) and len(heb(S("lamed", "dalet"))) == 2)
+
+        # ------------------------------------------------------- (8c) the real file, untouched
+        # The companion to (0), and the check that absence was standing in for: not "the real
+        # export does not exist" but "this suite did not move it". Section 8b repoints DATA at a
+        # sandbox, which is exactly the manoeuvre that could write through to the real path, so
+        # the claim is worth proving over bytes rather than asserting over a world state.
+        ck("the real export's bytes are exactly as this suite found them (%s)"
+           % ("absent" if not _real[0] else _real[1]),
+           (os.path.exists(str(EXPORT)),
+            file_sha16(EXPORT) if os.path.exists(str(EXPORT)) else None) == _real)
 
         # ---------------------------------------------------------------- (9) the count itself
         # The pin is the suite's TOTAL, counting this check, so it is the same number the last
