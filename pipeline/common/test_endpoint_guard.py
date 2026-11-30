@@ -23,6 +23,17 @@ TWO DESIGN RULES, both paid for by earlier defects in this project.
    check appends its result, `main` asserts the recorded count equals the number registered,
    and prints UNRUN by name otherwise. Consider that assertion the suite's own null.
 
+THE HOSTED ROUTE, ADDED 2026-11-30. Four clauses of the instruction, each with a check
+that can go red: refused by default, the approval record, the key file outside every repo,
+and the key read at call time and never logged -- plus one asserting E and F stay closed
+through the new door. Two of them are proved by mutation rather than by example: `.git`
+appears above a key file that passed a moment earlier, so exactly one thing differs between
+the pass and the refusal; and CLOSED_ENDPOINTS is emptied to show the public-address
+requirement refuses E without the table's help, then restored. "Never logged" is checked
+structurally as well as by probe -- no `raise` anywhere in the module may reference the
+variables holding a key file's text -- because a probe can only show that the messages it
+happened to trigger were clean.
+
 WHAT THIS SUITE DOES NOT CLAIM. It makes no network connection and no model call: the only
 name it resolves for real is `localhost`, which is why that case is both the proof that real
 resolution runs and the proof that an unassigned machine is refused. It does not assert any
@@ -54,6 +65,21 @@ IPV4_IN_TEXT = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 CLOSED_E = "192.168.1.179"
 CLOSED_F = "192.168.1.188"
 CORPUS = "192.168.1.52"
+
+# The sanctioned hosted host, written down rather than taken from the table alone: a table
+# that lost its entry would make every hosted check below pass on an empty population, which
+# is a probe that misses reporting green. t_the_hosted_table_is_populated asserts the two
+# agree, and it is the first hosted check to run.
+HOSTED_HOST = "openrouter.ai"
+
+# A public address, used only as an answer from an injected resolver. Nothing connects to it;
+# it exists so the public-address requirement has a passing case as well as failing ones.
+PUBLIC_ADDR = "104.18.0.1"
+
+# Not keys. Written into temporary files so the checks can assert that no message, repr or
+# slot of a HostedRoute ever contains the value a key file held.
+SENTINEL = "BORN-TEST-NOT-A-KEY-0001"
+SENTINEL2 = "BORN-TEST-NOT-A-KEY-0002"
 
 
 def _raises(fn, exc, label):
@@ -464,7 +490,7 @@ LANE_CONSUMERS = (
 
 _LOCAL_TABLE = re.compile(
     r"^(FORBIDDEN_HOSTS|RETIRED_HOSTS|RESERVED|CLOSED_ENDPOINTS|REFUSED_DESTINATIONS"
-    r"|ALLOWED_ENDPOINTS)\s*(?::[^=]+)?=\s*[({\[]", re.M)
+    r"|ALLOWED_ENDPOINTS|HOSTED_ENDPOINTS)\s*(?::[^=]+)?=\s*[({\[]", re.M)
 
 
 def _consumer_state(rel, forbidden_tables):
@@ -631,6 +657,7 @@ def t_no_network_call_and_no_model_call_in_this_file():
     ALLOWED_IMPORTS = {
         "endpoint_guard",                                   # the module under test
         "os", "re", "sys", "traceback", "ast", "io", "tokenize", "ipaddress", "json",
+        "tempfile",
     }
     imports = []
     for node in ast.walk(tree):
@@ -652,6 +679,555 @@ def t_no_network_call_and_no_model_call_in_this_file():
                docstring_lines, comment_tokens))
 
 
+# ---------------------------------------------------------------------------
+# 9. The hosted route
+# ---------------------------------------------------------------------------
+
+def _public_resolver(host):
+    """An injected resolver answering with one public address. Resolves nothing for real."""
+    return [PUBLIC_ADDR]
+
+
+def _record_for(host):
+    return G.HOSTED_ENDPOINTS[host][2]
+
+
+def _write(path, text):
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    return path
+
+
+def t_the_hosted_table_is_populated():
+    """The population, asserted before anything is tested against it.
+
+    Every hosted check is keyed on HOSTED_HOST. An empty or renamed table would make them all
+    pass without testing anything -- the shape of a grep for a literal nobody checked is
+    present.
+    """
+    assert G.HOSTED_ENDPOINTS, (
+        "HOSTED_ENDPOINTS is empty, so every hosted check below would pass on nothing")
+    assert HOSTED_HOST in G.HOSTED_ENDPOINTS, (
+        "%s is no longer in HOSTED_ENDPOINTS (now: %s); these checks are about that host"
+        % (HOSTED_HOST, sorted(G.HOSTED_ENDPOINTS)))
+    ids = set(G.HOSTED_BY_ID)
+    assert ids == set(spec[0] for spec in G.HOSTED_ENDPOINTS.values()), (
+        "HOSTED_BY_ID and HOSTED_ENDPOINTS disagree about the id set")
+    collide = ids & set(G.ENDPOINTS_BY_ID)
+    assert not collide, (
+        "a hosted id collides with a gpu-servers.md id: %s -- a run header often records only "
+        "the id, and two id spaces that overlap make it ambiguous" % sorted(collide))
+    for host, (hid, base, record) in sorted(G.HOSTED_ENDPOINTS.items()):
+        assert len(hid) >= 4 and hid == hid.upper(), (
+            "hosted id %r is short enough to be confused with a gpu-servers.md id" % hid)
+        assert not IPV4_IN_TEXT.match(host), (
+            "a hosted entry is keyed on an address, %r -- hosted endpoints are named" % host)
+        assert base.startswith("https://"), "hosted base URL is not https: %r" % base
+        assert base.split("//", 1)[1].split("/", 1)[0] == host, (
+            "the base URL's host is not the key it is filed under: %r under %r" % (base, host))
+        assert record.startswith("docs/approvals/"), (
+            "the approval record is not under docs/approvals/: %r" % record)
+    return ("%d hosted endpoint(s), ids %s, disjoint from the %d gpu-servers.md ids"
+            % (len(G.HOSTED_ENDPOINTS), ", ".join(sorted(ids)), len(G.ENDPOINTS_BY_ID)))
+
+
+def t_the_approval_record_exists_and_is_about_its_host():
+    """The record is the sanction, so it must exist, and it must be about this destination.
+
+    It must name the host (which the module enforces at call time) and also the id and the
+    base URL, so that a reviewer reading only the record knows what was sanctioned without
+    having to hold the table in their head.
+    """
+    checked = []
+    for host, (hid, base, record) in sorted(G.HOSTED_ENDPOINTS.items()):
+        path = os.path.join(REPO, *record.split("/"))
+        assert os.path.isfile(path), (
+            "the approval record %s for %s is not in this repository (looked at %s) -- the "
+            "route is refused until it is, which is correct, but then this entry sanctions "
+            "nothing and should not be in the table" % (record, hid, path))
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+        assert text.strip(), "the approval record %s is empty" % record
+        for needed in (host, hid, base):
+            assert needed in text, (
+                "the approval record %s does not name %r, so it does not state what it "
+                "sanctions" % (record, needed))
+        checked.append("%s -> %s (%d bytes)" % (hid, record, len(text)))
+    return "; ".join(checked)
+
+
+def t_a_hosted_host_is_refused_through_the_lan_door():
+    """Refusal 0: by name, in every spelling, with no resolver call and no resolution claimed.
+
+    The message is the point of this refusal existing at all -- openrouter.ai already failed
+    here as "not an assigned endpoint", which is true and says nothing about the door that
+    does exist. So the assertions are about the message, plus one about the resolver: the
+    refusal must not call it, because a message that claims no lookup must make no lookup.
+    """
+    calls = []
+    prev = G.set_resolver(lambda h: calls.append(h) or ["192.168.1.169"])
+    try:
+        record = _record_for(HOSTED_HOST)
+        spellings = (HOSTED_HOST,
+                     "https://%s/api/v1" % HOSTED_HOST,
+                     "HTTPS://%s/API/V1" % HOSTED_HOST,
+                     "%s:443" % HOSTED_HOST,
+                     "https://user@%s/api/v1" % HOSTED_HOST)
+        for spelling in spellings:
+            e = _raises(lambda s=spelling: G.assert_endpoint_allowed(s),
+                        G.HostedEndpointError, "LAN door: %s" % spelling)
+            m = str(e)
+            assert "hosted_route(" in m, m
+            assert record in m, m
+            assert "resolves to" not in m, "the message claims a resolution: %s" % m
+            assert "Nothing was resolved for this refusal." in m, m
+        assert calls == [], (
+            "refusal 0 called the resolver %r, so its 'nothing was resolved' is false" % calls)
+        assert issubclass(G.HostedEndpointError, G.EndpointRefused), (
+            "a hosted refusal is not caught by the handlers that catch every other refusal")
+        # The other call families reach the same refusal, so no spelling is a way round it.
+        _raises(lambda: G.resolve_host(HOSTED_HOST, who="reextract"),
+                G.HostedEndpointError, "resolve_host")
+        _raises(lambda: G.resolve_ollama_base_url(HOSTED_HOST),
+                G.HostedEndpointError, "resolve_ollama_base_url")
+        os.environ["__BORNTEST_HOSTED__"] = "https://%s/api/v1" % HOSTED_HOST
+        try:
+            _raises(lambda: G.resolve_ollama_host(None, env_vars=("__BORNTEST_HOSTED__",)),
+                    G.HostedEndpointError, "env var")
+        finally:
+            del os.environ["__BORNTEST_HOSTED__"]
+    finally:
+        G.set_resolver(prev)
+    return ("%d spellings and 4 call paths refused at the LAN door, 0 resolver calls, every "
+            "message naming hosted_route and the approval record" % len(spellings))
+
+
+def t_a_hosted_id_is_refused_through_endpoint_for_id():
+    """A hosted id is not a LAN id. The refusal names the door that is."""
+    for hid in sorted(G.HOSTED_BY_ID):
+        for spelling in (hid, hid.lower(), "  %s  " % hid):
+            e = _raises(lambda s=spelling: G.endpoint_for_id(s),
+                        G.HostedEndpointError, "endpoint_for_id(%r)" % spelling)
+            assert "hosted_route(" in str(e), str(e)
+    # And the LAN ids are untouched: an unknown id is still a MissingEndpointError, not a
+    # hosted hint, so the new branch did not widen into the old one.
+    _raises(lambda: G.endpoint_for_id("Z9"), G.MissingEndpointError, "unknown id")
+    assert G.endpoint_for_id("D") == G.ENDPOINTS_BY_ID["D"]
+    return "every hosted id is refused by endpoint_for_id and pointed at hosted_route"
+
+
+def t_the_hosted_route_is_refused_by_default():
+    """Both halves of the sanction, or nothing. And the admitting case, so this is a gate.
+
+    The order matters and is asserted: an unsanctioned provider is refused with no key file
+    supplied at all, which is only possible because the destination is checked before
+    anything is read off disk.
+    """
+    prev = G.set_resolver(_public_resolver)
+    try:
+        record = _record_for(HOSTED_HOST)
+        _raises(lambda: G.hosted_route(""), G.MissingEndpointError, "empty endpoint")
+        _raises(lambda: G.hosted_route(None), G.MissingEndpointError, "None endpoint")
+
+        others = ("api.openai.com", "https://api.anthropic.com/v1", "example.com",
+                  "openrouter.ai.evil.test", "192.168.1.169")
+        for other in others:
+            e = _raises(lambda o=other: G.hosted_route(o, approval=record, key_file=None),
+                        G.HostedEndpointError, "unsanctioned provider %s" % other)
+            assert "allow-list" in str(e), str(e)
+
+        e = _raises(lambda: G.hosted_route(HOSTED_HOST, key_file=None),
+                    G.HostedApprovalError, "no approval named")
+        assert record in str(e), str(e)
+        e = _raises(lambda: G.hosted_route(HOSTED_HOST, approval="docs/approvals/i-wrote-it.md",
+                                           key_file=None),
+                    G.HostedApprovalError, "wrong approval named")
+        assert "i-wrote-it" in str(e) and record in str(e), str(e)
+        e = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=None),
+                    G.HostedKeyFileError, "no key file named")
+        assert "outside every git working tree" in str(e), str(e)
+
+        # The approval record's content is load-bearing, both directions. _REPO_ROOT is
+        # redirected to a temporary tree so the real record is never written to.
+        import tempfile
+        saved_root = G._REPO_ROOT
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                G._REPO_ROOT = d
+                os.makedirs(os.path.join(d, "docs", "approvals"))
+                target = os.path.join(d, *record.split("/"))
+                kp = _write(os.path.join(d, "k.txt"), SENTINEL + "\n")
+                assert G._git_working_tree_above(kp) is None, (
+                    "the temporary directory is inside a checkout; this check cannot run here")
+                _write(target, "")
+                e = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=kp),
+                            G.HostedApprovalError, "empty record")
+                assert "empty" in str(e), str(e)
+                _write(target, "approved: some other provider entirely\n")
+                e = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=kp),
+                            G.HostedApprovalError, "record not about this host")
+                assert "does not name" in str(e), str(e)
+                _write(target, "approved: %s, see the real record\n" % HOSTED_HOST)
+                r = G.hosted_route(HOSTED_HOST, approval=record, key_file=kp)
+                assert r.host == HOSTED_HOST and r.approval == record
+        finally:
+            G._REPO_ROOT = saved_root
+        assert G._REPO_ROOT == saved_root
+
+        # And the real thing, against the real record in this repository.
+        with tempfile.TemporaryDirectory() as d:
+            kp = _write(os.path.join(d, "openrouter.key"), SENTINEL + "\n")
+            r = G.hosted_route(HOSTED_HOST, approval=record, key_file=kp,
+                               purpose="the born-test")
+            assert r.endpoint_id == G.HOSTED_ENDPOINTS[HOSTED_HOST][0]
+            assert r.base_url == G.HOSTED_ENDPOINTS[HOSTED_HOST][1]
+            assert r.read_key() == SENTINEL
+    finally:
+        G.set_resolver(prev)
+    return ("refused with no provider, with %d unsanctioned providers, with no approval, with "
+            "the wrong approval, with an empty or off-subject record, and with no key file; "
+            "admitted once all of it checks out" % len(others))
+
+
+def t_the_key_file_must_be_outside_every_git_working_tree():
+    """Proved by mutation: `.git` appears above a file that passed a moment earlier.
+
+    One bit differs between the pass and the refusal, so the refusal is attributable to
+    containment and not to anything else about the file. Both forms of `.git` are tested --
+    a directory, as in a clone, and a FILE, as in a linked worktree -- because a key inside
+    a worktree is exactly as publishable as one inside a clone.
+    """
+    import tempfile
+    prev = G.set_resolver(_public_resolver)
+    record = _record_for(HOSTED_HOST)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            sub_dir = os.path.join(d, "keys", "deeper")
+            os.makedirs(sub_dir)
+            kp = _write(os.path.join(sub_dir, "openrouter.key"), SENTINEL + "\n")
+            route = G.hosted_route(HOSTED_HOST, approval=record, key_file=kp)
+            assert route.read_key() == SENTINEL, "the admitting case does not admit"
+
+            git_dir = os.path.join(d, ".git")
+            os.makedirs(git_dir)
+            e = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=kp),
+                        G.HostedKeyFileError, ".git directory two levels above")
+            assert "inside a git working tree" in str(e), str(e)
+            # The route built BEFORE the mutation must also refuse now: read_key re-checks,
+            # so a key file that moves into a checkout after routing fails at use.
+            e2 = _raises(route.read_key, G.HostedKeyFileError, "read_key after .git appeared")
+            assert "inside a git working tree" in str(e2), str(e2)
+            os.rmdir(git_dir)
+            assert route.read_key() == SENTINEL, "removing .git did not restore the pass"
+
+            _write(os.path.join(d, ".git"), "gitdir: /somewhere/else\n")
+            e3 = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=kp),
+                         G.HostedKeyFileError, ".git file (worktree form)")
+            assert "inside a git working tree" in str(e3), str(e3)
+
+        # This checkout itself, which is a linked worktree, so its root holds a .git FILE.
+        # The path does not exist, and the refusal is still the containment one: containment
+        # is checked before existence, so a nonexistent path inside a repo reports the real
+        # problem instead of sending the operator to create the file there.
+        inside = os.path.join(REPO, "openrouter.key")
+        assert not os.path.exists(inside), "a key file is sitting in this checkout: %s" % inside
+        e4 = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=inside),
+                     G.HostedKeyFileError, "a path inside this checkout")
+        assert "inside a git working tree" in str(e4), str(e4)
+        assert "does not exist" not in str(e4), (
+            "containment is being checked after existence: %s" % e4)
+        # And the deepest file in this checkout, to show the walk is not depth-one.
+        deep = os.path.join(REPO, "pipeline", "common", "openrouter.key")
+        e5 = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=deep),
+                     G.HostedKeyFileError, "a deep path inside this checkout")
+        assert "inside a git working tree" in str(e5), str(e5)
+    finally:
+        G.set_resolver(prev)
+    return ("a key file is refused by a .git directory or a .git file anywhere above it, at "
+            "routing time and again at read_key; the same file passes when it is not")
+
+
+def t_the_key_file_must_be_shaped_like_a_key():
+    """The misshapen cases, and not one of their messages contains the value."""
+    import tempfile
+    prev = G.set_resolver(_public_resolver)
+    record = _record_for(HOSTED_HOST)
+    messages = []
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            def refused(name, content, label, mode="w"):
+                p = os.path.join(d, name)
+                if content is not None:
+                    _write(p, content)
+                e = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=p),
+                            G.HostedKeyFileError, label)
+                messages.append((label, str(e)))
+                return str(e)
+
+            e = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record,
+                                               key_file="openrouter.key"),
+                        G.HostedKeyFileError, "relative path")
+            messages.append(("relative", str(e)))
+            assert "relative path" in str(e), str(e)
+
+            m = refused("absent.key", None, "absent")
+            assert "does not exist" in m, m
+            m = refused("empty.key", "", "empty")
+            assert "0 bytes" in m, m
+            m = refused("blank.key", "   \n\n", "whitespace only")
+            assert "whitespace and no key" in m, m
+            m = refused("dump.key", "line one\nline two\n", "multi-line")
+            assert "whitespace inside its value" in m, m
+            m = refused("env.key", "OPENROUTER_API_KEY=%s\n" % SENTINEL, "one-line env file")
+            assert "NAME=value" in m, m
+            m = refused("big.key", "x" * (G.MAX_KEY_FILE_BYTES + 1), "over the cap")
+            assert "over the" in m and str(G.MAX_KEY_FILE_BYTES) in m, m
+
+            p = os.path.join(d, "dir.key")
+            os.makedirs(p)
+            e = _raises(lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=p),
+                        G.HostedKeyFileError, "a directory")
+            messages.append(("directory", str(e)))
+
+            # The admitting shapes: a bare key, with and without a trailing newline, and one
+            # at exactly the cap. A rule that refuses everything is not a shape check.
+            for name, content in (("a.key", SENTINEL), ("b.key", SENTINEL + "\n"),
+                                  ("c.key", "  %s  \n" % SENTINEL),
+                                  ("d.key", "y" * G.MAX_KEY_FILE_BYTES)):
+                p = _write(os.path.join(d, name), content)
+                r = G.hosted_route(HOSTED_HOST, approval=record, key_file=p)
+                assert r.read_key() == content.strip(), name
+
+        for label, m in messages:
+            assert SENTINEL not in m, "the %s refusal contains the key file's value: %s" % (
+                label, m)
+    finally:
+        G.set_resolver(prev)
+    return ("%d misshapen key files refused and 4 well-shaped ones admitted; no refusal "
+            "message contains the value" % len(messages))
+
+
+def t_the_key_is_read_at_call_time_and_is_not_stored():
+    """The object holds no key, and read_key reads the file each time it is called."""
+    import tempfile
+    prev = G.set_resolver(_public_resolver)
+    record = _record_for(HOSTED_HOST)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            kp = _write(os.path.join(d, "openrouter.key"), SENTINEL + "\n")
+            r = G.hosted_route(HOSTED_HOST, approval=record, key_file=kp)
+
+            # Not stored, and structurally unable to be.
+            try:
+                vars(r)
+                raise AssertionError(
+                    "HostedRoute has a __dict__, so a key can be attached to it and will then "
+                    "appear in vars(), a pickle and a frame dump")
+            except TypeError:
+                pass
+            for attr in ("api_key", "key", "token", "secret", "_api_key"):
+                assert not hasattr(r, attr), "HostedRoute carries a %s attribute" % attr
+            for slot in r.__slots__:
+                assert SENTINEL not in str(getattr(r, slot)), slot
+
+            # Not logged, through every path a value reaches a log by.
+            for rendered in (repr(r), str(r), "%s" % r, "{}".format(r), "%r" % r):
+                assert SENTINEL not in rendered, "a rendering of HostedRoute leaks the key"
+                assert "not stored" in rendered, rendered
+
+            # Read at call time: the file changes, and so does the next read.
+            assert r.read_key() == SENTINEL
+            _write(kp, SENTINEL2 + "\n")
+            assert r.read_key() == SENTINEL2, (
+                "read_key returned a cached value, so the key is not read at call time")
+
+            # And a key file that stops checking out fails loud rather than returning stale.
+            _write(kp, "")
+            e = _raises(r.read_key, G.HostedKeyFileError, "emptied key file")
+            assert SENTINEL not in str(e) and SENTINEL2 not in str(e)
+    finally:
+        G.set_resolver(prev)
+    return ("HostedRoute has no __dict__ and no key attribute; 5 renderings leak nothing; "
+            "read_key re-reads the file and refuses when it stops checking out")
+
+
+def t_no_raise_in_the_guard_names_the_variables_holding_a_file():
+    """Structural, because a probe only shows the messages it happened to trigger were clean.
+
+    This check has already earned its place: on first run it fired on `endpoint_for_id`,
+    which held an endpoint ID in a local called `key` and interpolated it into a refusal.
+    That was not a leak -- an id is not a secret -- but it was the end of the check being
+    mechanical, so the local was renamed and the three names were reserved in the module.
+    The second half of this check enforces that reservation.
+
+    Every `raise` in the module, from the parse tree: none may reference the local names that
+    hold a key file's text or an approval record's text. A message that interpolated one
+    would put the file into a log, a traceback and whatever collects them, and there is no
+    amount of care at each raise site that makes that unnecessary to check.
+    """
+    import ast
+    path = os.path.abspath(G.__file__)
+    with open(path, "r", encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+
+    raises = [n for n in ast.walk(tree) if isinstance(n, ast.Raise)]
+    assert len(raises) > 15, (
+        "the raise population collapsed to %d; this check would be asserting over nothing"
+        % len(raises))
+    FORBIDDEN = {"key", "raw", "text"}
+    offenders = []
+    for r in raises:
+        for n in ast.walk(r):
+            if isinstance(n, ast.Name) and n.id in FORBIDDEN:
+                offenders.append((r.lineno, n.id))
+    assert not offenders, (
+        "a raise references a variable holding a file's contents: %s"
+        % ", ".join("line %d names %r" % o for o in offenders))
+
+    # The reservation that keeps the assertion above mechanical rather than lucky: a function
+    # may BIND these names only if it reads a file, because that is what they mean. Without
+    # it, the first function to borrow `key` for something harmless -- endpoint_for_id did,
+    # for an endpoint id, and this check is what found it -- turns the raise check into a
+    # judgement with an exemption list, and reports a leak where there is none.
+    #
+    # Membership is DERIVED, from whether the function calls open(), and not listed. A list
+    # of two reader names would be satisfied by the third reader adding itself to the list,
+    # which is not the same as being a reader; the derived rule holds for a function this
+    # check has never seen. The protecting half is unchanged either way: the raise scan above
+    # covers every raise in the module, readers included.
+    def _opens_a_file(fn):
+        # Both spellings: a bare open() and io.open(), which is what this module uses. The
+        # assertion below that _read_key_file is in the derived set is what caught the first
+        # version of this predicate matching only the bare Name and deriving an EMPTY reader
+        # set -- at which point the binder rule would have refused the readers themselves.
+        for n in ast.walk(fn):
+            if not isinstance(n, ast.Call):
+                continue
+            f = n.func
+            if isinstance(f, ast.Name) and f.id == "open":
+                return True
+            if isinstance(f, ast.Attribute) and f.attr == "open":
+                return True
+        return False
+
+    functions = [n for n in ast.walk(tree)
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    readers = sorted(fn.name for fn in functions if _opens_a_file(fn))
+    assert "_read_key_file" in readers, (
+        "_read_key_file does not call open(), so the derived reader set is wrong: %s" % readers)
+    assert len(readers) <= 3, (
+        "%d functions in the guard read files (%s). The guard reads two: a key file and an "
+        "approval record. A third reader is a design change and should be looked at, not "
+        "waved through by this check." % (len(readers), ", ".join(readers)))
+
+    borrowers = []
+    for fn in functions:
+        if _opens_a_file(fn):
+            continue
+        for n in ast.walk(fn):
+            bound = []
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                bound = [n.id]
+            elif isinstance(n, ast.arg):
+                bound = [n.arg]
+            for name in bound:
+                if name in FORBIDDEN:
+                    borrowers.append((fn.name, n.lineno, name))
+    assert not borrowers, (
+        "a function that reads no file binds a reserved name, so `key`/`raw`/`text` no longer "
+        "mean the contents of a file everywhere in this module and the raise check above "
+        "cannot be mechanical: %s. Rename the local -- these names belong to the functions "
+        "that read files (%s)."
+        % (", ".join("%s() line %d binds %r" % b for b in borrowers), ", ".join(readers)))
+
+    fns = [n for n in ast.walk(tree)
+           if isinstance(n, ast.FunctionDef) and n.name == "_read_key_file"]
+    assert len(fns) == 1, "_read_key_file is not in the module under test"
+    inner = [n for n in ast.walk(fns[0]) if isinstance(n, ast.Raise)]
+    assert len(inner) >= 8, "_read_key_file raises only %d times" % len(inner)
+    returns = [n for n in ast.walk(fns[0]) if isinstance(n, ast.Return)]
+    assert len(returns) == 1 and isinstance(returns[0].value, ast.Name), (
+        "_read_key_file has %d returns; the key must leave by exactly one" % len(returns))
+    assert returns[0].value.id == "key", returns[0].value.id
+    return ("%d raises in the module reference none of %s, and "
+            "no function that reads no file binds them; _read_key_file raises %d times and "
+            "returns the key from exactly one place"
+            % (len(raises), "/".join(sorted(FORBIDDEN)), len(inner)))
+
+
+def t_e_and_f_stay_closed_through_the_hosted_door():
+    """The clause "E and F stay closed", on the new door, twice over.
+
+    First by the tables, with their citation. Then by construction: with CLOSED_ENDPOINTS
+    emptied, E is STILL refused, because a hosted endpoint must resolve to public addresses
+    only and E is a private address. The second part is the one that does not depend on the
+    table being complete, and it is why the requirement is phrased as "public only" rather
+    than as another refusal list.
+    """
+    import tempfile
+    record = _record_for(HOSTED_HOST)
+    in_tables = (set(G.ALLOWED_ENDPOINTS) | set(G.CLOSED_ENDPOINTS)
+                 | set(G.REFUSED_DESTINATIONS))
+    with tempfile.TemporaryDirectory() as d:
+        kp = _write(os.path.join(d, "openrouter.key"), SENTINEL + "\n")
+
+        def route(answers):
+            prev = G.set_resolver(lambda h, a=answers: list(a))
+            try:
+                return G.hosted_route(HOSTED_HOST, approval=record, key_file=kp)
+            finally:
+                G.set_resolver(prev)
+
+        for closed in (CLOSED_E, CLOSED_F):
+            e = _raises(lambda c=closed: route([c]), G.ClosedEndpointError,
+                        "hosted name -> %s" % closed)
+            m = str(e)
+            assert closed in m and G.CLOSED_ENDPOINTS[closed] in m, m
+            assert "gpu-servers.md" in m, "the closed refusal lost its citation: %s" % m
+            for ip in IPV4_IN_TEXT.findall(m):
+                assert ip in in_tables or ip == closed, (
+                    "a hosted refusal names %s, which is in no table and was not supplied: %s"
+                    % (ip, m))
+
+        e = _raises(lambda: route([CORPUS]), G.RefusedDestinationError, "hosted name -> corpus")
+        assert "production corpus" in str(e).lower(), str(e)
+
+        # One closed address anywhere in the set refuses it, as on the LAN door.
+        e = _raises(lambda: route([PUBLIC_ADDR, CLOSED_E]), G.ClosedEndpointError,
+                    "round-robin with one closed address")
+        assert CLOSED_E in str(e), str(e)
+
+        # Not refused by name, but not public either.
+        for addr, why in ((CLOSED_E, "is_private"), ("10.0.0.5", "is_private"),
+                          ("127.0.0.1", "is_loopback"), ("169.254.1.1", "is_link_local"),
+                          ("224.0.0.1", "is_multicast"), ("0.0.0.0", "is_unspecified")):
+            if addr in G.CLOSED_ENDPOINTS or addr in G.REFUSED_DESTINATIONS:
+                continue
+            e = _raises(lambda a=addr: route([a]), G.HostedEndpointError,
+                        "hosted name -> %s" % addr)
+            assert why in str(e), "%s was refused but not as %s: %s" % (addr, why, e)
+
+        # By construction. The table is emptied, E is still refused, and it is restored.
+        saved = G.CLOSED_ENDPOINTS
+        try:
+            G.CLOSED_ENDPOINTS = {}
+            e = _raises(lambda: route([CLOSED_E]), G.HostedEndpointError,
+                        "E with the closed table emptied")
+            assert "is_private" in str(e), str(e)
+        finally:
+            G.CLOSED_ENDPOINTS = saved
+        assert G.CLOSED_ENDPOINTS is saved, "the closed table was not restored"
+        assert set(G.CLOSED_ENDPOINTS) == {CLOSED_E, CLOSED_F}, sorted(G.CLOSED_ENDPOINTS)
+        _raises(lambda: route([CLOSED_E]), G.ClosedEndpointError, "E again, table restored")
+
+        # And the admitting case still admits, so none of the above is a blanket refusal.
+        r = route([PUBLIC_ADDR])
+        assert r.read_key() == SENTINEL
+    return ("E and F refused through the hosted door by the table with its citation, and "
+            "still refused with the table emptied because they are private addresses; "
+            "6 non-public forms refused by property; a public address admits")
+
+
 CHECKS = (
     t_the_closed_pair_is_refused_in_every_spelling,
     t_there_is_no_force_flag,
@@ -671,6 +1247,16 @@ CHECKS = (
     t_an_env_var_cannot_smuggle_a_closed_endpoint,
     t_each_lane_consumer_is_a_reexport_or_absent,
     t_this_module_is_the_only_guard_on_this_branch,
+    t_the_hosted_table_is_populated,
+    t_the_approval_record_exists_and_is_about_its_host,
+    t_a_hosted_host_is_refused_through_the_lan_door,
+    t_a_hosted_id_is_refused_through_endpoint_for_id,
+    t_the_hosted_route_is_refused_by_default,
+    t_the_key_file_must_be_outside_every_git_working_tree,
+    t_the_key_file_must_be_shaped_like_a_key,
+    t_the_key_is_read_at_call_time_and_is_not_stored,
+    t_no_raise_in_the_guard_names_the_variables_holding_a_file,
+    t_e_and_f_stay_closed_through_the_hosted_door,
     t_no_network_call_and_no_model_call_in_this_file,
 )
 
