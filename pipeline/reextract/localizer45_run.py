@@ -182,6 +182,18 @@ PROMPT = (
 
 CHECKS = 0
 
+#: Checks a SEND runs that a dry run does not -- ZERO, and that is a property the two
+#: mode-branching gates now assert about themselves rather than a hope.  It was 1: the disclosure
+#: gate required two things of a send (the ride record, and an approver named on the new-pixel
+#: record) and reported the pair in a single dry line, so the pre-call count was mode-dependent
+#: and every dry run's printed pin was structurally one short of what a send produces.  The first
+#: paid send ever attempted died on exactly that ("486 and the pin says 485") and sent nothing.
+#: Deriving the printed pin by adding 1 would have fixed the number while leaving the pin
+#: unverifiable by any mode that does not spend money; making the gate report one line per
+#: precondition instead removes the asymmetry, so a dry run's own count IS the send's count and
+#: the pin a dry run prints is a number a cheap run has already produced.
+SEND_ONLY_CHECKS = 0
+
 
 def chk(cond, msg):
     u"""Every assertion in this run goes through here, so the counter is live and the pin can bite."""
@@ -506,10 +518,18 @@ def gate_disclosure(dry, rows):
             % (CTRL_APPROVAL.name, rec.get("approves_attempts"), ATTEMPT))
         state.update(approval=CTRL_APPROVAL.name, by=rec.get("by"), on=rec.get("on"))
 
+    _before = CHECKS
     if dry:
-        chk(True, "disclosure gate evaluated (dry: reported, not fatal): new-pixel record=%r, "
-                  "ride record=%r, %d of %d riding crops hash-equal to the approved sheet"
-                  % (state["approval"], state["ride_approval"], n, len(clean)))
+        # TWO reported lines, one for each thing a send REQUIRES, so this gate spends the same
+        # number of checks either way.  A single combined line made the pre-call count
+        # mode-dependent, which made the dry run's printed pin unusable for the send it was
+        # printed for.  Reporting the two propositions separately is also the better dry run:
+        # each precondition is named with its own answer instead of being summarised.
+        chk(True, "disclosure (dry: reported, not fatal): the 41 ride on %r, present=%s, %d of %d "
+                  "riding crops hash-equal to the approved sheet"
+                  % (RIDE_APPROVAL.name, RIDE_APPROVAL.exists(), n, len(clean)))
+        chk(True, "disclosure (dry: reported, not fatal): new-pixel record=%r, approver=%r"
+                  % (state["approval"], state.get("by")))
     else:
         chk(RIDE_APPROVAL.exists(),
             "NOT APPROVED: the 41 ride on an earlier approval and %s is not on disk.  The ride is "
@@ -524,6 +544,19 @@ def gate_disclosure(dry, rows):
             "%d, by, on.  Chris approves the crops on what they SHOW."
             % (CTRL_APPROVAL.name, CTRL_SHEET.name, CTRL_SHEET_RULED, CTRL_SHEET_RULED,
                state["controls_sheet_bytes_sha16"], CUT, ATTEMPT))
+    # THIS is where the pre-call count USED to differ by mode, and it was the only place it did: a
+    # send spent two checks here where a dry run spent one.  So the pin a dry run printed was
+    # always one short of what a send produces, and the first send ever attempted died on its own
+    # pin ("486 and the pin says 485") having sent nothing.  The pin was right to bite -- a count
+    # it cannot produce is not a weak pin -- but the number it told me to use was advice about a
+    # different mode.  The dry branch now reports one line per precondition, matching the send's
+    # two checks one for one, so the count is mode-independent and this assertion is what says so.
+    # It is deliberately NOT written as `1 if dry else 2`: that form would let the asymmetry back
+    # in by agreeing with it.
+    chk(CHECKS - _before == 2 + SEND_ONLY_CHECKS,
+        "the disclosure gate spent %d checks in %s mode, not %d -- it is the gate that used to be "
+        "mode-asymmetric, and SEND_ONLY_CHECKS=%d is the claim that it no longer is"
+        % (CHECKS - _before, "dry" if dry else "send", 2 + SEND_ONLY_CHECKS, SEND_ONLY_CHECKS))
     return state
 
 def gate_sitting2(dry):
@@ -564,6 +597,7 @@ def gate_sitting2(dry):
             "%s describes a layer whose bytes are %s, but %s on disk hashes to %s -- the manifest "
             "and the layer are not the same document"
             % (mans[0].name, want_bytes, lay_name, state["layer_bytes_sha16"]))
+    _before = CHECKS
     if dry:
         chk(True, "sitting-2 gate evaluated (dry: reported, not fatal): manifest=%r"
                   % state["manifest"])
@@ -572,6 +606,15 @@ def gate_sitting2(dry):
             "the second sitting is not ingested: no %s*.json in %s.  Chris's condition for this "
             "spend, and the honest order -- the sitting's verdicts change which spans carry a "
             "signed string." % (SITTING2_MANIFEST_PREFIX, A))
+    # This gate is SYMMETRIC -- one check either way -- which is the same claim SEND_ONLY_CHECKS=0
+    # makes about the pre-call path as a whole.  It is a claim about THIS branch too, so it is
+    # enforced here and not only at the disclosure gate: if a send-only check is ever added below,
+    # this fires rather than the next paid run dying on its pin after the dry run told it a number
+    # no send can produce.
+    chk(CHECKS - _before == 1 + SEND_ONLY_CHECKS,
+        "the sitting-2 gate spent %d checks in %s mode, not %d; both mode-branching gates must "
+        "spend the same in either mode or a dry run's printed pin is not a pin a send can meet"
+        % (CHECKS - _before, "dry" if dry else "send", 1 + SEND_ONLY_CHECKS))
     return state
 
 
@@ -1550,7 +1593,11 @@ def main():
     if a.dry_run:
         print("")
         print("DRY RUN: nothing was sent and nothing was written.")
-        print("  pin this for the paid pass:  --send --expect-checks %d" % precall_checks)
+        print("  pin this for the paid pass:  --send --expect-checks %d"
+              % (precall_checks + SEND_ONLY_CHECKS))
+        print("     (%d here + %d a send runs that this did not: the pre-call count is "
+              "mode-independent, asserted in both gates that branch on it)"
+              % (precall_checks, SEND_ONLY_CHECKS))
         print("  payload identity to compare: --expect-payload-digest %s" % facts["payload_identity"])
         return 0
 
