@@ -74,7 +74,15 @@ import send_refusal as SR  # noqa: E402
 import write_scope as WS  # noqa: E402
 
 A = Path(str(diag.DATA))
-LOCK_SHA = "bf942e009e51c71e"
+#: SUPERSEDED 2026-11-30: bf942e009e51c71e -> a86bb34963bc2183.  The predecessor is still on disk
+#: and is still the lock the two diagnostic records of 2026-11-30 name, because it is the lock that
+#: was in force when they were taken.  Exactly two registered numbers moved -- run.max_tokens
+#: 700 -> 1150 and cost.ceiling_usd $0.72 -> $1.12 -- and the new lock's `supersedes` block says so,
+#: cites the two measurements and quotes Chris's approval.  The population digest is the SAME
+#: (93c398cd1c1d2267), so this is a re-run of the same draw at a corrected cap, attempt still 1, and
+#: not a different question.  The cap change moves every request digest: the payload identity is no
+#: longer 76a1714a15d3001b, and a dry run reads the new one.
+LOCK_SHA = "a86bb34963bc2183"
 LOCK_PATH = A / ("PREDICTIONS_localizer45_%s.json" % LOCK_SHA)
 CLEAN_SHEET = A / LOCK.SHEET41
 CLEAN_SHEET_BYTES_SHA = LOCK.SHEET41_SHA

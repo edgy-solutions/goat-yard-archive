@@ -55,7 +55,16 @@ CONTROL = ("p257:n3", "p399:n5", "p426:n1", "p677:n13")
 # different population under this lock's numbers.
 PINNED_DIGEST = "93c398cd1c1d2267"     # measured 2026-11-22 by --pin over the 45 realized crops
 
-MAX_TOKENS_PINNED = 700                    # this draw, not S.MAX_TOKENS (1200); see `cost` below
+# DERIVED 2026-11-30, not chosen: the largest naturally-stopping opus completion ever measured on
+# these crops with this prompt is 552 (run 501ab577a18a6785, n=45), so twice that is 1104; the two
+# measurement calls of CAPMEASURE_localizer45_723938a75e01a148 stopped at 217 and 227.  1150 clears
+# the doubled maximum and stays strictly under the sender default S.MAX_TOKENS (1200), which
+# `run_params` requires.  It was 700, and on the very first call of the first paid attempt 700 was a
+# content bound: the model spent all 700 on the `reason` field, the JSON never closed, and the reply
+# was correctly refused as `unparsed` (CAPDIAG_localizer45_928b65f4c105d63a).  Raising the cap costs
+# nothing per call -- a reply is billed for the tokens it emits, not for the cap -- it raises only
+# the bound, which is restated under `cost` and was approved by Chris on 2026-11-30.
+MAX_TOKENS_PINNED = 1150                   # this draw, not S.MAX_TOKENS (1200); see `cost` below
 
 
 def population():
@@ -104,15 +113,61 @@ def population_digest():
 def body(pop_digest, n_clean, n_control):
     return {
         "lock": "localizer draw, attempt 1: is the stored box on the Hebrew at all?",
-        "written": "2026-11-22",
+        "written": "2026-11-30",
+        "first_written": "2026-11-22",
         "by": "Lane B / session 50612c81",
+
+        # ------------------------------------------------------------------ what this revises
+        "supersedes": {
+            "lock_self_sha16": "bf942e009e51c71e",
+            "that_lock_was_written": "2026-11-22",
+            "why": "attempt 1 aborted at the head of the opus arm before any item was measured: "
+                   "the first call's reply spent the whole 700-token cap on the `reason` field, so "
+                   "the JSON never closed and the reply was refused as `unparsed`.  The lock's own "
+                   "sentence anticipated it -- `the cap is a cost bound, and F6 fires if it turns "
+                   "out to be a content bound too` -- and it turned out to be both.",
+            "what_changed": "exactly two registered numbers and the prose that states them: "
+                            "run.max_tokens 700 -> 1150, and cost.ceiling_usd $0.72 -> $1.12 "
+                            "(its own arithmetic at the new cap), plus a restated expectation and "
+                            "this block.  Nothing else.",
+            "what_did_not_change": "the population and its digest (93c398cd1c1d2267, same 45 "
+                                   "crops, byte-identical), the arms, the bare-only channel, one "
+                                   "draw per item, 90 calls, the question, the decision rule, "
+                                   "every prediction and every falsifier F1-F6.  So a run under "
+                                   "this lock is comparable with everything the old lock measured "
+                                   "except the token bound.",
+            "evidence": [
+                "CAPDIAG_localizer45_928b65f4c105d63a.json -- the discarded head reply, read back "
+                "by one call: finish_reason length, 700 completion tokens, truncated JSON.",
+                "CAPMEASURE_localizer45_723938a75e01a148.json -- two calls at cap 1200 by a stated "
+                "rule (the head, plus the next clean span after it): both stopped naturally at 217 "
+                "and 227 tokens, $0.005596 and $0.005896.  So 700 was not the length the task "
+                "wants; the head's own payload stopped at 217 when it was not boxed in.",
+            ],
+            "approved": "Chris, 2026-11-30: `Measure, then state the cap: approved.  After the "
+                        "measurement, rerun from the top at the cap it supports.  Spend approved "
+                        "in advance up to $1.50 total for the 45-span run, the measurement calls "
+                        "and the $0.031 already spent included.  Register the recomputed ceiling "
+                        "in the lock before the rerun.  If the measured cap would push the run "
+                        "past $1.50, stop and report instead.`",
+            "attempt_is_still_1": "the draw has produced no measurement, so no attempt has been "
+                                  "spent.  The sender asserts attempt 1 and that is still true; "
+                                  "what is revised is the lock, and the revision is this block.",
+        },
         "page_convention": "FILE pages (printed = file - 88)",
         "hash_rule":
             "sha256[:16] over the UTF-8 bytes of this record serialised with ensure_ascii=False, "
             "sort_keys=True, separators=(\",\",\":\"), with the self_sha16 field absent.  Stated "
             "here so the recipe can be re-implemented from the record alone; GATE 0S re-implements "
             "it and refuses a run whose lock does not recompute.",
-        "spend_at_write_time": "none; this module writes a file and makes no outbound call",
+        "spend_at_write_time":
+            "this module writes a file and makes no outbound call.  The DRAW, however, is no "
+            "longer at zero: $0.0421 has been spent and nothing was measured -- about $0.0153 on "
+            "the faulted head call of attempt 1 (billed, and its record discarded by the "
+            "write-nothing rule, so the figure is this call's identical twin rather than a "
+            "recorded number), $0.015256 on the diagnostic that read that reply back, and "
+            "$0.011492 on the two cap measurements.  That $0.0421 counts against the $1.50 Chris "
+            "approved, which leaves $1.4579 for the rerun against a registered ceiling of $1.12.",
 
         "run": {
             "attempt": 1,
@@ -382,20 +437,53 @@ def body(pop_digest, n_clean, n_control):
                     "usd_mean_per_call": 0.000085, "usd_max_per_call": 0.000112,
                     "usd_total": 0.003813},
             },
-            "expected_usd": 0.145,
+            "measured_2026_11_30_at_cap_1200": {
+                "anthropic/claude-opus-5.5": {
+                    "n": 2, "spans": ["p133:n5", "p233:n4"],
+                    "completion_tokens": [217, 227], "finish_reason": ["stop", "stop"],
+                    "usd_per_call": [0.005596, 0.005896],
+                    "record": "CAPMEASURE_localizer45_723938a75e01a148.json"},
+                "what_it_says":
+                    "opus is about three times as verbose on these crops as it was in the basis "
+                    "run (217 and 227 against a median of 68) and about twice as dear per call "
+                    "($0.0057 against $0.0031), at temperature 0 on byte-identical crops with an "
+                    "unchanged prompt.  What moved is on the serving side.  n is 2: this is the "
+                    "basis of an expectation, not a rate.",
+            },
+            "expected_usd": 0.26,
             "expected_is":
-                "the measured total of the same 90 bare calls ($0.144141).  The prompt is shorter "
-                "than the classify prompt and the answer shape is smaller, so this is an upper "
-                "estimate of the expected case rather than a central one.",
-            "ceiling_usd": 0.72,
+                "45 opus calls at the $0.005746 mean of the two 2026-11-30 measurement calls "
+                "($0.2586) plus qwen's measured $0.0038, which is $0.2624.  The basis run's own "
+                "total over the same 90 calls was $0.144141 and is now the LOWER of the two "
+                "estimates rather than the live one.  n=2 for the opus mean: this is an "
+                "expectation with a thin basis, and it is not a bound.",
+            "ceiling_usd": 1.12,
             "ceiling_is":
                 "every opus call running to the pinned cap: 45 x (442 prompt x $4e-6 + %d "
-                "completion x $2e-5) + qwen's measured $0.0038.  Reported because an expected "
-                "value is not a bound, and because the sender's default cap of %d would put that "
-                "bound at about $1.2." % (MAX_TOKENS_PINNED, S.MAX_TOKENS),
-            "why_the_cap_is_lowered":
-                "the answer is a flag, a short consonant string and one line of reason.  The cap "
-                "is a cost bound, and F6 fires if it turns out to be a content bound too.",
+                "completion x $2e-5) + qwen's measured $0.0038, which is $1.1184.  Registered at "
+                "$1.12, so the sender's independent recompute has to come out at or under the "
+                "registered number rather than equal to it by construction.  Reported because an "
+                "expected value is not a bound." % MAX_TOKENS_PINNED,
+            "ceiling_against_the_approval":
+                "$1.12 registered + $0.0421 already spent = $1.1621 committed against the $1.50 "
+                "Chris approved on 2026-11-30, leaving $0.3379.  The bound is what is checked "
+                "against the approval, not the expectation: a budget met only in the expected case "
+                "is not met.",
+            "why_this_cap":
+                "the answer is a flag, a short consonant string and one line of reason, and 700 "
+                "was set as a cost bound on that shape.  On the first paid call it was a CONTENT "
+                "bound as well -- the whole 700 went into `reason`, the JSON never closed, and the "
+                "reply was refused as `unparsed`.  The cap is now derived: twice the largest "
+                "naturally-stopping completion ever measured here (552 -> 1104), rounded up to "
+                "1150, which is strictly under the sender default of %d as `run_params` requires. "
+                " F6 is unchanged and still fires if more than 2 calls finish on this cap; if it "
+                "does, the cap is wrong again and the remedy is another measurement, not another "
+                "round number." % S.MAX_TOKENS,
+            "what_the_cap_does_not_buy":
+                "a truncated reply is still refused, and must be: the verdict and the consonants "
+                "arrive before the cut, but nothing says the `consonants` field FINISHED, and a "
+                "cut Hebrew string reads as a shorter word with no sign that anything was lost.  "
+                "So no parser here accepts a truncated prefix, at any cap.",
             "wall_clock":
                 "about 4 minutes.  Derived from the scored run's 443 s over 162 calls (2.7 s per "
                 "call, 0 retries), at 90 calls.",
