@@ -456,7 +456,127 @@ def sealed_pages():
 
 
 # ---------------------------------------------------------------------------------------- the gates
-def gate_disclosure(dry, rows):
+#: THE THREE SCOPES AN APPROVAL BINDS.  An approval record here is not a yes to a script; it is a
+#: yes to a named run at a named price on named attempt.  APPROVAL_controls4_3ac8580c8853b9f5 binds
+#: all three in its own words:
+#:
+#:    attempt   `approves_attempts: [1]`, and `not_licensed`: "any further attempt on these crops"
+#:    run       `licenses.run`: "the presence draw registered in
+#:              PREDICTIONS_localizer45_bf942e009e51c71e.json"
+#:    price     `what_was_approved[1]`: "the spend of about $0.145 ... ceiling $0.72"
+#:
+#: Until this commit the gate checked the FIRST ONLY.  That is not a small omission: the attempt
+#: number is the one term of the three that did not move.  The run of 2026-11-30
+#: (LOCALIZER45_send_9c3992c800636c56) executed under lock 1ba83cb786a4a604 against a registered
+#: ceiling of $1.13, while this record names lock bf942e009e51c71e and $0.72 -- and the gate passed
+#: it, because 1 was in [1].  The spend itself was authorised (Chris approved the cap change and
+#: $1.50 in total on 2026-11-30), so nothing was spent that no one allowed; what was wrong is that
+#: the gate's pass had no basis.  A gate that checks the one field nobody changes is decoration.
+#:
+#: WHY EQUALITY ON THE LOCK AND NOT A CHAIN-WALK.  The locks carry a typed `supersedes.lock_self_sha16`
+#: and the running lock does descend from the approved one: 1ba83cb786a4a604 -> a86bb34963bc2183 ->
+#: bf942e009e51c71e.  Admitting a descendant is tempting and it is exactly wrong, because that chain
+#: IS the defect: the ceiling went $0.72 -> $1.12 -> $1.13 along it, one supersession at a time, each
+#: with a reason.  A gate that follows the chain re-admits every raise it was built to catch.  So the
+#: check is equality, and the chain is REPORTED in the refusal instead, so a reader is told precisely
+#: what has to be re-approved rather than left to diff two locks.
+#:
+#: WHY AN UNSTATED SCOPE IS A REFUSAL AND NOT A PASS.  This record states its lock and its ceiling in
+#: PROSE.  A gate must not parse prose -- a regex over an English sentence is a model of what a human
+#: meant, and the whole point of a gate is that it is not one.  So the typed fields are REQUIRED, and
+#: a record that lacks them is refused with its own prose quoted back.  That refuses the existing
+#: record, which is the correct outcome and not a bug in this fix: it predates the typed scope, so
+#: the next paid run needs a fresh record that names its lock and its ceiling in fields.  Silence is
+#: not consent, and the direction of the error matters: refusing a licensed run costs a round trip,
+#: passing an unlicensed one spends Chris's money on his behalf without his sentence behind it.
+APPROVAL_SCOPES = ("attempt", "lock", "ceiling")
+
+
+def approval_scopes(rec, attempt, lock_sha, ceiling_registered, chain=()):
+    u"""The three scopes, each as its own decidable proposition.  Pure: no files, no globals.
+
+    Returns one dict per scope in `APPROVAL_SCOPES` order, every one carrying what the record
+    approved and what the run is actually doing, so the run header can store the comparison and not
+    just its verdict.  `chain` is the running lock's supersession ancestry, newest first; it is
+    reported, never followed.
+    """
+    out = []
+
+    lic = rec.get("licenses") or {}
+    appr_att = rec.get("approves_attempts") or []
+    out.append({
+        "scope": "attempt", "approved": list(appr_att), "running": attempt,
+        "ok": attempt in appr_att,
+        "why": "%r licenses attempts %r and this is attempt %r.  A yes to one spend is not a yes to "
+               "the next one on the same crops." % (rec.get("kind") or "the approval record",
+                                                    list(appr_att), attempt)})
+
+    appr_lock = rec.get("approves_lock_self_sha16")
+    out.append({
+        "scope": "lock", "approved": appr_lock, "running": lock_sha,
+        "ok": bool(appr_lock) and appr_lock == lock_sha,
+        "chain_reported_not_followed": list(chain),
+        "why": ("the record states no `approves_lock_self_sha16`.  It names its run in prose -- "
+                "licenses.run = %r -- and a gate does not read prose.  A fresh record naming the "
+                "lock in a field is what licenses this run." % (lic.get("run"),))
+               if not appr_lock else
+               ("the record licenses lock %s and this run is under %s.%s  A lock is the registered "
+                "question, the population, the cap and the price; a different lock is a different "
+                "run." % (appr_lock, lock_sha,
+                          ("  The running lock descends from the approved one through %d "
+                           "supersession(s) (%s), which is reported and NOT accepted: the ceiling "
+                           "was raised along that chain." % (len(chain), " -> ".join(chain)))
+                          if appr_lock in chain else ""))})
+
+    appr_ceil = rec.get("approves_ceiling_usd")
+    try:
+        ceil_ok = appr_ceil is not None and float(appr_ceil) + 1e-9 >= float(ceiling_registered)
+    except (TypeError, ValueError):
+        appr_ceil, ceil_ok = None, False
+    out.append({
+        "scope": "ceiling", "approved": appr_ceil, "running": ceiling_registered,
+        "ok": bool(ceil_ok),
+        "direction": "approved >= registered.  A bound has a direction: the run's ceiling must fit "
+                     "inside the approved one, and `gate_ceiling` separately holds recomputed <= "
+                     "registered, so the two together give approved >= recomputed.",
+        "why": ("the record states no `approves_ceiling_usd`.  It names its price in prose -- "
+                "what_was_approved = %r -- and a gate does not read prose."
+                % (rec.get("what_was_approved"),))
+               if appr_ceil is None else
+               ("the record approves a ceiling of $%s and this run registers $%s.  An approved "
+                "price is a bound, so a run may cost less than it and may not be allowed to cost "
+                "more." % (appr_ceil, ceiling_registered))})
+
+    assert [o["scope"] for o in out] == list(APPROVAL_SCOPES)
+    return out
+
+
+def lock_chain(lock, root):
+    u"""The running lock's ancestry by typed `supersedes.lock_self_sha16`, newest first.
+
+    Read from the lock dict in hand plus the records on disk, and bounded: a cycle or a missing file
+    stops the walk rather than raising, because this is REPORTING for a refusal message and a gate
+    must not be able to fail on the way to saying no.
+    """
+    chain, seen, cur = [], set(), lock
+    for _ in range(8):
+        nxt = ((cur.get("supersedes") or {}).get("lock_self_sha16")
+               if isinstance(cur, dict) else None)
+        if not nxt or nxt in seen:
+            break
+        chain.append(nxt)
+        seen.add(nxt)
+        p = root / ("PREDICTIONS_localizer45_%s.json" % nxt)
+        if not p.exists():
+            break
+        try:
+            cur = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            break
+    return chain
+
+
+def gate_disclosure(dry, rows, lock):
     u"""The two disclosure legs of the ruling of 2026-11-26, checked separately.
 
     Reported in a dry run, FATAL for a send.
@@ -481,6 +601,11 @@ def gate_disclosure(dry, rows):
              "controls_sheet_bytes_sha16":
                  sha16_bytes(CTRL_SHEET.read_bytes()) if CTRL_SHEET.exists() else None,
              "approval": None, "by": None, "on": None,
+             # The three scopes land in the run header as the COMPARISON, approved against running,
+             # per scope -- not as a verdict.  A gate that asserts and stores nothing leaves the
+             # next reader re-deriving what it weighed, and a measurement not persisted is a
+             # comment.  None here means the gate never reached them, which is itself the record.
+             "scopes": None, "scopes_bind": list(APPROVAL_SCOPES),
              "ride_approval": None, "ride_by": None, "ride_on": None, "ride_doc": RIDE_DOC,
              "n_riding": len(clean), "n_riding_hash_equal": 0}
 
@@ -534,11 +659,20 @@ def gate_disclosure(dry, rows):
             % (CTRL_APPROVAL.name, rec.get("approves_cut_digest"), CUT))
         chk(bool(rec.get("by")) and bool(rec.get("on")),
             "%s names no approver or no date" % CTRL_APPROVAL.name)
-        chk(ATTEMPT in (rec.get("approves_attempts") or []),
-            "%s licenses attempts %r and this is attempt %d.  A yes to one spend is not a yes to "
-            "the next one on the same crops."
-            % (CTRL_APPROVAL.name, rec.get("approves_attempts"), ATTEMPT))
-        state.update(approval=CTRL_APPROVAL.name, by=rec.get("by"), on=rec.get("on"))
+        # The three scopes, each its own line.  ARITY FIRST: a helper that returned two scopes
+        # instead of three would silently reduce this gate to the omission it replaces, and a loop
+        # over a short list raises nothing.  So the count is asserted before the contents.
+        scopes = approval_scopes(rec, ATTEMPT, LOCK_SHA,
+                                 (lock.get("cost") or {}).get("ceiling_usd"),
+                                 lock_chain(lock, A))
+        chk(len(scopes) == len(APPROVAL_SCOPES) == 3,
+            "the approval gate weighed %d scopes, not the %d it binds" % (len(scopes),
+                                                                          len(APPROVAL_SCOPES)))
+        for sc in scopes:
+            chk(sc["ok"], "%s does not license this run on scope %r: %s"
+                          % (CTRL_APPROVAL.name, sc["scope"], sc["why"]))
+        state.update(approval=CTRL_APPROVAL.name, by=rec.get("by"), on=rec.get("on"),
+                     scopes=scopes)
 
     _before = CHECKS
     if dry:
@@ -1690,7 +1824,7 @@ def start_stub(scenario, table, payloads):
 
 
 # ------------------------------------------------------------------------------------- the self-test
-SELF_TEST_PIN = 270
+SELF_TEST_PIN = 294
 
 
 def self_test():
@@ -1996,6 +2130,97 @@ def self_test():
              "--resume against a journal that holds nothing")
     shutil.rmtree(str(_d), ignore_errors=True)
 
+    # ---- the three scopes an approval binds.  BORN FAILING, and the thing it is born against is
+    # kept here rather than described: `_gate_before_this_commit` is the gate's whole predicate as
+    # it stood, and the suite asserts it ACCEPTS the record/run pair the three-scope gate refuses.
+    # Without that line, "the new gate refuses this" is a statement about new code only and says
+    # nothing about what was wrong; with it, reverting the fix fails this test, which is what being
+    # born failing has to mean.  The fixture is not invented: it is the REAL pair -- the shape of
+    # APPROVAL_controls4_3ac8580c8853b9f5 against the lock and ceiling the run of 2026-11-30
+    # actually used.
+    def _gate_before_this_commit(rec, attempt):
+        return attempt in (rec.get("approves_attempts") or [])
+
+    _real = {"kind": "APPROVAL_controls4", "approves_attempts": [1],
+             "licenses": {"attempt": 1,
+                          "run": "localizer45_run.py --send, the presence draw registered in "
+                                 "PREDICTIONS_localizer45_bf942e009e51c71e.json"},
+             "what_was_approved": ["disclosure of four crops never shown before",
+                                   "the spend of about $0.145 on the localizer45 presence draw, "
+                                   "attempt 1, ceiling $0.72"]}
+    _chain = ["a86bb34963bc2183", "bf942e009e51c71e"]
+    _sc = dict((s["scope"], s) for s in approval_scopes(_real, 1, "1ba83cb786a4a604", 1.13, _chain))
+    chk(sorted(_sc) == sorted(APPROVAL_SCOPES), "the scopes weighed are %r" % sorted(_sc))
+    chk(_sc["attempt"]["ok"] is True, "attempt 1 is in [1] and the gate says otherwise")
+    chk(_sc["lock"]["ok"] is False,
+        "THE DEFECT: a run under lock 1ba83cb786a4a604 passed a record that names "
+        "bf942e009e51c71e")
+    chk(_sc["ceiling"]["ok"] is False,
+        "THE DEFECT: a run registering a $1.13 ceiling passed a record that approves $0.72")
+    chk("bf942e009e51c71e" in _sc["lock"]["why"],
+        "the lock refusal does not quote the record's own prose, so a reader cannot see what to "
+        "re-approve")
+    chk("0.72" in _sc["ceiling"]["why"],
+        "the ceiling refusal does not quote the approved price")
+    chk(_gate_before_this_commit(_real, 1) is True,
+        "the mutation witness no longer reproduces the old gate, so this test has stopped being a "
+        "test of the fix")
+    chk(_gate_before_this_commit(_real, 1) and not all(s["ok"] for s in _sc.values()),
+        "the old gate and the new gate agree on this pair, so nothing was fixed")
+
+    # the guard ADMITS: a record that names this lock and a ceiling at or above the registered one.
+    # A fixture set of refusals alone cannot catch a gate that refuses everything.
+    _typed = dict(_real, approves_lock_self_sha16="1ba83cb786a4a604", approves_ceiling_usd=1.13)
+    for s in approval_scopes(_typed, 1, "1ba83cb786a4a604", 1.13, _chain):
+        chk(s["ok"] is True, "the gate refuses a fully licensed run on scope %r: %s"
+                             % (s["scope"], s["why"]))
+    _gen = dict(_typed, approves_ceiling_usd=1.50)
+    chk(all(s["ok"] for s in approval_scopes(_gen, 1, "1ba83cb786a4a604", 1.13, _chain)),
+        "a run costing LESS than the approved ceiling was refused; an approved price is a bound, "
+        "not a quota to be met")
+    # and it refuses one scope at a time, so a refusal locates the fault
+    _onelock = dict(_typed, approves_lock_self_sha16="deadbeefdeadbeef")
+    _r = dict((s["scope"], s["ok"]) for s in approval_scopes(_onelock, 1, "1ba83cb786a4a604",
+                                                             1.13, _chain))
+    chk(_r == {"attempt": True, "lock": False, "ceiling": True},
+        "a wrong lock alone gave %r, so the refusal does not locate the fault" % (_r,))
+    _oneceil = dict(_typed, approves_ceiling_usd=1.12)
+    _r = dict((s["scope"], s["ok"]) for s in approval_scopes(_oneceil, 1, "1ba83cb786a4a604",
+                                                             1.13, _chain))
+    chk(_r == {"attempt": True, "lock": True, "ceiling": False},
+        "a ceiling one cent under the registered bound gave %r" % (_r,))
+    # a non-numeric or absent price is not a licence, and must not raise on the way to saying no
+    for bad in (None, "", "about $1.50", {}):
+        s = [x for x in approval_scopes(dict(_typed, approves_ceiling_usd=bad), 1,
+                                        "1ba83cb786a4a604", 1.13, _chain)
+             if x["scope"] == "ceiling"][0]
+        chk(s["ok"] is False, "a ceiling of %r was read as a licence" % (bad,))
+
+    # THE CHAIN IS REPORTED, NOT FOLLOWED.  The approved lock is a genuine ancestor of the running
+    # one; admitting it would re-admit the $0.72 -> $1.13 raise that the chain is made of.
+    _anc = dict(_typed, approves_lock_self_sha16="bf942e009e51c71e")
+    s = [x for x in approval_scopes(_anc, 1, "1ba83cb786a4a604", 1.13, _chain)
+         if x["scope"] == "lock"][0]
+    chk(s["ok"] is False, "an ANCESTOR of the running lock was accepted: the supersession chain is "
+                          "how the ceiling was raised, so following it re-admits every raise")
+    chk("supersession" in s["why"] and "a86bb34963bc2183" in s["why"],
+        "the refusal does not report the chain it declined to follow")
+    chk(s["chain_reported_not_followed"] == _chain, "the chain is not carried into the record")
+
+    # lock_chain itself: bounded, and it cannot raise on the way to a refusal message
+    class _NoFile(object):
+        def __truediv__(self, _):
+            return self
+        __div__ = __truediv__
+
+        def exists(self):
+            return False
+    chk(lock_chain({"supersedes": {"lock_self_sha16": "x"}}, _NoFile()) == ["x"],
+        "lock_chain did not stop at a lock that is not on disk")
+    chk(lock_chain({}, _NoFile()) == [], "lock_chain invented an ancestor for a lock with none")
+    chk(lock_chain({"supersedes": {}}, _NoFile()) == [],
+        "an empty supersedes block was read as an ancestor")
+
     # MEASURED on 2026-11-25, the first execution of this module, and not estimated: the 44 that
     # stood here was a number I wrote while writing the suite and never ran.  It is a snapshot and
     # it says nothing about whether the checks are good -- its one job is that an exception cannot
@@ -2005,7 +2230,10 @@ def self_test():
     # and neither is a typo for the other.  It moved 74 -> 206 on 2026-11-30 with the journal and
     # clean-run suites, and 206 -> 270 the same day with the reasoning toggle, and most of those are
     # not lines of test: `load_journal` asserts six things about every line it reads and `run_params`
-    # seven, so each refusal above spends the checks of the lines it got through before refusing.  The number lives in a module constant rather than inline because the
+    # seven, so each refusal above spends the checks of the lines it got through before refusing
+    # 270 -> 294 on 2026-11-30 with the three-scope approval gate and its mutation witness: 24
+    # checks, MEASURED by running the suite against the pin that was there and reading what it
+    # said, not counted off the source by eye.  The number lives in a module constant rather than inline because the
     # count the suite asserts and the count it reports have to be one term, not two.
     ran = CHECKS - before
     chk(ran == SELF_TEST_PIN,
@@ -2022,7 +2250,7 @@ def precall(mode, dry, lock):
     pop_dig = gate_population(rows, lock)
     refused = gate_law8(rows, lock)
     sealed = gate_sealed(rows, lock)
-    disc = gate_disclosure(dry, rows)
+    disc = gate_disclosure(dry, rows, lock)
     sit2 = gate_sitting2(dry)
     payloads = build_payloads(rows, arms, CROPS, None, cap, reasoning_off)
     n_calls = gate_counts(payloads, rows, arms, lock)
