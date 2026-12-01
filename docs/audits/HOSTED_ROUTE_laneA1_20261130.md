@@ -121,3 +121,140 @@ between the pass and the refusal: `.git` appears above a key file that passed a 
 - **It does not enforce which lane calls it.** A caller's `purpose` string is a label, not a
   credential. The record names A2's hosted arms as the intent, not as a mechanism.
 - **No run happened.** Nothing was measured about any model, and no endpoint was addressed.
+
+---
+
+# Addendum: the ruling of 2026-11-30
+
+**Lane A1 / session 2102d9d0.** 2026-11-30. Code at `900f8cb`; this addendum is the commit
+after it. Tree clean at measurement time apart from this file.
+
+## The ruling
+
+> 1. I approve adding api.anthropic.com to the sanctioned hosted route in
+>    pipeline/common/endpoint_guard.py, named explicitly beside openrouter.ai, under the same
+>    conditions: an approval record named by the caller, a key file outside every repo, the
+>    key never logged. Lane A2 and Lane B may send approved crops to the Claude API through
+>    it. Write the approval record from this message and cite it.
+> 2. Key-file refusals: adopt your fix. Name the basename and the parent directory's depth,
+>    not the full path.
+> 3. Paths: no mechanism. The record says in prose that it covers /v1/messages and
+>    /v1/messages/count_tokens. Do not build count-first enforcement; spend is bounded by
+>    each lane's locked ceiling and by the limit on the key.
+> 4. Push to main and give Lane A2 and Lane B the new head.
+
+## Item 1 - the second provider
+
+`api.anthropic.com`, id `ANTHROPIC`, base `https://api.anthropic.com/v1`, record
+[`docs/approvals/2026-11-30-anthropic-hosted-arms-laneA2-laneB.md`](../approvals/2026-11-30-anthropic-hosted-arms-laneA2-laneB.md).
+Written from Chris's message, quoted verbatim in the record, with the same provenance line
+stating in the file that **Chris did not type it**. The record also says why it exists
+separately from the openrouter one: A2 relayed this approval twice and A1 declined twice, so
+the record names the author's own message to this lane as its source.
+
+Two conditions, unchanged from the first host: the caller names the exact record path the
+table holds, and the key file has no git working tree above it.
+
+## Item 2 - the redaction
+
+The defect was mine, found by **running a refusal** after the route shipped rather than by
+reading the code: every refusal in `_read_key_file` interpolated the absolute path. Two
+correct rules collide there -- a refusal must be actionable, and the key's path goes in no
+file -- and they collide *in practice* because this project redirects command output to logs
+as a matter of course, so any run that captured stderr around a failing hosted call was
+writing the key's location into a file.
+
+`_path_label()` now carries all **eleven** refusals: basename plus the file's depth, counted
+in directories below the filesystem root and excluding a drive letter, so it is a property of
+the path's shape rather than of this machine's directory names.
+
+Two things the fix had to cover beyond the eight messages I first found:
+
+- **The containment refusal named a second path**, the git tree's root. Naming the checkout
+  plus "the key is inside it" locates the key as well as naming it would, so it reports a
+  distance: *"whose root is 1 directory level(s) above it"*.
+- **`HostedRoute.__repr__` rendered the full path**, and it is the likelier of the two
+  exposures, because nobody writes a repr on purpose -- it arrives through a log line, a
+  traceback frame, an assertion dump. The **attribute** still holds the real path, since
+  `read_key()` needs it; what is redacted is the rendering.
+
+## Item 3 - no mechanism, recorded as a decision
+
+The guard authorizes a **host** and does not restrict paths under it. The record's sentence
+covering `/v1/messages` and `/v1/messages/count_tokens` is prose a reviewer checks against
+behaviour. The module docstring records the absence **with its reason**, so the next person to
+reach for it knows what they would be building: **token counting is not a dry run** -- the
+count endpoint takes the same message body, pictures included -- so a path restriction would
+bound **spend**, not egress. Spend is bounded by each lane's locked ceiling and by the limit
+on the key, which are the two controls Chris named.
+
+## Born-test
+
+**30 checks registered, 30 recorded, 0 failing.** `test_baml_endpoints.py`: 6 of 6.
+
+One check is new. `t_a_key_file_refusal_never_names_its_directory` drives **all eleven refusal
+branches plus the repr and the str -- 13 renderings** -- and asserts three things of each:
+
+1. the key file's directory is absent, under any of its names;
+2. the **basename is present** -- a redaction that printed nothing would satisfy (1)
+   perfectly and leave an operator unable to tell which file to fix, which is how a safety
+   change becomes an unactionable error message;
+3. a depth or a distance is reported, so something took the place of what was removed.
+
+**Two existing checks stopped meaning what their names say when the table grew a second row**,
+and both are fixed rather than left to pass:
+
+- Refusal 0 at the LAN door was written against a one-row table, where "a hosted host is
+  refused here" and "this host is refused here" are the same sentence. It now iterates
+  **every** host in the table (10 spellings, 2 hosts) and asserts each message names **its
+  own** approval record.
+- The population check now names **both** sanctioned hosts explicitly. Every other hosted
+  check is derived from the table, so a table that lost a row would still be internally
+  consistent, every derived check would pass over the smaller population, and the route Chris
+  opened would close **silently** -- refusing with "not sanctioned".
+
+**Eleven mutations, each caught by the check that claims the property**, guard restored
+byte-for-byte afterwards with the suite green. The four new ones:
+
+| Mutation | Caught by |
+|---|---|
+| one key-file refusal reverts to the full path | `t_a_key_file_refusal_never_names_its_directory` |
+| the repr reverts to the full key path | `t_a_key_file_refusal_never_names_its_directory` |
+| `_path_label` returns the path it was given | `t_a_key_file_refusal_never_names_its_directory` |
+| the `api.anthropic.com` row is deleted from the table | `t_the_hosted_table_is_populated` |
+
+The last of those is the one worth naming: deleting the row has to be caught by the
+**population** check, because the route merely going quiet is exactly the failure mode -- a
+closed route refuses with "not sanctioned", which reads as correct.
+
+Plus the seven from the route itself, unchanged. **One of those seven had a drifted anchor** --
+it pointed at a line that now calls `_path_label` -- and the sweep printed it as `NOT APPLIED`
+rather than counting it. That is the whole reason the script reports that state: a mutation
+whose anchor has drifted does not fail, it quietly stops testing, and "7 of 7" over six
+applied mutations is the failure this file exists to prevent.
+
+## A third instance of the reserved-name rule
+
+`_path_label` bound `text`, which in this module means the contents of a file. It held a
+**path**, so nothing was at risk -- but the local is renamed rather than exempted, because the
+rule is only worth having if the third function to want the name renames too. The rule has now
+been right about the category three times and wrong about the danger three times, which is
+what a cheap structural check should feel like. The protecting half is unchanged: the raise
+scan covers every raise in the module, readers included.
+
+## What this does NOT solve
+
+- **Neither route is open.** No key file exists, so every call still refuses at the key-file
+  check. The key path is Chris's to supply at call time. I have not read, created or printed
+  any key.
+- **It does not sanction a third provider**, nor a subdomain of either sanctioned host -- a
+  table of hosts is not a table of suffixes, and the born-test probes that unconditionally.
+- **It does not check that a crop is approved.** That is settled in each lane's own records,
+  by Chris, by looking. An unapproved crop sent through a sanctioned host is still an
+  unapproved send, and the record says so.
+- **It is not a budget** and does not raise either lane's ceiling.
+- **The approval record's own absolute path is still named in full** by the record-missing
+  refusal. That is a checkout path, not a key path, and the ruling is about key-file refusals;
+  it is recorded here rather than changed quietly.
+- **No run happened.** Nothing was measured about any model, no endpoint was addressed, and
+  nothing has been called through either hosted route.
