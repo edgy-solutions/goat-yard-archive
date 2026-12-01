@@ -71,6 +71,11 @@ CORPUS = "192.168.1.52"
 # is a probe that misses reporting green. t_the_hosted_table_is_populated asserts the two
 # agree, and it is the first hosted check to run.
 HOSTED_HOST = "openrouter.ai"
+# Both hosts Chris sanctioned, named here rather than derived. Every other hosted check
+# reads the table, so a table that lost a row would still be internally consistent and the
+# whole hosted suite would pass over the smaller population without saying so. These two
+# names are the one place the suite asserts WHAT the population should be.
+SANCTIONED_HOSTS = ("api.anthropic.com", "openrouter.ai")
 
 # A public address, used only as an answer from an injected resolver. Nothing connects to it;
 # it exists so the public-address requirement has a passing case as well as failing ones.
@@ -707,9 +712,16 @@ def t_the_hosted_table_is_populated():
     """
     assert G.HOSTED_ENDPOINTS, (
         "HOSTED_ENDPOINTS is empty, so every hosted check below would pass on nothing")
+    for sanctioned in SANCTIONED_HOSTS:
+        assert sanctioned in G.HOSTED_ENDPOINTS, (
+            "%s is sanctioned by a committed record in docs/approvals/ but is no longer in "
+            "HOSTED_ENDPOINTS (now: %s). Either the table lost a row -- which closes a route "
+            "Chris opened, silently, since the refusal reads as 'not sanctioned' -- or the "
+            "approval was withdrawn, in which case its record goes too and so does this name."
+            % (sanctioned, sorted(G.HOSTED_ENDPOINTS)))
     assert HOSTED_HOST in G.HOSTED_ENDPOINTS, (
-        "%s is no longer in HOSTED_ENDPOINTS (now: %s); these checks are about that host"
-        % (HOSTED_HOST, sorted(G.HOSTED_ENDPOINTS)))
+        "%s is no longer in HOSTED_ENDPOINTS (now: %s); the per-host checks below use it as "
+        "their worked example" % (HOSTED_HOST, sorted(G.HOSTED_ENDPOINTS)))
     ids = set(G.HOSTED_BY_ID)
     assert ids == set(spec[0] for spec in G.HOSTED_ENDPOINTS.values()), (
         "HOSTED_BY_ID and HOSTED_ENDPOINTS disagree about the id set")
@@ -727,8 +739,10 @@ def t_the_hosted_table_is_populated():
             "the base URL's host is not the key it is filed under: %r under %r" % (base, host))
         assert record.startswith("docs/approvals/"), (
             "the approval record is not under docs/approvals/: %r" % record)
-    return ("%d hosted endpoint(s), ids %s, disjoint from the %d gpu-servers.md ids"
-            % (len(G.HOSTED_ENDPOINTS), ", ".join(sorted(ids)), len(G.ENDPOINTS_BY_ID)))
+    return ("%d hosted endpoint(s) including all %d sanctioned by record, ids %s, disjoint "
+            "from the %d gpu-servers.md ids"
+            % (len(G.HOSTED_ENDPOINTS), len(SANCTIONED_HOSTS), ", ".join(sorted(ids)),
+               len(G.ENDPOINTS_BY_ID)))
 
 
 def t_the_approval_record_exists_and_is_about_its_host():
@@ -767,29 +781,40 @@ def t_a_hosted_host_is_refused_through_the_lan_door():
     calls = []
     prev = G.set_resolver(lambda h: calls.append(h) or ["192.168.1.169"])
     try:
-        record = _record_for(HOSTED_HOST)
-        spellings = (HOSTED_HOST,
-                     "https://%s/api/v1" % HOSTED_HOST,
-                     "HTTPS://%s/API/V1" % HOSTED_HOST,
-                     "%s:443" % HOSTED_HOST,
-                     "https://user@%s/api/v1" % HOSTED_HOST)
-        for spelling in spellings:
-            e = _raises(lambda s=spelling: G.assert_endpoint_allowed(s),
-                        G.HostedEndpointError, "LAN door: %s" % spelling)
-            m = str(e)
-            assert "hosted_route(" in m, m
-            assert record in m, m
-            assert "resolves to" not in m, "the message claims a resolution: %s" % m
-            assert "Nothing was resolved for this refusal." in m, m
+        # EVERY host in the table, not one of them. This check was written against a
+        # one-row table, where "a hosted host is refused here" and "this host is refused
+        # here" are the same sentence. They stopped being the same sentence the moment a
+        # second row existed, and the version that iterates is the one that keeps meaning
+        # what its name says as the table grows.
+        hosts = sorted(G.HOSTED_ENDPOINTS)
+        spellings = []
+        for host in hosts:
+            record = _record_for(host)
+            for spelling in (host,
+                             "https://%s/api/v1" % host,
+                             "HTTPS://%s/API/V1" % host,
+                             "%s:443" % host,
+                             "https://user@%s/api/v1" % host):
+                spellings.append(spelling)
+                e = _raises(lambda s=spelling: G.assert_endpoint_allowed(s),
+                            G.HostedEndpointError, "LAN door: %s" % spelling)
+                m = str(e)
+                assert "hosted_route(" in m, m
+                assert record in m, (
+                    "the refusal for %s does not name its own approval record %s: %s"
+                    % (host, record, m))
+                assert "resolves to" not in m, "the message claims a resolution: %s" % m
+                assert "Nothing was resolved for this refusal." in m, m
         assert calls == [], (
             "refusal 0 called the resolver %r, so its 'nothing was resolved' is false" % calls)
         assert issubclass(G.HostedEndpointError, G.EndpointRefused), (
             "a hosted refusal is not caught by the handlers that catch every other refusal")
         # The other call families reach the same refusal, so no spelling is a way round it.
-        _raises(lambda: G.resolve_host(HOSTED_HOST, who="reextract"),
-                G.HostedEndpointError, "resolve_host")
-        _raises(lambda: G.resolve_ollama_base_url(HOSTED_HOST),
-                G.HostedEndpointError, "resolve_ollama_base_url")
+        for host in hosts:
+            _raises(lambda h=host: G.resolve_host(h, who="reextract"),
+                    G.HostedEndpointError, "resolve_host %s" % host)
+            _raises(lambda h=host: G.resolve_ollama_base_url(h),
+                    G.HostedEndpointError, "resolve_ollama_base_url %s" % host)
         os.environ["__BORNTEST_HOSTED__"] = "https://%s/api/v1" % HOSTED_HOST
         try:
             _raises(lambda: G.resolve_ollama_host(None, env_vars=("__BORNTEST_HOSTED__",)),
@@ -798,8 +823,9 @@ def t_a_hosted_host_is_refused_through_the_lan_door():
             del os.environ["__BORNTEST_HOSTED__"]
     finally:
         G.set_resolver(prev)
-    return ("%d spellings and 4 call paths refused at the LAN door, 0 resolver calls, every "
-            "message naming hosted_route and the approval record" % len(spellings))
+    return ("%d spellings of %d hosted host(s) and 4 call paths refused at the LAN door, 0 "
+            "resolver calls, every message naming hosted_route and that host's own approval "
+            "record" % (len(spellings), len(hosts)))
 
 
 def t_a_hosted_id_is_refused_through_endpoint_for_id():
@@ -1070,6 +1096,112 @@ def t_the_key_is_read_at_call_time_and_is_not_stored():
             "read_key re-reads the file and refuses when it stops checking out")
 
 
+def t_a_key_file_refusal_never_names_its_directory():
+    """Item 2 of Chris's ruling, 2026-11-30: the basename and the depth, never the full path.
+
+    Found as a defect in my own design, after the route shipped: every refusal in
+    _read_key_file interpolated the absolute path, and this project redirects command output
+    to log files as a matter of course, so any run that captured stderr around a failing
+    hosted call was writing the key's location into a file -- against the standing ruling
+    that the key's path goes in no file. I verified it by running a refusal rather than by
+    reading the code, surfaced it, and Chris ruled the fix in.
+
+    Every refusal branch is driven here, and so is HostedRoute.__repr__, which was the
+    second exposure and the likelier one: nobody writes a repr on purpose, it arrives through
+    a log line or a traceback frame.
+
+    Three assertions per rendering, because two of them are not enough:
+      - the key file's directory does not appear, under any of its names;
+      - the BASENAME does appear -- a redaction that printed nothing at all would satisfy the
+        first assertion perfectly and leave an operator unable to tell which file to fix,
+        which is how a safety change turns into an unactionable error message;
+      - a depth is reported, so what replaced the path is the thing the ruling asked for.
+
+    The directory gets a distinctive name so that the absence being asserted is the absence
+    of THIS path, not the absence of a string that was never going to be printed anyway.
+    """
+    import tempfile
+
+    record = _record_for(HOSTED_HOST)
+    DIRNAME = "BORNTEST-KEYDIR-MUST-NOT-APPEAR"
+    prev = G.set_resolver(_public_resolver)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            secret = os.path.join(td, DIRNAME)
+            os.mkdir(secret)
+            kp = os.path.join(secret, "hosted.key")
+            renderings = []
+
+            def refusal(label, path):
+                e = _raises(
+                    lambda: G.hosted_route(HOSTED_HOST, approval=record, key_file=path),
+                    G.HostedKeyFileError, "redaction: %s" % label)
+                renderings.append((label, path, str(e)))
+
+            refusal("no path at all", "")
+            refusal("a relative path", os.path.join(DIRNAME, "hosted.key"))
+            refusal("a file that does not exist", kp)
+            adir = os.path.join(secret, "a-directory.key")
+            os.mkdir(adir)
+            refusal("not a regular file", adir)
+            _write(kp, "")
+            refusal("0 bytes", kp)
+            _write(kp, "   \n\t\n")
+            refusal("whitespace only", kp)
+            _write(kp, "x" * (G.MAX_KEY_FILE_BYTES + 1))
+            refusal("over the byte cap", kp)
+            with open(kp, "wb") as fh:
+                fh.write(b"\xff\xfe\x00not utf-8")
+            refusal("not UTF-8", kp)
+            _write(kp, "two words here\n")
+            refusal("whitespace inside the value", kp)
+            _write(kp, "ANTHROPIC_API_KEY=%s\n" % SENTINEL)
+            refusal("a NAME=value line", kp)
+
+            # Inside a git working tree: the one refusal that also named a SECOND path, the
+            # tree's root. It reports a distance now, because "the checkout is here and the
+            # key is inside it" locates the key just as well as naming it would.
+            tree = os.path.join(secret, "checkout")
+            os.makedirs(os.path.join(tree, ".git"))
+            os.makedirs(os.path.join(tree, "sub"))
+            inside = _write(os.path.join(tree, "sub", "hosted.key"), SENTINEL + "\n")
+            refusal("inside a git working tree", inside)
+            assert "1 directory level" in renderings[-1][2], (
+                "the containment refusal does not report how far above the file the tree's "
+                "root is, so the operator cannot act on it: %s" % renderings[-1][2])
+
+            # And the rendering of a route that is NOT refused.
+            _write(kp, SENTINEL + "\n")
+            route = G.hosted_route(HOSTED_HOST, approval=record, key_file=kp)
+            renderings.append(("the repr of a live route", kp, repr(route)))
+            renderings.append(("the str of a live route", kp, str(route)))
+            assert route.key_file == kp, (
+                "the attribute was redacted, not the rendering -- read_key() needs the real "
+                "path, and a route that cannot find its own key file is not safer")
+            assert route.read_key() == SENTINEL, "the route cannot read its own key file"
+
+            forbidden = [DIRNAME, secret, td, tree, os.path.dirname(kp)]
+            for label, path, text in renderings:
+                for needle in forbidden:
+                    assert needle not in text, (
+                        "%s names the key file's directory (%r):\n%s" % (label, needle, text))
+                assert SENTINEL not in text, (
+                    "%s contains the key itself:\n%s" % (label, text))
+                if path:
+                    base = os.path.basename(path)
+                    assert base in text, (
+                        "%s does not name the file (%r), so an operator cannot tell which file "
+                        "to fix -- redaction has to leave the message actionable:\n%s"
+                        % (label, base, text))
+                    assert ("depth" in text or "directory level" in text), (
+                        "%s names neither a depth nor a distance, so nothing replaced the "
+                        "path the ruling removed:\n%s" % (label, text))
+    finally:
+        G.set_resolver(prev)
+    return ("%d renderings -- every refusal branch, the repr and the str -- name the file and "
+            "its depth, and none names its directory" % len(renderings))
+
+
 def t_no_raise_in_the_guard_names_the_variables_holding_a_file():
     """Structural, because a probe only shows the messages it happened to trigger were clean.
 
@@ -1274,6 +1406,7 @@ CHECKS = (
     t_the_key_file_must_be_outside_every_git_working_tree,
     t_the_key_file_must_be_shaped_like_a_key,
     t_the_key_is_read_at_call_time_and_is_not_stored,
+    t_a_key_file_refusal_never_names_its_directory,
     t_no_raise_in_the_guard_names_the_variables_holding_a_file,
     t_e_and_f_stay_closed_through_the_hosted_door,
     t_no_network_call_and_no_model_call_in_this_file,

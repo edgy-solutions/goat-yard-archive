@@ -97,6 +97,22 @@ function after that passes by inheriting the exemption rather than by being safe
 born-test asserts both halves: no raise references them, and no function but
 `_read_key_file` binds them.
 
+TWO SANCTIONED PROVIDERS, BY RULING OF 2026-11-30. openrouter.ai (Lane A2's hosted arms)
+and api.anthropic.com (Lane A2 and Lane B, approved crops to the Claude API). Each is named
+explicitly, each under the same two conditions, and each with its own approval record. Adding
+a third is an edit to this table plus a record, and neither a caller nor a peer lane can do
+it by argument.
+
+PATHS ARE NOT GUARDED, AND THAT IS A DECISION, not a gap. This module authorizes a HOST. It
+does not restrict which path a caller requests under it, so a record saying it covers
+/v1/messages and /v1/messages/count_tokens is prose that a reviewer can check against
+behaviour, not a mechanism this code enforces. Chris ruled it that way on 2026-11-30 -- "do
+not build count-first enforcement; spend is bounded by each lane's locked ceiling and by the
+limit on the key" -- and the reason it costs nothing in safety is that counting is not a dry
+run: the token-counting endpoint takes the same message body, pictures included, so a
+path restriction would bound SPEND and not egress. Anyone reaching for this later should
+know they would be building a cost control, and should say so.
+
 THE KEY IS READ AT CALL TIME AND IS NOT STORED. `hosted_route` returns a `HostedRoute` with
 no key attribute at all -- `__slots__` makes the absence structural rather than a convention
 -- and `read_key()` reads the file and re-runs every key-file check each time it is called.
@@ -238,6 +254,11 @@ ENDPOINTS_BY_ID: Dict[str, str] = {
 # header, where the id is often the only thing recorded. The born-test asserts the two id
 # spaces are disjoint.
 HOSTED_ENDPOINTS: Dict[str, Tuple[str, str, str]] = {
+    "api.anthropic.com": (
+        "ANTHROPIC",
+        "https://api.anthropic.com/v1",
+        "docs/approvals/2026-11-30-anthropic-hosted-arms-laneA2-laneB.md",
+    ),
     "openrouter.ai": (
         "OPENROUTER",
         "https://openrouter.ai/api/v1",
@@ -632,13 +653,58 @@ def _non_public_addresses(addrs: Sequence[str]) -> List[Tuple[str, str]]:
     return bad
 
 
+def _path_label(path: str) -> str:
+    """How a key file is named in a message: its filename and how deep it sits. Never its path.
+
+    Chris's ruling, 2026-11-30: "Key-file refusals: adopt your fix. Name the basename and the
+    parent directory's depth, not the full path."
+
+    The reason is a collision between two correct things. A refusal has to tell an operator
+    which file is wrong, or it is not actionable. And the ruling standing before this one says
+    the key's path goes in no file. Those only conflict because a refusal reaches a file so
+    easily -- this project redirects command output to logs as a matter of course, so any run
+    that logs stderr around a failing hosted call was writing the key's location into a log.
+    The filename plus a depth is enough to identify the file to whoever chose the path, and
+    tells a reader who did not choose it nothing about where keys live on this machine.
+
+    The depth is of the file itself, counted in directories below the filesystem root and
+    excluding a Windows drive letter, so it is a property of the path's shape and not of this
+    machine's directory names.
+    """
+    # `given`, not `text`: in this module `text` names the contents of a file (see the
+    # reservation above). What this holds is a path, so nothing was at risk -- but the
+    # born-test's binder rule caught it, and the rule is only worth having if the third
+    # function to want the name renames too rather than being exempted.
+    given = (path or "").strip()
+    if not given:
+        return "<no path named>"
+    norm = os.path.abspath(given).replace("\\", "/")
+    name = os.path.basename(norm) or "<no filename>"
+    parts = [p for p in norm.split("/") if p and not p.endswith(":")]
+    return "%s (at depth %d; its directory is withheld)" % (name, max(len(parts) - 1, 0))
+
+
+def _levels_between(ancestor: str, path: str) -> int:
+    """How many directory levels separate `path`'s own directory from `ancestor`.
+
+    Reported instead of a git working tree's root path, for the same reason as _path_label:
+    "two levels above it" tells the operator what they need in order to move the file, and
+    names neither the checkout nor the key's location.
+    """
+    a = os.path.abspath(ancestor).replace("\\", "/").rstrip("/")
+    d = os.path.dirname(os.path.abspath(path).replace("\\", "/"))
+    if not d.startswith(a):
+        return -1
+    return len([c for c in d[len(a):].split("/") if c])
+
+
 def _read_key_file(key_file: str, host: str) -> str:
     """The key for `host`, read from disk NOW. Raises HostedKeyFileError, never logs a key.
 
-    Every refusal below names the path and, where it is the point, a byte count or a line
-    count. Those are measurements of the file. The value is returned to the caller and goes
-    nowhere else -- not into an exception, not into a repr, not into a return value anyone
-    but the caller sees.
+    Every refusal below names the file through _path_label -- its basename and its depth,
+    never its directory -- and, where it is the point, a byte count or a line count. Those are
+    measurements of the file. The value is returned to the caller and goes nowhere else: not
+    into an exception, not into a repr, not into a return value anyone but the caller sees.
     """
     path = (key_file or "").strip()
     if not path:
@@ -649,36 +715,42 @@ def _read_key_file(key_file: str, host: str) -> str:
             "environment is a key nobody chose for this run." % (host,))
     if not os.path.isabs(path):
         raise HostedKeyFileError(
-            "REFUSED: the key file %r for %s is a relative path. It would be read against "
-            "whatever directory the process happens to be in, which is not a location anyone "
-            "chose, and the outside-every-repo check would be measuring the wrong file. Pass "
-            "an absolute path." % (path, host))
+            "REFUSED: the key file named for %s is a relative path (%s). It would be read "
+            "against whatever directory the process happens to be in, which is not a location "
+            "anyone chose, and the outside-every-repo check would be measuring the wrong file. "
+            "Pass an absolute path." % (host, _path_label(path)))
     repo = _git_working_tree_above(path)
     if repo is not None:
+        # The tree's root is reported as a DISTANCE, not a path, for the same reason the key
+        # file is: naming the checkout plus "the key is inside it" locates the key.
         raise HostedKeyFileError(
-            "REFUSED: the key file %s is inside a git working tree (%s), and a hosted key must "
-            "live outside every repository. A key under a checkout is one `git add .` from "
-            "being published, and this repository is public. Move it somewhere no checkout "
-            "contains. This refusal is not overridable." % (path, repo))
+            "REFUSED: the key file %s is inside a git working tree, whose root is %d directory "
+            "level(s) above it, and a hosted key must live outside every repository. A key "
+            "under a checkout is one `git add .` from being published, and this repository is "
+            "public. Move it somewhere no checkout contains. This refusal is not overridable."
+            % (_path_label(path), _levels_between(repo, path)))
     if not os.path.exists(path):
         raise HostedKeyFileError(
             "REFUSED: the key file %s for %s does not exist. Nothing is substituted for a "
             "missing key: a run that cannot authenticate must stop here rather than at the "
-            "provider, where the failure reads as a provider problem." % (path, host))
+            "provider, where the failure reads as a provider problem."
+            % (_path_label(path), host))
     if not os.path.isfile(path):
         raise HostedKeyFileError(
-            "REFUSED: the key file %s for %s is not a regular file." % (path, host))
+            "REFUSED: the key file %s for %s is not a regular file."
+            % (_path_label(path), host))
     size = os.path.getsize(path)
     if size == 0:
         raise HostedKeyFileError(
             "REFUSED: the key file %s for %s is 0 bytes. An empty key file is a refusal, not "
             "an empty credential: sending one would reach the provider as an anonymous "
-            "request and fail there instead of here." % (path, host))
+            "request and fail there instead of here." % (_path_label(path), host))
     if size > MAX_KEY_FILE_BYTES:
         raise HostedKeyFileError(
             "REFUSED: the key file %s for %s is %d bytes, over the %d-byte cap. A key file is "
             "one line; this is some other kind of file -- a .env, a dump, a log -- and its "
-            "first kilobytes are not a credential." % (path, host, size, MAX_KEY_FILE_BYTES))
+            "first kilobytes are not a credential."
+            % (_path_label(path), host, size, MAX_KEY_FILE_BYTES))
     try:
         with io.open(path, "r", encoding="utf-8") as fh:
             raw = fh.read()
@@ -686,12 +758,12 @@ def _read_key_file(key_file: str, host: str) -> str:
         raise HostedKeyFileError(
             "REFUSED: the key file %s for %s could not be read as UTF-8 text (%s). Only the "
             "exception type is reported, because anything else here would be the file's "
-            "contents." % (path, host, type(e).__name__)) from None
+            "contents." % (_path_label(path), host, type(e).__name__)) from None
     key = raw.strip()
     if not key:
         raise HostedKeyFileError(
             "REFUSED: the key file %s for %s holds %d bytes of whitespace and no key."
-            % (path, host, size))
+            % (_path_label(path), host, size))
     # Counted BEFORE the raise, not inside it. The born-test asserts structurally that no
     # raise in this module references `key` or `raw`, which is the only way "never logged"
     # can be checked rather than argued; a `key.count(...)` inside a message would fire on it.
@@ -701,7 +773,7 @@ def _read_key_file(key_file: str, host: str) -> str:
             "REFUSED: the key file %s for %s has whitespace inside its value, across %d "
             "line(s), so it is not a bare key -- a multi-line dump cannot be sent as a "
             "credential. Put only the key in the file. The value is not shown here and is not "
-            "shown anywhere." % (path, host, lines))
+            "shown anywhere." % (_path_label(path), host, lines))
     if _ENV_ASSIGNMENT.match(key):
         raise HostedKeyFileError(
             "REFUSED: the key file %s for %s holds a NAME=value line rather than a bare key, "
@@ -710,7 +782,7 @@ def _read_key_file(key_file: str, host: str) -> str:
             "'=' -- and it is narrow because it has to be: a legitimate key that happened to "
             "begin that way would be refused here too, and the fix would be the same, a file "
             "holding the key and nothing else."
-            % (path, host, _ENV_ASSIGNMENT.pattern))
+            % (_path_label(path), host, _ENV_ASSIGNMENT.pattern))
     return key
 
 
@@ -793,9 +865,15 @@ class HostedRoute:
         return _read_key_file(self.key_file, self.host)
 
     def __repr__(self) -> str:
+        # key_file goes through _path_label here, not just in the refusals. A repr is the
+        # likelier of the two to reach a file, because nobody writes one on purpose: it
+        # arrives via a log line, a traceback frame, a pytest assertion dump. The attribute
+        # still holds the real path, because read_key needs it; what is redacted is the
+        # rendering, which is the part that gets written down by accident.
         return ("HostedRoute(endpoint_id=%r, host=%r, base_url=%r, approval=%r, "
-                "key_file=%r, key=<not stored; read_key() reads the file>)"
-                % (self.endpoint_id, self.host, self.base_url, self.approval, self.key_file))
+                "key_file=%s, key=<not stored; read_key() reads the file>)"
+                % (self.endpoint_id, self.host, self.base_url, self.approval,
+                   _path_label(self.key_file)))
 
     __str__ = __repr__
 
