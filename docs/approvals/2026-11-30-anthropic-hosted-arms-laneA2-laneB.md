@@ -82,6 +82,15 @@ building a cost control, and should say so rather than describing it as a safety
 - **Any amount of spend.** This record says a route may be opened. It is not a budget, and it
   does not raise either lane's locked ceiling. Spend is bounded by that ceiling and by the
   limit on the key, which are the two controls Chris named.
+
+  Both of those live outside this module and the guard can see **neither**. A ceiling is a
+  registered parameter in a lane's own records, and a registered parameter can move: Lane B
+  reports (2026-11-30) that an approval of its own naming "attempt 1, ceiling $0.72" is now
+  being read against a registered ceiling of $1.13. That does not make the ruling wrong -- it
+  is how spend is bounded here -- but the bound is exactly as strong as each lane's locking
+  of its own ceiling, and nothing in `endpoint_guard.py` would notice if that lock slipped.
+  Anyone citing this bullet as the reason spend is safe is citing a control in another file,
+  which is the file to go and read.
 - **Any particular crop.** See item 2 above. An unapproved crop sent through a sanctioned
   host is still an unapproved send, and this file is not a defence for one.
 - **A claim that the provider works.** The guard asserts nothing about reachability, models,

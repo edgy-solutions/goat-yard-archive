@@ -258,3 +258,44 @@ scan covers every raise in the module, readers included.
   it is recorded here rather than changed quietly.
 - **No run happened.** Nothing was measured about any model, no endpoint was addressed, and
   nothing has been called through either hosted route.
+
+## Correction, and who sends where
+
+**A fact I asserted was stale, and Lane B corrected it.** In telling Lane B the new head I
+said its four control crops on sheet `3ac8580c8853b9f5` remain unapproved. They were approved
+on **2026-11-29**. I have verified the record rather than taking the correction on relay:
+`reextract_vol1/audits/APPROVAL_controls4_3ac8580c8853b9f5.json` in dr-voluminous,
+`self_sha16 fe5fcae68913b0d5`, `by "Chris Nogradi"`, `read_from "pixels, on the contact sheet,
+before any text beside them was relied on"`, naming the four crop sha16s and carrying his
+words including *"The $0.145 is approved."*
+
+The failure was mine and it is a kind worth naming: I carried a note forward that was true
+when it was written and did not re-derive it before using it. It also lived in a tree I was
+not looking at -- Lane B's records are untracked in dr-voluminous -- and **absence from a repo
+tree is not absence**. The principle I attached the wrong fact to still holds exactly as
+stated: a sanctioned host authorizes a destination, not a payload, and the guard cannot check
+which crops are approved.
+
+**Who sends where.** Lane B reports that both arms of its draw go through `openrouter.ai` and
+neither through `api.anthropic.com`, and that its spend there is authorized by Chris directly
+rather than by the openrouter record, which names Lane A2's hosted arms as its purpose. That
+is consistent with how the records are built -- the purpose sentence in an approval record is
+intent, not a mechanism, and the guard does not enforce which lane calls it -- and it is
+recorded here because a reader seeing Lane B traffic to a host whose record names A2 should
+not have to guess. **I have not verified Chris's authorization of Lane B's spend**; this line
+is Lane B's statement, attributed, not a finding of mine.
+
+**What that costs the spend bound.** Lane B also discloses a defect in its own disclosure
+gate: that approval binds three scopes -- `approves_attempts [1]`, `licenses.run` naming the
+draw registered in `PREDICTIONS_localizer45_bf942e009e51c71e.json`, and `what_was_approved`
+naming *"attempt 1, ceiling $0.72"* -- and the gate checks only the attempt number, the one
+field that has not moved. The lock is twice superseded and the registered ceiling is now
+$1.13. That gate is Lane B's to fix and it is reporting it to Chris with the run.
+
+The part that is mine: Chris's ruling makes **"each lane's locked ceiling"** one of the two
+things that bound spend in place of a path mechanism, and I wrote that into the anthropic
+approval record as the reason the absence of a mechanism costs nothing. It still is the
+reason -- but a ceiling is a registered parameter in another lane's records, it can move, and
+`endpoint_guard.py` can see neither it nor the limit on the key. The record now says so in
+the spend bullet rather than stating the bound flat. A bound named in one file and enforced
+in another is worth only the second file.
