@@ -53,6 +53,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -703,18 +704,60 @@ def git_state_both():
     return {"laneB": S.git_state(WS.LANE_B), "dr_voluminous": S.git_state(Path(str(A)).parents[1])}
 
 
-def gate_clean_run(start, end, mode):
+def _without(state, names):
+    u"""`git_state` for both repos with the named files taken out of the porcelain, and `dirty` and
+    `n` RECOMPUTED from what is left rather than carried over from the measurement."""
+    out = {}
+    for repo, s in state.items():
+        if "paths" not in s:                             # git_state's error shape: leave it alone
+            out[repo] = s
+            continue
+        keep = [l for l in s["paths"] if not any(nm in l for nm in names)]
+        # `dirty` comes from what is LEFT.  `n` can exceed len(paths) because git_state truncates
+        # the list at 12, so a tree stays dirty whenever the untruncated count is larger than the
+        # lines this function could actually see and strip.
+        n = s["n"] - (len(s["paths"]) - len(keep))
+        out[repo] = dict(s, paths=keep, n=n, dirty=bool(keep) or n > len(keep))
+    return out
+
+
+def gate_clean_run(start, end, mode, own_outputs=()):
     u"""A run is clean only if git_state at start and at end are both clean and identical.
 
     Not fatal, and that is deliberate: the rule says such a run is PROVISIONAL and cannot be cited
     in an ADR or a tier change.  So the verdict is computed, written into the artifact, and the
-    report's own first line carries it.  A rule enforced by silence is not enforced."""
-    same = canon(start) == canon(end)
-    clean = not (start["laneB"]["dirty"] or start["dr_voluminous"]["dirty"]
-                 or end["laneB"]["dirty"] or end["dr_voluminous"]["dirty"])
+    report's own first line carries it.  A rule enforced by silence is not enforced.
+
+    `own_outputs` is THIS RUN'S OWN JOURNAL and nothing else.  `git_end` is sampled after the calls
+    and before `write_artifacts` precisely so that the three artifacts cannot make a run provisional
+    -- a run must not be judged for its own output.  The journal, ruled in on 2026-11-30, is written
+    BEFORE the calls, so it lands inside that window, and without this a paid run could never be
+    clean no matter how still the tree was held.  That would be a gate measuring the wrong thing.
+
+    The exclusion is narrow (one content-addressed filename, shape-checked below), applies to both
+    terms, and is NAMED in the verdict next to the unstripped figures, because the characteristic
+    failure of an exclusion is that nobody downstream can see it was made."""
+    own = [Path(str(o)).name for o in own_outputs]
+    for nm in own:
+        chk(nm.startswith("JOURNAL_localizer45_") and nm.endswith(".jsonl"),
+            "only this run's own journal may be excluded from the clean-run verdict, and %r is not "
+            "one: an allow-list by shape, so no other dirty path can ride in on this argument" % nm)
+    raw_same = canon(start) == canon(end)
+    raw_clean = not (start["laneB"]["dirty"] or start["dr_voluminous"]["dirty"]
+                     or end["laneB"]["dirty"] or end["dr_voluminous"]["dirty"])
+    s2, e2 = _without(start, own), _without(end, own)
+    same = canon(s2) == canon(e2)
+    clean = not (s2["laneB"]["dirty"] or s2["dr_voluminous"]["dirty"]
+                 or e2["laneB"]["dirty"] or e2["dr_voluminous"]["dirty"])
     chk(isinstance(same, bool) and isinstance(clean, bool), "the clean-run verdict is not boolean")
+    chk(not own or (same or not raw_same) and (clean or not raw_clean),
+        "the exclusion made the verdict WORSE, which it cannot do by construction: raw "
+        "(identical=%r, clean=%r) stripped (identical=%r, clean=%r)"
+        % (raw_same, raw_clean, same, clean))
     return {"identical": same, "clean_at_both_ends": clean,
             "provisional": not (same and clean),
+            "ignored_own_outputs": own,
+            "before_ignoring_own_outputs": {"identical": raw_same, "clean_at_both_ends": raw_clean},
             "why": ("" if same and clean else
                     "the tree moved mid-run or was dirty; this run is provisional and cannot be "
                     "cited in an ADR or a tier change"),
@@ -883,12 +926,166 @@ def do_call(p, key, url, endpoint):
     return rec
 
 
-def send_all(payloads, key, url, endpoint):
+def ensure_out_dir(out_dir, why):
+    u"""Make the output directory, and report whether THIS RUN is the one that made it.
+
+    This used to live inside `write_artifacts`, as `None if out_dir.exists() else out_dir` just
+    above its own mkdir, which was right while the artifacts were the first thing written.  The
+    journal is now written first, so by the time `write_artifacts` looked, the answer was always
+    "it existed" -- and the stub cleanup would have reported a directory it created as one that
+    pre-existed the run, and left it behind.  A function deriving its own input fails silently.
+
+    The decision is knowable at exactly one moment, before the first write of any kind, so it is
+    taken here and passed down rather than re-derived from a filesystem that has moved on."""
+    out_dir = Path(WS.assert_inside(Path(out_dir), why=why))
+    created = None if out_dir.exists() else out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    chk(out_dir.is_dir(), "%s is not a directory after mkdir" % out_dir)
+    return out_dir, created
+
+
+def journal_key(mode, endpoint, payload_identity):
+    u"""The id the journal is filed under, and it is deliberately NOT `run_sha16`.
+
+    RULED 2026-11-30 (Chris): "store every paid reply to disk as it arrives, under the run id.  A
+    fault in a later call is a hold, and a resume skips calls already answered.  Paying twice for 45
+    answers is not a safeguard."
+
+    `run_sha16` mixes in `int(t0)`, a start-second, precisely so two runs cannot collide on an
+    artifact name.  That property is exactly wrong here: a resume IS a second run, and it has to
+    find the first one's replies, so the key must be stable across attempts.  What identifies the
+    work rather than the occasion is the payload identity (all 90 request bodies, byte for byte,
+    and the crops they carry), the mode, and the service.  Two runs share a journal when and only
+    when they would send the same bytes to the same place, which is the condition under which
+    skipping a call is sound.
+
+    Mode is in the key, so a stub run and a paid run can never share a journal.  The endpoint enters
+    as ROLE and HOST and not as `hostport`: the stub's port is ephemeral, so including it would make
+    a stub journal unresumable and the free rehearsal of this whole mechanism impossible.  A port is
+    an occasion, like the start-second; the role and the host are the destination."""
+    return sha16_bytes(("%s|%s|%s|%s" % (payload_identity, mode, endpoint["role"],
+                                         endpoint["url_host"])).encode("utf-8"))
+
+
+def journal_append(fh, p, rec, mode, payload_identity, lock_sha):
+    u"""One line per call, flushed and fsynced BEFORE the next call goes out.
+
+    Buffered, a crash or a kill loses exactly the replies that were dearest to get -- which is the
+    failure this exists to stop.  An fsync costs milliseconds against a call that costs seconds.
+
+    EVERY reply is written, errors included.  Only `load_journal` decides what may be skipped, and
+    it skips answers only; a journaled error is a record of money spent, not an answer."""
+    e = {"kind": "localizer45_journal_line", "mode": mode, "lock_self_sha16": lock_sha,
+         "payload_identity": payload_identity, "request_sha16": p["request_sha16"],
+         "crop_sha16_sent": p["crop_sha16_sent"],
+         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "record": rec}
+    line = json.dumps(e, ensure_ascii=False, sort_keys=True)
+    scan_for_leaks(line, "a journal line")
+    fh.write(line + "\n")
+    fh.flush()
+    os.fsync(fh.fileno())
+
+
+def open_journal(path):
+    u"""APPEND, and that is the opposite of the artifact writer two screens down.
+
+    `_new` opens an artifact with "x" because an artifact is a claim and a second claim on one name
+    is a collision.  A journal is the other kind of object: a ledger of calls that were PAID FOR,
+    and a later attempt is meant to add to it.  Opening it "w" would erase the replies a resume
+    exists to reuse -- the same money this change was ruled to stop spending twice."""
+    return io.open(str(path), "a", encoding="utf-8", newline="\n")
+
+
+def load_journal(path, mode, payloads, lock_sha, payload_identity, resuming):
+    u"""The replies an earlier attempt already paid for, keyed by request digest.
+
+    Only ANSWERED calls are returned.  A journaled error is not an answer, and skipping it would
+    turn one transient failure into a permanent hole in the population that no later count could
+    see.  The request digest is the key because the request body is what was paid for -- it carries
+    the base64 crop, the prompt and the cap -- so two calls share a key only if they are the same
+    call.
+
+    Every line is checked against THIS run before it is honoured: same lock, same payload identity,
+    same mode, a digest that is one of the planned requests, and a (span, arm) that matches the
+    payload filed under that digest.  A reply reused from different bytes is a fabricated
+    measurement and nothing downstream could ever tell."""
+    if not path.exists():
+        # The refusal goes BEFORE the early return, and the self-test is what found it missing here.
+        # This is the expensive direction of --resume: the operator believes 45 answers are on disk,
+        # the journal key has moved under them, and the run silently buys every one of them again.
+        chk(not resuming,
+            "--resume was passed and %s does not exist, so there is nothing to resume and every "
+            "call would be paid for from scratch.  Either the journal key has moved -- a different "
+            "lock, payload identity, mode or service -- or the earlier attempt never wrote one."
+            % path.name)
+        return {}
+    planned = dict((p["request_sha16"], p) for p in payloads)
+    chk(len(planned) == len(payloads),
+        "two of the %d payloads share a request digest, so the journal key is not unique per call"
+        % len(payloads))
+    done, lines, errs = {}, 0, 0
+    for ln in io.open(str(path), encoding="utf-8"):
+        ln = ln.strip()
+        if not ln:
+            continue
+        lines += 1
+        e = json.loads(ln)
+        chk(e.get("kind") == "localizer45_journal_line",
+            "journal line %d is a %r" % (lines, e.get("kind")))
+        chk(e.get("lock_self_sha16") == lock_sha,
+            "journal line %d was written under lock %r; this run is %r.  A reply paid for under a "
+            "different lock is evidence about that lock, not this one."
+            % (lines, e.get("lock_self_sha16"), lock_sha))
+        chk(e.get("payload_identity") == payload_identity,
+            "journal line %d carries payload identity %r; this run is %r"
+            % (lines, e.get("payload_identity"), payload_identity))
+        chk(e.get("mode") == mode,
+            "journal line %d was written in mode %r; this run is %r" % (lines, e.get("mode"), mode))
+        rs = e.get("request_sha16")
+        chk(rs in planned,
+            "journal line %d carries request digest %r, which is not one of the %d planned "
+            "requests" % (lines, rs, len(planned)))
+        rec = e.get("record") or {}
+        chk(rec.get("request_sha16") == rs,
+            "journal line %d is filed under %r and its record says %r"
+            % (lines, rs, rec.get("request_sha16")))
+        chk(rec.get("span_id") == planned[rs]["row"]["span_id"]
+            and rec.get("arm") == planned[rs]["arm"],
+            "journal line %d is filed under a digest whose planned span and arm are (%s, %s), but "
+            "the record says (%s, %s)"
+            % (lines, planned[rs]["row"]["span_id"], planned[rs]["arm"],
+               rec.get("span_id"), rec.get("arm")))
+        if rec.get("error"):
+            errs += 1
+        else:
+            done[rs] = rec
+    chk(len(done) + errs <= lines, "the journal accounting lost a line")
+    chk(len(done) < len(planned),
+        "%s holds an answer for all %d planned calls, which means a complete pass was paid for and "
+        "never scored.  That is not a resume, it is a lost run: look at the journal before "
+        "spending anything." % (path.name, len(planned)))
+    # The two-payments case this whole mechanism was ruled into existence to stop.  A journal with
+    # answers in it and no --resume is the one situation where carrying on costs real money for
+    # replies that are already on disk.
+    chk(resuming or not done,
+        "%s already holds %d ANSWERED calls of this exact run (%d lines, %d of them errors).  "
+        "Running without --resume would pay for those answers a second time, which is the thing "
+        "this journal exists to prevent.  Pass --resume to continue that attempt, or move the file "
+        "aside to start over knowing what that costs." % (path.name, len(done), lines, errs))
+    chk(not resuming or done,
+        "--resume was passed and %s holds no answered call, so there is nothing to resume.  Either "
+        "the wrong journal is being named or the earlier attempt bought nothing; run without "
+        "--resume rather than letting the flag pass silently." % path.name)
+    return done
+
+
+def send_all(payloads, key, url, endpoint, journal):
     u"""The loop, with the run-level faults the lock registers.
 
     A faulted HEAD poisons the load: if the FIRST call of an arm fails, that arm's whole pass is
     discarded, not patched around -- every later item of it would be unmeasured rather than fine.
-    Four consecutive dead items is a run-level fault too.  Both abort and write nothing.
+    Four consecutive dead items is a run-level fault too.  Neither writes an artifact and neither
+    scores anything.
 
     EVERY ARM'S HEAD IS CALLED BEFORE ANY ARM'S BODY, and that ordering is the whole point of the
     first stanza below.  `build_payloads` emits arm-major (`for arm in arms: for r in rows`), so in
@@ -899,7 +1096,37 @@ def send_all(payloads, key, url, endpoint):
     the remedy is to discard: a rule that throws work away should be reached before the work is
     paid for, not after.  Nothing about the payloads changes here, only the order in which they are
     called, and the records are sorted back into payload order before returning so that no
-    consumer -- the written .jsonl included -- can tell the difference."""
+    consumer -- the written .jsonl included -- can tell the difference.
+
+    EVERY REPLY IS ON DISK BEFORE THE NEXT CALL GOES OUT, and an answer already in the journal is
+    not bought again.  The head probe made a head fault cheap; it did nothing for a fault at call
+    89, which still threw 88 paid replies away.  RULED 2026-11-30: that is a HOLD.  The fault still
+    stops the run, still writes no artifact and still scores nothing -- "write nothing" governs
+    SCORING -- but the replies stay on disk and a resume starts from where the money stopped."""
+    done = journal["done"]
+    made, reused = [], []
+
+    def call_or_reuse(i, p):
+        hit = done.get(p["request_sha16"])
+        if hit is not None:
+            # A per-item assertion at the point of REUSE, not only in `load_journal`.  Two reasons:
+            # the record that goes into `recs` is the thing that must match the payload at this
+            # index, and the post-loop check that every item contributed an assertion would
+            # otherwise quietly weaken by three for every call a resume skips.
+            chk(hit["span_id"] == p["row"]["span_id"] and hit["arm"] == p["arm"]
+                and hit["request_sha16"] == p["request_sha16"] and not hit.get("error"),
+                "the journalled reply for payload %d is (%s, %s, %s, error=%r) and the payload is "
+                "(%s, %s, %s)"
+                % (i, hit.get("span_id"), hit.get("arm"), hit.get("request_sha16"),
+                   hit.get("error"), p["row"]["span_id"], p["arm"], p["request_sha16"]))
+            reused.append(i)
+            return hit
+        rec = do_call(p, key, url, endpoint)
+        journal_append(journal["fh"], p, rec, journal["mode"], journal["payload_identity"],
+                       journal["lock_sha"])
+        made.append(i)
+        return rec
+
     heads, rest, seen = [], [], set()
     for i, p in enumerate(payloads):
         if p["arm"] in seen:
@@ -914,31 +1141,43 @@ def send_all(payloads, key, url, endpoint):
         % (len(heads), len(rest), len(payloads)))
 
     by_payload = []
-    for i, p in heads:
-        rec = do_call(p, key, url, endpoint)
-        by_payload.append((i, rec))
-        if rec["error"]:
-            f = S.RunFault(
-                "the FIRST call of arm %s faulted (%s).  A `done: false` at the head of a load "
-                "leaves every later item of it UNMEASURED, not fine: the arm's pass is discarded "
-                "and the run is rerun from the top, never spliced.  This is the head PROBE, so the "
-                "other arms' bodies have not been paid for: %d of %d calls were made."
-                % (p["arm"], rec["error"], len(by_payload), len(payloads)))
-            # Carried on the exception, not only in the prose, so the caller can ASSERT the bound
-            # instead of a reader checking a sentence.  The invariant is the repair: a head fault
-            # can have paid for at most one call per arm.
-            f.head_fault, f.calls_made = True, len(by_payload)
-            raise f
+    try:
+        for i, p in heads:
+            rec = call_or_reuse(i, p)
+            by_payload.append((i, rec))
+            if rec["error"]:
+                f = S.RunFault(
+                    "the FIRST call of arm %s faulted (%s).  A `done: false` at the head of a load "
+                    "leaves every later item of it UNMEASURED, not fine: the arm's pass is "
+                    "discarded and the run is rerun from the top, never spliced.  This is the head "
+                    "PROBE, so the other arms' bodies have not been paid for: %d of %d calls were "
+                    "made." % (p["arm"], rec["error"], len(by_payload), len(payloads)))
+                # Carried on the exception, not only in the prose, so the caller can ASSERT the
+                # bound instead of a reader checking a sentence.  The invariant is the repair: a
+                # head fault can have paid for at most one call per arm.
+                f.head_fault, f.calls_made = True, len(by_payload)
+                raise f
 
-    consecutive = 0
-    for i, p in rest:
-        rec = do_call(p, key, url, endpoint)
-        by_payload.append((i, rec))
-        consecutive = consecutive + 1 if rec["error"] else 0
-        if consecutive >= CONSECUTIVE_FAIL_ABORT:
-            raise S.RunFault("%d consecutive dead items ending at %s %s: run-level fault, the run "
-                             "aborts and writes nothing"
-                             % (consecutive, p["row"]["span_id"], p["arm"]))
+        consecutive = 0
+        for i, p in rest:
+            rec = call_or_reuse(i, p)
+            by_payload.append((i, rec))
+            consecutive = consecutive + 1 if rec["error"] else 0
+            if consecutive >= CONSECUTIVE_FAIL_ABORT:
+                raise S.RunFault("%d consecutive dead items ending at %s %s: run-level fault, the "
+                                 "run aborts and scores nothing"
+                                 % (consecutive, p["row"]["span_id"], p["arm"]))
+    except S.RunFault as e:
+        # What the caller needs in order to tell a HOLD from a discard, measured here rather than
+        # re-derived there.  A head fault stays a discard: at most one call per arm was made, so
+        # there is nothing worth holding.  Anything later -- the consecutive-dead rule, a 429 out of
+        # `do_call` -- is a hold, because by then real replies are on disk.
+        e.journal_path, e.journal_answered = journal["path"], len(
+            [r for _, r in by_payload if not r.get("error")])
+        e.calls_made_this_attempt, e.calls_reused = len(made), len(reused)
+        if not getattr(e, "head_fault", False):
+            e.hold = True
+        raise
 
     # Back into payload order, so the call order is invisible downstream.  Asserted rather than
     # trusted: a sort that silently dropped or duplicated a record would be a quiet miscount in
@@ -950,6 +1189,9 @@ def send_all(payloads, key, url, endpoint):
     chk([(r["span_id"], r["arm"]) for r in recs]
         == [(p["row"]["span_id"], p["arm"]) for p in payloads],
         "the records are not in payload order after the head probe was sorted back")
+    chk(len(made) + len(reused) == len(payloads),
+        "%d calls made and %d reused for %d payloads" % (len(made), len(reused), len(payloads)))
+    journal["made"], journal["reused"] = len(made), len(reused)
     return recs
 
 
@@ -1190,14 +1432,17 @@ def report_lines(header, decisions, sec, fals, score, recs, arms):
     return L
 
 
-def write_artifacts(out_dir, header, recs, decisions, sec, fals, score, arms):
+def write_artifacts(out_dir, header, recs, decisions, sec, fals, score, arms, created_dir):
     out_dir = Path(WS.assert_inside(Path(out_dir), why="the run's artifacts"))
     # `assert_inside` returns the REQUEST, not a realized path: it resolves only to decide
     # and hands back what it was given, so nothing downstream holds a canonical directory.
-    # The cleanup block needs to know whether this run MADE the directory it removes, and
-    # the only moment that is knowable is here, before the mkdir.
-    created_dir = None if out_dir.exists() else out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
+    # `created_dir` ARRIVES now and is not derived here.  It says whether this run made the
+    # directory, which the cleanup block needs and which stopped being knowable at this line the
+    # moment the journal began writing before the artifacts did.  `ensure_out_dir` decides it.
+    chk(out_dir.is_dir(), "%s is not a directory: ensure_out_dir runs before anything is written, "
+                          "so by here it must exist" % out_dir)
+    chk(created_dir is None or Path(created_dir) == out_dir,
+        "created_dir is %r and the artifacts are going to %r" % (created_dir, out_dir))
     run = header["run_sha16"]
     # THE FILENAME TOKEN, sanitised.  "stub:normal" put all three artifacts into NTFS alternate
     # data streams on a zero-byte file: the sizes were real, the paths resolved, and the directory
@@ -1264,7 +1509,7 @@ def write_artifacts(out_dir, header, recs, decisions, sec, fals, score, arms):
             chk(v.stat().st_size == wrote[k],
                 "the %s artifact is %d bytes on disk and %d were written"
                 % (k, v.stat().st_size, wrote[k]))
-    return paths, created_dir
+    return paths
 
 
 # ------------------------------------------------------------------------------------- the stub
@@ -1418,6 +1663,9 @@ def start_stub(scenario, table, payloads):
 
 
 # ------------------------------------------------------------------------------------- the self-test
+SELF_TEST_PIN = 206
+
+
 def self_test():
     u"""The parser, the decision rule, the secondary and the falsifier arithmetic over hand-made
     inputs.  No files, no network.  The check COUNT is asserted: an exception in a hand-rolled
@@ -1564,15 +1812,135 @@ def self_test():
         raise AssertionError("the leak scan passed key material")
     except AssertionError as e:
         chk("key material" in str(e), "the leak scan raised the wrong thing for a key")
+    # --- the clean-run exclusion, which is a gate WEAKENED and so has to be shown to admit one
+    # thing only.  The send case is what it was written for and it is unreachable in a stub run
+    # (`debug/` is gitignored, so the journal never reaches the porcelain), so: synthetic states.
+    _JN = "JOURNAL_localizer45_0123456789abcdef.jsonl"
+    def _st(paths):
+        return {"laneB": {"head": "h", "dirty": False, "n": 0, "paths": []},
+                "dr_voluminous": {"head": "h", "dirty": bool(paths), "n": len(paths),
+                                  "paths": list(paths)}}
+    _s = _st([])
+    _e = _st(["?? reextract_vol1/audits/%s" % _JN])
+    _v = gate_clean_run(_s, _e, "send", own_outputs=[Path("/x/audits") / _JN])
+    chk(_v["identical"] and _v["clean_at_both_ends"] and not _v["provisional"],
+        "a tree that moved ONLY by this run's own journal came out provisional, so a paid run "
+        "could never be clean however still the tree was held")
+    chk(_v["before_ignoring_own_outputs"] == {"identical": False, "clean_at_both_ends": False},
+        "the unstripped verdict is not recorded beside the stripped one, so the exclusion is "
+        "invisible to every later reader")
+    chk(_v["ignored_own_outputs"] == [_JN], "the exclusion does not name what it excluded")
+    # ... and it must NOT swallow a tree that moved for any other reason.
+    _v2 = gate_clean_run(_s, _st(["?? reextract_vol1/audits/%s" % _JN,
+                                  " M pipeline/reextract/score45_run.py"]), "send",
+                         own_outputs=[Path(_JN)])
+    chk(_v2["provisional"] and not _v2["identical"],
+        "a real mid-run change rode in alongside the journal: the exclusion is not narrow")
+    _v3 = gate_clean_run(_st([]), _st([]), "send", own_outputs=[Path(_JN)])
+    chk(not _v3["provisional"], "a still tree with a journal argument came out provisional")
+    # The truncation hole: git_state keeps only 12 porcelain lines but counts them all, so stripping
+    # the one visible journal line must not report a tree with 30 other changes as clean.
+    _big = _st(["?? reextract_vol1/audits/%s" % _JN])
+    _big["dr_voluminous"]["n"] = 31
+    chk(gate_clean_run(_s, _big, "send", own_outputs=[Path(_JN)])["provisional"],
+        "a tree with 30 unlisted changes was called clean because the one line git_state did show "
+        "happened to be the journal")
+    for _bad in ("LOCALIZER45_stub-normal_x.jsonl", "score45_run.py", _JN + ".bak", "JOURNAL.jsonl"):
+        try:
+            gate_clean_run(_s, _e, "send", own_outputs=[Path(_bad)])
+            raise AssertionError("the clean-run exclusion accepted %r" % _bad)
+        except AssertionError as _x:
+            chk("only this run's own journal" in str(_x),
+                "the exclusion refused %r for the wrong reason: %s" % (_bad, str(_x)[:90]))
+
+    # --- the journal: the key, and every line check that stands between a resume and a fake read
+    _ep = {"role": "send", "url_host": "openrouter.ai", "hostport": "openrouter.ai:443"}
+    _ep_port = dict(_ep, hostport="openrouter.ai:8443")
+    chk(journal_key("send", _ep, "pid1") == journal_key("send", _ep_port, "pid1"),
+        "the journal key moved with the port, so a stub journal could never be resumed")
+    chk(journal_key("send", _ep, "pid1") != journal_key("stub", _ep, "pid1"),
+        "a stub run and a paid run share a journal key")
+    chk(journal_key("send", _ep, "pid1") != journal_key("send", _ep, "pid2"),
+        "the journal key does not move with the payload identity")
+    chk(journal_key("send", _ep, "pid1")
+        != journal_key("send", {"role": "send", "url_host": "example.invalid"}, "pid1"),
+        "the journal key does not move with the host")
+
+    _d = Path(tempfile.mkdtemp(prefix="loc45jt-"))
+    _pay = [{"request_sha16": "r1", "arm": "arm/a", "crop_sha16_sent": "c1",
+             "row": {"span_id": "p1:n1"}},
+            {"request_sha16": "r2", "arm": "arm/a", "crop_sha16_sent": "c2",
+             "row": {"span_id": "p2:n1"}}]
+
+    def _line(**kw):
+        e = {"kind": "localizer45_journal_line", "mode": "send", "lock_self_sha16": "L",
+             "payload_identity": "PID", "request_sha16": "r1", "crop_sha16_sent": "c1", "at": "t",
+             "record": {"span_id": "p1:n1", "arm": "arm/a", "request_sha16": "r1", "error": None}}
+        e.update(kw)
+        return json.dumps(e, sort_keys=True)
+
+    def _jw(*lines):
+        p = _d / ("j%d.jsonl" % len(list(_d.glob("*.jsonl"))))
+        io.open(str(p), "w", encoding="utf-8", newline="\n").write("".join(l + "\n" for l in lines))
+        return p
+
+    def _refuses(p, resuming, needle, why):
+        try:
+            load_journal(p, "send", _pay, "L", "PID", resuming)
+        except AssertionError as e:
+            chk(needle in str(e), "%s: refused with %r" % (why, str(e)[:120]))
+            return
+        raise AssertionError("load_journal accepted %s" % why)
+
+    chk(load_journal(_d / "absent.jsonl", "send", _pay, "L", "PID", False) == {},
+        "an absent journal is not an empty one")
+    _ok = load_journal(_jw(_line()), "send", _pay, "L", "PID", True)
+    chk(list(_ok) == ["r1"] and _ok["r1"]["span_id"] == "p1:n1",
+        "a good journal line did not come back as an answered call")
+    # An ERROR is money spent and is not an answer: skipping it would leave a hole in the population
+    # that no later count could see.
+    chk(load_journal(_jw(_line(record={"span_id": "p1:n1", "arm": "arm/a", "request_sha16": "r1",
+                                       "error": "http500:x"})),
+                      "send", _pay, "L", "PID", False) == {},
+        "a journalled ERROR was returned as an answer, so a resume would skip an unmeasured item")
+    _refuses(_jw(_line()), False, "without --resume",
+             "answers in the journal and no --resume, which is the two-payments case")
+    _refuses(_jw(_line(lock_self_sha16="OTHER")), True, "under lock", "a line from another lock")
+    _refuses(_jw(_line(payload_identity="OTHER")), True, "payload identity",
+             "a line from another payload identity")
+    _refuses(_jw(_line(mode="stub")), True, "in mode", "a stub reply offered to a paid run")
+    _refuses(_jw(_line(request_sha16="r9")), True, "not one of the",
+             "a digest that is not a planned request")
+    _refuses(_jw(_line(record={"span_id": "p2:n1", "arm": "arm/a", "request_sha16": "r1",
+                               "error": None})),
+             True, "planned span and arm", "a record filed under another span's digest")
+    _refuses(_jw(_line(record={"span_id": "p1:n1", "arm": "arm/a", "request_sha16": "r9",
+                               "error": None})),
+             True, "its record says", "a record whose own digest disagrees with its line")
+    _refuses(_jw(_line(kind="something_else")), True, "is a ", "a line of another kind")
+    _refuses(_jw(_line(), _line(request_sha16="r2",
+                                record={"span_id": "p2:n1", "arm": "arm/a",
+                                        "request_sha16": "r2", "error": None})),
+             True, "a complete pass was paid for",
+             "a journal holding every planned answer, which is a lost run and not a resume")
+    _refuses(_d / "absent.jsonl", True, "nothing to resume",
+             "--resume against a journal that holds nothing")
+    shutil.rmtree(str(_d), ignore_errors=True)
+
     # MEASURED on 2026-11-25, the first execution of this module, and not estimated: the 44 that
     # stood here was a number I wrote while writing the suite and never ran.  It is a snapshot and
     # it says nothing about whether the checks are good -- its one job is that an exception cannot
     # end this hand-rolled suite quietly, which has cost this lane 40 assertions once already.
-    # Changing a check means changing this number in the same commit, on purpose.  The 74 is the
-    # count BEFORE the pin's own check, so the line the run prints reads 75; both numbers are real
-    # and neither is a typo for the other.
+    # Changing a check means changing SELF_TEST_PIN in the same commit, on purpose.  It is the count
+    # BEFORE the pin's own check, so the line the run prints reads one higher; both numbers are real
+    # and neither is a typo for the other.  It moved 74 -> 206 on 2026-11-30 with the journal and
+    # clean-run suites, and most of those 132 are not lines of test: `load_journal` asserts six
+    # things about every line it reads, so each refusal above spends the checks of the lines it got
+    # through before refusing.  The number lives in a module constant rather than inline because the
+    # count the suite asserts and the count it reports have to be one term, not two.
     ran = CHECKS - before
-    chk(ran == 74, "the self-test ran %d checks, not the 74 it asserts" % ran)
+    chk(ran == SELF_TEST_PIN,
+        "the self-test ran %d checks, not the %d it asserts" % (ran, SELF_TEST_PIN))
     return CHECKS - before
 
 
@@ -1618,6 +1986,10 @@ def main():
     ap.add_argument("--expect-checks", type=int, default=None,
                     help="required for --send: the pre-call check count a free --dry-run pinned")
     ap.add_argument("--expect-payload-digest", default=None)
+    ap.add_argument("--resume", action="store_true",
+                    help="continue the attempt whose replies are in this run's journal: calls "
+                         "already ANSWERED are not sent again.  Refused if the journal holds no "
+                         "answer, and REQUIRED if it holds one.")
     a = ap.parse_args()
     modes = [m for m in ("self_test", "dry_run", "stub_run", "send") if getattr(a, m)]
     if len(modes) != 1:
@@ -1710,9 +2082,26 @@ def main():
             print("      scripted   %-10s %-28s %s" % (sid, arm.split("/")[-1], why))
 
     endpoint = gate_endpoint(mode if mode != "dry" else "stub", url, payloads)
+
+    # THE JOURNAL, read before a single call goes out.  It is loaded here and not inside `send_all`
+    # because a refusal about money has to arrive before any is spent: a journal full of answers and
+    # no --resume must stop the run at argument-checking cost, not at call 46.
+    out_dir, created_dir = ensure_out_dir(out_dir, "the run's output directory, before the "
+                                                   "journal is opened in it")
+    jkey = journal_key(mode, endpoint, facts["payload_identity"])
+    jpath = out_dir / ("JOURNAL_localizer45_%s.jsonl" % jkey)
+    jdone = load_journal(jpath, mode, payloads, LOCK_SHA, facts["payload_identity"], a.resume)
+    print("  journal         %s (%d answered call%s already paid for%s)"
+          % (jpath.name, len(jdone), "" if len(jdone) == 1 else "s",
+             ", skipped by --resume" if jdone else ""))
+    jfh = open_journal(jpath)
+    journal = {"path": jpath, "key": jkey, "fh": jfh, "done": jdone, "mode": mode,
+               "payload_identity": facts["payload_identity"], "lock_sha": LOCK_SHA,
+               "made": None, "reused": None}
+
     t0 = time.time()
     try:
-        recs = send_all(payloads, key, url, endpoint)
+        recs = send_all(payloads, key, url, endpoint, journal)
     except S.RunFault as e:
         print("")
         print("RUN-LEVEL FAULT: %s" % e)
@@ -1735,7 +2124,37 @@ def main():
                 "which is the defect the probe was added to remove" % (cm, n_arms, cm))
             print("  head probe: %d of %d calls made (at most one per arm), so no arm's body was "
                   "paid for before the fault was reached" % (cm, len(payloads)))
-        print("  nothing was written.  The run is rerun from the top, never spliced.")
+        jfh.close()
+        if getattr(e, "hold", False):
+            # RULED 2026-11-30.  The fault still stops everything that makes a claim -- no artifact,
+            # no decision, no falsifier, no score -- and that is what "write nothing" governs.  What
+            # it no longer does is throw away replies that were paid for, because a rule whose only
+            # effect is a second payment for the same 45 answers is not a safeguard.
+            print("  HOLD, not a discard.  %d answered repl%s are on disk and will NOT be bought "
+                  "again:" % (e.journal_answered, "y" if e.journal_answered == 1 else "ies"))
+            print("     %s" % e.journal_path)
+            print("     this attempt made %d call%s and reused %d."
+                  % (e.calls_made_this_attempt,
+                     "" if e.calls_made_this_attempt == 1 else "s", e.calls_reused))
+            print("     resume with the same pins plus --resume; nothing is scored or asserted "
+                  "until a pass completes clean.")
+        else:
+            # A HEAD fault is still the discard case -- but "discard" was always about SCORING, and
+            # since the journal it is no longer about the bytes.  What separates the two faults now
+            # is the advice, not the disk: a head fault says the arm itself is wrong, so resuming
+            # before it is fixed just buys the same refusal again; and if the fix changes what is
+            # SENT, the payload identity moves, the journal key moves with it, and these replies
+            # stop applying -- which is correct, because they answered a different question.
+            print("  nothing was written and nothing is scored: the run is rerun from the top, "
+                  "never spliced.")
+            print("     %d repl%s this attempt paid for, the faulted one included, %s on disk:"
+                  % (e.calls_made_this_attempt,
+                     "y" if e.calls_made_this_attempt == 1 else "ies",
+                     "is" if e.calls_made_this_attempt == 1 else "are"))
+            print("     %s" % e.journal_path)
+            print("     %d of them answered.  Fix the ARM before resuming -- and if the fix "
+                  "changes what is sent, the payload identity moves and this journal correctly "
+                  "stops applying." % e.journal_answered)
         left = sorted(p.name for p in Path(out_dir).glob("LOCALIZER45_*")) \
             if Path(out_dir).exists() else []
         print("  artifacts in %s: %s" % (out_dir, left or "none"))
@@ -1789,9 +2208,19 @@ def main():
         "endpoint": endpoint,
         "wall_clock_s": round(wall, 1),
         "retries_total": sum(r["retries"] for r in recs),
+        # A MEASUREMENT NOT PERSISTED IS A COMMENT.  `cost_usd_total` below is the cost of the
+        # records, which after a resume is the cost of SEVERAL attempts; these three say how the
+        # pass was actually assembled, so the figure can be read for what it is.
+        "journal": {"file": jpath.name, "key": jkey,
+                    "calls_made_this_attempt": journal["made"],
+                    "calls_reused_from_journal": journal["reused"],
+                    "is": "every reply was written to the journal before the next call went out.  "
+                          "A reused reply was paid for by an earlier attempt of this exact run "
+                          "(same lock, same payload identity, same mode, same request bytes) and "
+                          "its cost_usd is that attempt's."},
         "checks_precall": precall_checks, "checks_total": None,
         "git_start": git_start, "git_end": git_end,
-        "clean_run": gate_clean_run(git_start, git_end, mode),
+        "clean_run": gate_clean_run(git_start, git_end, mode, own_outputs=[jpath]),
         "what_this_cannot_settle": lock["what_this_cannot_settle"],
         "stub_note": None if a.send else
             "The replies were scripted in localizer45_run.stub_table from the signed strings. "
@@ -1801,7 +2230,9 @@ def main():
                                  "mode": header["mode"], "endpoint": endpoint["hostport"],
                                  "started": int(t0)})
     header["checks_total"] = CHECKS
-    paths, created_dir = write_artifacts(out_dir, header, recs, decisions, sec, fals, score, facts["arms"])
+    jfh.close()
+    paths = write_artifacts(out_dir, header, recs, decisions, sec, fals, score, facts["arms"],
+                            created_dir)
     print("")
     print("  verdicts        %s" % ", ".join(
         "%s %d" % (v, sum(1 for d in decisions if d["verdict"] == v)) for v in VERDICTS))
@@ -1825,6 +2256,11 @@ def main():
     if not a.send and not a.keep:
         for p in sorted(paths.values()):
             p.unlink()
+        # The stub journal goes with them.  It records fake money, and leaving it behind would make
+        # the NEXT stub run refuse itself for holding answers -- and would also keep `rmdir` below
+        # from ever succeeding.  A paid journal is never removed by this module.
+        if jpath.exists():
+            jpath.unlink()
         # AIM THE DELETE AT WHAT THIS RUN CREATED, not at what --out-dir resolves to.  The
         # location gate admits `AUDITS/x/..` correctly -- it IS inside the allowed root --
         # and the artifacts then land in the signed audits root itself, which this block
