@@ -83,7 +83,7 @@ A = Path(str(diag.DATA))
 #: (93c398cd1c1d2267), so this is a re-run of the same draw at a corrected cap, attempt still 1, and
 #: not a different question.  The cap change moves every request digest: the payload identity is no
 #: longer 76a1714a15d3001b, and a dry run reads the new one.
-LOCK_SHA = "a86bb34963bc2183"
+LOCK_SHA = "1ba83cb786a4a604"
 LOCK_PATH = A / ("PREDICTIONS_localizer45_%s.json" % LOCK_SHA)
 CLEAN_SHEET = A / LOCK.SHEET41
 CLEAN_SHEET_BYTES_SHA = LOCK.SHEET41_SHA
@@ -286,7 +286,20 @@ def run_params(lock):
     chk(cap == LOCK.MAX_TOKENS_PINNED and cap < H.MAX_TOKENS,
         "the cap in the lock is %d, the module pins %d, and the sender default is %d"
         % (cap, LOCK.MAX_TOKENS_PINNED, H.MAX_TOKENS))
-    return arms, cap, int(r["calls"])
+    # The reasoning toggle, for the same reason as the arms and the cap: it changes what is SENT and
+    # what is BILLED, so the sender does not hold its own copy of it.
+    chk("reasoning_disabled_for" in r,
+        "the lock registers no `reasoning_disabled_for`.  It is not optional and it does not "
+        "default to empty: a sender that quietly sent no toggle under a lock written for one would "
+        "reproduce the qwen cap fault and spend the attempt doing it.")
+    off = list(r["reasoning_disabled_for"])
+    chk(len(off) == len(set(off)), "the lock names an arm twice in reasoning_disabled_for: %r" % off)
+    for nm in off:
+        chk(nm in arms,
+            "the lock disables reasoning for %r, which is not one of its arms %r.  A name that "
+            "matches no arm disables reasoning on NOTHING and the run would silently send the "
+            "payload that faulted, which is the whole thing this lock exists to change." % (nm, arms))
+    return arms, cap, int(r["calls"]), tuple(off)
 
 
 # ----------------------------------------------------------------------------------- the population
@@ -765,11 +778,19 @@ def gate_clean_run(start, end, mode, own_outputs=()):
 
 
 # ------------------------------------------------------------------------------------- the payloads
-def build_body(arm, img_b64, cap):
+def build_body(arm, img_b64, cap, reasoning_off):
     u"""One image, the question, the answer shape.  No note text, no candidate, no signed form, no
     verse, no page number, no neighbouring span -- and no reasoning ladder: presence is not a hard
-    glyph read, and a ladder step would change the payload and the cost without moving the endpoint."""
-    return {"model": arm, "temperature": 0, "max_tokens": cap,
+    glyph read, and a ladder step would change the payload and the cost without moving the endpoint.
+
+    `reasoning_off` names the arms that must be told so EXPLICITLY, and comes from the lock.  The
+    qwen arm is in it because it does not merely volunteer a ladder, it spends the whole cap on one:
+    measured, every attempt returned finish_reason `length`, 1150 completion tokens all of them
+    reasoning, and content of length zero -- an answer that cannot be parsed because it was never
+    written.  With `{"enabled": false}` the same crop came back `stop`, 69 completion tokens, 0
+    reasoning tokens and clean JSON.  The toggle is per REQUEST, not per model (a memory of mine:
+    the OpenAI-shaped /v1 route drops a model-level think setting), so it has to ride in the body."""
+    body = {"model": arm, "temperature": 0, "max_tokens": cap,
             "provider": {"data_collection": "deny"},
             "usage": {"include": True},
             "messages": [{"role": "user", "content": [
@@ -777,9 +798,12 @@ def build_body(arm, img_b64, cap):
                  "image_url": {"url": "data:image/png;base64,%s" % img_b64}},
                 {"type": "text", "text": PROMPT},
             ]}]}
+    if arm in reasoning_off:
+        body["reasoning"] = {"enabled": False}
+    return body
 
 
-def build_payloads(rows, arms, crop_dir, allow_fault, cap):
+def build_payloads(rows, arms, crop_dir, allow_fault, cap, reasoning_off):
     u"""`crop_dir`, `allow_fault` and `cap` are REQUIRED arguments with no defaults.
 
     A function that derives its own input fails silently.  Had `crop_dir` defaulted, a control run
@@ -795,7 +819,10 @@ def build_payloads(rows, arms, crop_dir, allow_fault, cap):
             sent = sha16_bytes(base64.b64decode(b64))
             chk(sent == S.stream_sha16(src),
                 "%s: the encoded bytes do not hash to the file on disk" % r["span_id"])
-            body = build_body(arm, b64, cap)
+            body = build_body(arm, b64, cap, reasoning_off)
+            chk(("reasoning" in body) == (arm in reasoning_off),
+                "%s: the reasoning flag in the body does not match the lock's "
+                "reasoning_disabled_for" % r["span_id"])
             H._no_hebrew_outbound(body)
             chk(not HEB.search(PROMPT), "the prompt itself carries Hebrew")
             out.append({"arm": arm, "channel": "bare", "row": r, "body": body,
@@ -1663,7 +1690,7 @@ def start_stub(scenario, table, payloads):
 
 
 # ------------------------------------------------------------------------------------- the self-test
-SELF_TEST_PIN = 206
+SELF_TEST_PIN = 270
 
 
 def self_test():
@@ -1812,6 +1839,48 @@ def self_test():
         raise AssertionError("the leak scan passed key material")
     except AssertionError as e:
         chk("key material" in str(e), "the leak scan raised the wrong thing for a key")
+    # --- the reasoning toggle: read out of the lock, and it has to REACH the body
+    _ARMS = ["anthropic/claude-opus-5.5", "qwen/qwen3.7-plus"]
+
+    def _rlock(off, arms=None):
+        return {"run": {"arms": list(_ARMS if arms is None else arms), "channels": ["bare"],
+                        "draws_per_item": 1, "max_tokens": LOCK.MAX_TOKENS_PINNED, "calls": 90,
+                        "reasoning_disabled_for": off}}
+
+    _a, _c, _n, _off = run_params(_rlock(["qwen/qwen3.7-plus"]))
+    chk(_off == ("qwen/qwen3.7-plus",), "run_params did not return the lock's toggle: %r" % (_off,))
+    chk(run_params(_rlock([]))[3] == (), "an empty toggle list did not come back empty")
+    _b_q = build_body("qwen/qwen3.7-plus", "AAAA", 10, _off)
+    _b_o = build_body("anthropic/claude-opus-5.5", "AAAA", 10, _off)
+    chk(_b_q.get("reasoning") == {"enabled": False},
+        "the named arm's body carries no disabled-reasoning flag, so the attempt would send the "
+        "payload that faulted: %r" % (_b_q.get("reasoning"),))
+    chk("reasoning" not in _b_o,
+        "the flag reached an arm the lock did not name -- opus is ANSWERING and is not being "
+        "changed by this lock")
+    chk(canon(build_body("qwen/qwen3.7-plus", "AAAA", 10, ())) == canon(
+        dict((k, v) for k, v in _b_q.items() if k != "reasoning")),
+        "the flag is not the ONLY difference the toggle makes to the body")
+    for _bad, _needle, _why in (
+            (["qwen/qwen-3.7-plus"], "is not one of its arms", "a one-character typo in an arm name"),
+            (["qwen/qwen3.7-plus:batch"], "is not one of its arms", "a :batch variant"),
+            (["qwen/qwen3.7-plus", "qwen/qwen3.7-plus"], "names an arm twice", "a duplicate"),
+            (["anthropic/claude-opus-5.5", "qwen/qwen3.7-plus", "x/y"], "is not one of its arms",
+             "a third name alongside the two real arms")):
+        try:
+            run_params(_rlock(_bad))
+            raise AssertionError("run_params accepted %s: %r" % (_why, _bad))
+        except AssertionError as _x:
+            chk(_needle in str(_x), "%s was refused for the wrong reason: %s" % (_why, str(_x)[:100]))
+    _nokey = _rlock([])
+    del _nokey["run"]["reasoning_disabled_for"]
+    try:
+        run_params(_nokey)
+        raise AssertionError("run_params accepted a lock with no reasoning_disabled_for at all")
+    except AssertionError as _x:
+        chk("registers no `reasoning_disabled_for`" in str(_x),
+            "an unregistered toggle aborted instead of refusing: %s" % str(_x)[:120])
+
     # --- the clean-run exclusion, which is a gate WEAKENED and so has to be shown to admit one
     # thing only.  The send case is what it was written for and it is unreachable in a stub run
     # (`debug/` is gitignored, so the journal never reaches the porcelain), so: synthetic states.
@@ -1934,9 +2003,9 @@ def self_test():
     # Changing a check means changing SELF_TEST_PIN in the same commit, on purpose.  It is the count
     # BEFORE the pin's own check, so the line the run prints reads one higher; both numbers are real
     # and neither is a typo for the other.  It moved 74 -> 206 on 2026-11-30 with the journal and
-    # clean-run suites, and most of those 132 are not lines of test: `load_journal` asserts six
-    # things about every line it reads, so each refusal above spends the checks of the lines it got
-    # through before refusing.  The number lives in a module constant rather than inline because the
+    # clean-run suites, and 206 -> 270 the same day with the reasoning toggle, and most of those are
+    # not lines of test: `load_journal` asserts six things about every line it reads and `run_params`
+    # seven, so each refusal above spends the checks of the lines it got through before refusing.  The number lives in a module constant rather than inline because the
     # count the suite asserts and the count it reports have to be one term, not two.
     ran = CHECKS - before
     chk(ran == SELF_TEST_PIN,
@@ -1948,18 +2017,19 @@ def self_test():
 def precall(mode, dry, lock):
     u"""Every gate that can run before a call, in one place, so `--dry-run` and `--send` cannot
     disagree about which gates ran.  Returns (rows, payloads, facts)."""
-    arms, cap, n_reg = run_params(lock)
+    arms, cap, n_reg, reasoning_off = run_params(lock)
     rows = population_rows()
     pop_dig = gate_population(rows, lock)
     refused = gate_law8(rows, lock)
     sealed = gate_sealed(rows, lock)
     disc = gate_disclosure(dry, rows)
     sit2 = gate_sitting2(dry)
-    payloads = build_payloads(rows, arms, CROPS, None, cap)
+    payloads = build_payloads(rows, arms, CROPS, None, cap, reasoning_off)
     n_calls = gate_counts(payloads, rows, arms, lock)
     cost = gate_ceiling(lock, n_calls, cap)
     pid = payload_identity(payloads)
     return rows, payloads, {"arms": arms, "cap": cap, "n_calls": n_calls,
+                            "reasoning_disabled_for": list(reasoning_off),
                             "population_digest": pop_dig, "law8_refused": refused,
                             "sealed_pages": sorted(sealed),
                             "sealed_sources": dict((k, sorted(v))
@@ -2014,6 +2084,7 @@ def main():
           % (len(rows), sum(1 for r in rows if r["stratum"] == "clean"),
              sum(1 for r in rows if r["stratum"] == "control"), facts["population_digest"]))
     print("  arms            %s, bare only, cap %d" % (", ".join(facts["arms"]), facts["cap"]))
+    print("  reasoning off   %s" % (", ".join(facts["reasoning_disabled_for"]) or "(no arm)"))
     print("  calls           %d; payload identity %s" % (facts["n_calls"], facts["payload_identity"]))
     print("  cost            expected $%.3f, ceiling $%.3f (recomputed $%.3f: %s)"
           % (facts["cost"]["expected_usd"], facts["cost"]["ceiling_usd_registered"],
@@ -2193,6 +2264,7 @@ def main():
         "hash_rule": HASH_RULE,
         "lock": LOCK_PATH.name, "lock_sha16": LOCK_SHA, "attempt": ATTEMPT,
         "arms": facts["arms"], "channel": "bare", "max_tokens": facts["cap"],
+        "reasoning_disabled_for": facts["reasoning_disabled_for"],
         "population_digest": facts["population_digest"],
         "payload_identity": facts["payload_identity"],
         "law8_refused_in_draw": facts["law8_refused"],

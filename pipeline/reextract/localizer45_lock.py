@@ -119,37 +119,76 @@ def body(pop_digest, n_clean, n_control):
 
         # ------------------------------------------------------------------ what this revises
         "supersedes": {
-            "lock_self_sha16": "bf942e009e51c71e",
-            "that_lock_was_written": "2026-11-22",
-            "why": "attempt 1 aborted at the head of the opus arm before any item was measured: "
-                   "the first call's reply spent the whole 700-token cap on the `reason` field, so "
-                   "the JSON never closed and the reply was refused as `unparsed`.  The lock's own "
-                   "sentence anticipated it -- `the cap is a cost bound, and F6 fires if it turns "
-                   "out to be a content bound too` -- and it turned out to be both.",
-            "what_changed": "exactly two registered numbers and the prose that states them: "
-                            "run.max_tokens 700 -> 1150, and cost.ceiling_usd $0.72 -> $1.12 "
-                            "(its own arithmetic at the new cap), plus a restated expectation and "
-                            "this block.  Nothing else.",
+            "lock_self_sha16": "a86bb34963bc2183",
+            "that_lock_was_written": "2026-11-30",
+            "and_it_superseded": "bf942e009e51c71e (2026-11-22), which raised the cap 700 -> 1150 "
+                                 "after attempt 1's head reply spent the whole 700 on `reason` and "
+                                 "was refused as `unparsed`.  That chain is kept because the "
+                                 "reason this lock exists is the SAME shape failing on the other "
+                                 "arm, and two instances of one shape is the useful record.",
+            "why": "the attempt under a86bb34963bc2183 billed 45 opus calls and measured nothing.  "
+                   "The opus arm answered; the qwen arm did not, on either of the two calls the "
+                   "head probe allows it.  Every qwen reply came back finish_reason `length` with "
+                   "the entire 1150-token cap spent on an internal reasoning ladder and "
+                   "`content` of length zero: an answer that cannot be parsed because it was "
+                   "never written.  Raising the cap again would not fix it -- the ladder expands "
+                   "to whatever it is given, so any cap is a content bound for this arm.  What "
+                   "fixes it is telling the arm not to build the ladder.",
+            "what_changed": "ONE registered field and what follows arithmetically from it: "
+                            "run.reasoning_disabled_for is now [\"qwen/qwen3.7-plus\"], which "
+                            "puts `reasoning: {enabled: false}` in the 45 qwen request bodies and "
+                            "in none of the opus ones.  That moves the qwen per-arm request digest "
+                            "and so the payload identity, both registered below, and it moves the "
+                            "cost terms that were measured on a capped qwen call.  The cap, the "
+                            "population, the arms, the channel, the question, the decision rule "
+                            "and F1-F6 are all untouched.",
             "what_did_not_change": "the population and its digest (93c398cd1c1d2267, same 45 "
                                    "crops, byte-identical), the arms, the bare-only channel, one "
-                                   "draw per item, 90 calls, the question, the decision rule, "
-                                   "every prediction and every falsifier F1-F6.  So a run under "
-                                   "this lock is comparable with everything the old lock measured "
-                                   "except the token bound.",
+                                   "draw per item, 90 calls, max_tokens 1150, the question, the "
+                                   "decision rule, every prediction and every falsifier F1-F6 -- "
+                                   "and, provably, THE WHOLE OPUS ARM: its per-arm request digest "
+                                   "is 601b807cc0b787a8 under both locks, byte for byte.  So the "
+                                   "opus arm of a run under this lock is comparable with "
+                                   "everything either earlier lock measured.",
+            "what_is_not_claimed": "that the toggle is measured at scale.  It is measured on ONE "
+                                   "span (p133:n5, the locked head) in one call.  n=1 is the "
+                                   "basis of the qwen cost term and of the expectation that the "
+                                   "arm answers at all; F6 and the head probe are what stand "
+                                   "between that and a second wasted run.",
             "evidence": [
-                "CAPDIAG_localizer45_928b65f4c105d63a.json -- the discarded head reply, read back "
-                "by one call: finish_reason length, 700 completion tokens, truncated JSON.",
-                "CAPMEASURE_localizer45_723938a75e01a148.json -- two calls at cap 1200 by a stated "
-                "rule (the head, plus the next clean span after it): both stopped naturally at 217 "
-                "and 227 tokens, $0.005596 and $0.005896.  So 700 was not the length the task "
-                "wants; the head's own payload stopped at 217 when it was not boxed in.",
+                "RUNFAULT_localizer45_a98c1a848aeb2270.json -- the faulted pass under the "
+                "superseded lock: the opus arm answered 45 of 45, the qwen head returned "
+                "finish_reason `length` with 1150 completion tokens and no content, and the head "
+                "probe stopped the arm at call 2 of 90.",
+                "the three-arm toggle probe on the locked head span p133:n5, cap 1150, same crop "
+                "and same prompt in all three: no toggle -> `length`, 1150 completion, 1150 "
+                "reasoning, content None, unparsed; reasoning.enabled false -> `stop`, 69 "
+                "completion, 0 reasoning, 220 characters of clean JSON, parsed; "
+                "reasoning.max_tokens 64 -> `stop`, 127 completion, 64 reasoning, parsed.  "
+                "Registered under cost.measured_2026_11_30_qwen_reasoning_off.  $0.001993 for all "
+                "three.",
+                "the two readings that price the toggle and the superseded qwen term are the SAME "
+                "crop at the SAME cap through the SAME endpoint, differing in one body field, "
+                "which is what makes the difference attributable to the toggle rather than to the "
+                "serving side.",
+                "KEPT FROM THE PREVIOUS REVISION, because the cap it set is unchanged here: "
+                "CAPDIAG_localizer45_928b65f4c105d63a.json (the attempt-1 head, 700 completion, "
+                "truncated JSON) and CAPMEASURE_localizer45_723938a75e01a148.json (two calls at "
+                "cap 1200 stopping naturally at 217 and 227 tokens, $0.005596 and $0.005896).",
             ],
-            "approved": "Chris, 2026-11-30: `Measure, then state the cap: approved.  After the "
-                        "measurement, rerun from the top at the cap it supports.  Spend approved "
-                        "in advance up to $1.50 total for the 45-span run, the measurement calls "
-                        "and the $0.031 already spent included.  Register the recomputed ceiling "
-                        "in the lock before the rerun.  If the measured cap would push the run "
-                        "past $1.50, stop and report instead.`",
+            "approved": "Chris, 2026-11-30: `The qwen reasoning toggle (reasoning disabled) is "
+                        "approved under a new lock.  Write the lock, register the new digests and "
+                        "payload identity in it, then rerun.  Spend stays inside the $1.50 already "
+                        "approved; one attempt only.  If it faults again, stop and report.`",
+            "approved_earlier_and_still_governing":
+                "Chris, 2026-11-30: `Measure, then state the cap: approved.  After the "
+                "measurement, rerun from the top at the cap it supports.  Spend approved in "
+                "advance up to $1.50 total for the 45-span run, the measurement calls and the "
+                "$0.031 already spent included.  Register the recomputed ceiling in the lock "
+                "before the rerun.  If the measured cap would push the run past $1.50, stop and "
+                "report instead.`  The $1.50 is one budget across every attempt, not a fresh "
+                "allowance per lock, which is why spend_at_write_time carries everything already "
+                "spent and the ceiling is checked against what is LEFT.",
             "attempt_is_still_1": "the draw has produced no measurement, so no attempt has been "
                                   "spent.  The sender asserts attempt 1 and that is still true; "
                                   "what is revised is the lock, and the revision is this block.",
@@ -160,17 +199,58 @@ def body(pop_digest, n_clean, n_control):
             "sort_keys=True, separators=(\",\",\":\"), with the self_sha16 field absent.  Stated "
             "here so the recipe can be re-implemented from the record alone; GATE 0S re-implements "
             "it and refuses a run whose lock does not recompute.",
-        "spend_at_write_time":
-            "this module writes a file and makes no outbound call.  The DRAW, however, is no "
-            "longer at zero: $0.0421 has been spent and nothing was measured -- about $0.0153 on "
-            "the faulted head call of attempt 1 (billed, and its record discarded by the "
-            "write-nothing rule, so the figure is this call's identical twin rather than a "
-            "recorded number), $0.015256 on the diagnostic that read that reply back, and "
-            "$0.011492 on the two cap measurements.  That $0.0421 counts against the $1.50 Chris "
-            "approved, which leaves $1.4579 for the rerun against a registered ceiling of $1.12.",
+        "spend_at_write_time": {
+            "this_module": "writes a file and makes no outbound call.",
+            "draw_total_usd": 0.3421,
+            "terms": [
+                ["attempt-1 faulted head, on the previous and now expired key", 0.0153,
+                 "ESTIMATE: billed, and its record discarded by the write-nothing rule, so the "
+                 "figure is an identical twin call rather than a recorded number"],
+                ["the diagnostic that read that reply back", 0.015256, "recorded"],
+                ["the two cap measurements at 1200", 0.011492, "recorded"],
+                ["the discarded rerun under a86bb34963bc2183: 45 opus answered, 2 qwen capped",
+                 0.296486, "account-usage DELTA; see how_this_was_measured"],
+                ["the qwen diagnosis and the three think-toggle probes", 0.003555,
+                 "account-usage DELTA; the probes' own reported costs sum to $0.001993"],
+            ],
+            "how_this_was_measured":
+                "the two large terms are DELTAS between two readings of `total_usage` from GET "
+                "/api/v1/credits, not per-call records -- the discarded run's 45 billed replies "
+                "were deleted by the write-nothing rule, which is precisely the cost of that rule "
+                "and precisely what the journal ruled in on 2026-11-30 now prevents.  CORRECTION "
+                "to my own report of earlier today, which called the $0.296486 `per-key usage, "
+                "measured`: it is not per-key.  That endpoint read $311.296010 today, an account "
+                "lifetime figure, and $311 of usage is not this draw's.  A delta on a shared "
+                "account is only this draw's spend while nothing else bills the account in the "
+                "window, which I cannot verify.  The error direction is the safe one for a budget "
+                "-- a delta can only OVER-count this draw -- and there is evidence it does: across "
+                "the probe window the delta was $0.003555 against $0.001993 of self-reported call "
+                "cost.  So $0.3421 is a conservative upper figure for the draw, not an exact one, "
+                "and it is the one checked against the approval.",
+            "baseline_for_the_next_attempt": 311.296010,
+            "baseline_is":
+                "`total_usage` read immediately before this lock was written, registered so the "
+                "coming attempt's own cost is a clean delta against a stated starting point rather "
+                "than a number reconstructed afterwards.  The attempt's journal also carries every "
+                "reply's self-reported cost, so there will be two figures for the same spend from "
+                "two sources; they are expected to differ in the direction above, and if the delta "
+                "comes in BELOW the sum of the replies' own costs, one of the two is wrong and "
+                "neither should be cited until that is resolved.",
+            "against_the_approval":
+                "$0.3421 counts against the $1.50 Chris approved, which leaves $1.1579 for this "
+                "attempt against a registered ceiling of $1.13.  See cost.ceiling_against_the_"
+                "approval, and cost.ceiling_if_both_arms_at_cap for the figure that does not fit.",
+        },
 
         "run": {
             "attempt": 1,
+            "attempt_counts_scored_passes_not_paid_ones":
+                "this counter is 1 because the draw has produced no scored measurement.  It has "
+                "cost two paid passes to stay at 1: the attempt-1 head under bf942e009e51c71e, and "
+                "the 45-opus pass under a86bb34963bc2183 whose records the write-nothing rule "
+                "deleted.  Both numbers are real and the distinction is worth $0.34, so it is "
+                "written down rather than inferred from a 1.",
+            "paid_passes_before_this_one": 2,
             "mode": "localizer presence draw",
             "arms": ["anthropic/claude-opus-5.5", "qwen/qwen3.7-plus"],
             "arm_variants_forbidden": ":batch variants are not used in this run",
@@ -193,7 +273,51 @@ def body(pop_digest, n_clean, n_control):
             "calls": 90,
             "composition": "2 arms x 45 spans x 1 channel x 1 draw",
             "max_tokens": MAX_TOKENS_PINNED,
+            "reasoning_disabled_for": ["qwen/qwen3.7-plus"],
+            "why_reasoning_disabled":
+                "MEASURED on the locked head span p133:n5 at this cap, three arms of one probe.  "
+                "(A) no toggle: finish `length`, 1150 completion tokens, 1150 of them reasoning, "
+                "`content` None, 3731 characters of ladder in `message.reasoning`, parse "
+                "`unparsed`.  (B) reasoning.enabled false: finish `stop`, 69 completion tokens, 0 "
+                "reasoning, 220 characters of clean JSON, parsed.  (C) reasoning.max_tokens 64: "
+                "finish `stop`, 127 completion tokens, 64 reasoning, parsed as well.  B is what "
+                "Chris approved and B is what is registered; C is recorded because a bounded "
+                "ladder also works and a later reader should not have to rediscover that.  The "
+                "toggle is only PROVED by reasoning_tokens falling to 0 while content arrives: "
+                "content alone would not separate a working toggle from a lucky short think.  It "
+                "goes in the request body and not in a model setting, because on this "
+                "OpenAI-shaped route a model-level think setting is dropped.",
+            "why_the_opus_arm_is_not_touched":
+                "it answered.  45 of 45 opus calls came back parseable under the superseded lock, "
+                "and its request digest 601b807cc0b787a8 is unchanged here on purpose: a lock that "
+                "fixed one arm by also perturbing the one that worked could not say afterwards "
+                "which change did what.",
             "population_digest_required": pop_digest,
+            "payload_identity_required": "aa3161de75316496",
+            "request_digests_per_arm": {
+                "anthropic/claude-opus-5.5": "601b807cc0b787a8",
+                "qwen/qwen3.7-plus": "fcc86f73e84235ac",
+            },
+            "payload_identity_superseded": "35c7196f89f32384",
+            "request_digests_per_arm_superseded": {
+                "anthropic/claude-opus-5.5": "601b807cc0b787a8",
+                "qwen/qwen3.7-plus": "326414e8725c412d",
+            },
+            "what_the_digests_are":
+                "payload_identity is sha16 over every (span, arm, request digest) and every (span, "
+                "crop digest) in the draw; a per-arm digest is sha16 over that arm's 45 sorted "
+                "request digests.  Registering all four is what makes `what_changed` checkable "
+                "rather than asserted: opus identical (601b807cc0b787a8 = 601b807cc0b787a8), qwen "
+                "moved (326414e8725c412d -> fcc86f73e84235ac), and the draw moved with it "
+                "(35c7196f89f32384 -> aa3161de75316496).  The sender recomputes these from the "
+                "bodies it is about to send and `--expect-payload-digest` refuses on a mismatch, "
+                "so a run cannot quietly send the superseded payload under this lock's numbers.",
+            "and_what_they_cost":
+                "the superseded payload identity is also the key of the journal written on "
+                "2026-11-30, so that journal correctly STOPS APPLYING here: its replies answered a "
+                "different request.  Nothing is reused and nothing is skipped; this attempt pays "
+                "for 90 calls.  That is the designed behaviour, not a loss -- a reply reused "
+                "across a payload change would be a fabricated measurement.",
         },
 
         # ------------------------------------------------------------------ the question
@@ -437,6 +561,33 @@ def body(pop_digest, n_clean, n_control):
                     "usd_mean_per_call": 0.000085, "usd_max_per_call": 0.000112,
                     "usd_total": 0.003813},
             },
+            "list_prices_2026_11_30": {
+                "source": "GET https://openrouter.ai/api/v1/models, a free call, read on "
+                          "2026-11-30.  The superseded lock's qwen ceiling term was `qwen's "
+                          "measured $0.0038`, which is a basis TOTAL and not a bound, and solving "
+                          "per-token prices out of two noisy means is the kind of derivation that "
+                          "looks like a measurement.  So the prices are ASKED FOR.",
+                "anthropic/claude-opus-5.5": {"prompt_usd_per_token": 4e-6,
+                                              "completion_usd_per_token": 2e-5},
+                "qwen/qwen3.7-plus": {"prompt_usd_per_token": 3.2e-7,
+                                      "completion_usd_per_token": 1.28e-6},
+            },
+            "measured_2026_11_30_qwen_reasoning_off": {
+                "n": 1, "span": "p133:n5",
+                "prompt_tokens": 283, "completion_tokens": 69, "reasoning_tokens": 0,
+                "finish_reason": "stop", "usd_per_call": 0.000179, "parsed": True,
+                "control_same_crop_no_toggle": {
+                    "completion_tokens": 1150, "reasoning_tokens": 1150, "finish_reason": "length",
+                    "usd_per_call": 0.001562, "parsed": False},
+                "what_it_says":
+                    "with the ladder off the arm costs about an eighth of what the capped failure "
+                    "cost and returns an answer; the capped failure was dearer AND unparseable.  "
+                    "n=1.  The prompt-token figure is reconstructed from the billed cost at list "
+                    "price (69 completion tokens leaves $0.00009068 of prompt, which is 283 "
+                    "tokens) rather than read from a stored field, because this was a probe and "
+                    "its record is a log, not an artifact.  It is in the band the basis run "
+                    "measured (210-305) and is not load-bearing: the ceiling below uses 305.",
+            },
             "measured_2026_11_30_at_cap_1200": {
                 "anthropic/claude-opus-5.5": {
                     "n": 2, "spans": ["p133:n5", "p233:n4"],
@@ -450,25 +601,57 @@ def body(pop_digest, n_clean, n_control):
                     "unchanged prompt.  What moved is on the serving side.  n is 2: this is the "
                     "basis of an expectation, not a rate.",
             },
-            "expected_usd": 0.26,
+            "expected_usd": 0.27,
             "expected_is":
                 "45 opus calls at the $0.005746 mean of the two 2026-11-30 measurement calls "
-                "($0.2586) plus qwen's measured $0.0038, which is $0.2624.  The basis run's own "
-                "total over the same 90 calls was $0.144141 and is now the LOWER of the two "
-                "estimates rather than the live one.  n=2 for the opus mean: this is an "
-                "expectation with a thin basis, and it is not a bound.",
-            "ceiling_usd": 1.12,
+                "($0.258570) plus 45 qwen calls at the $0.000179 measured with reasoning off "
+                "($0.008055), which is $0.266625.  The basis run's own total over the same 90 "
+                "calls was $0.144141 and is now the LOWER of the two estimates rather than the "
+                "live one.  n=2 for the opus mean and n=1 for the qwen one: this is an expectation "
+                "with a thin basis, and it is not a bound.",
+            "ceiling_usd": 1.13,
             "ceiling_is":
-                "every opus call running to the pinned cap: 45 x (442 prompt x $4e-6 + %d "
-                "completion x $2e-5) + qwen's measured $0.0038, which is $1.1184.  Registered at "
-                "$1.12, so the sender's independent recompute has to come out at or under the "
-                "registered number rather than equal to it by construction.  Reported because an "
-                "expected value is not a bound." % MAX_TOKENS_PINNED,
+                "every opus call running to the pinned cap, plus qwen at its measured rate: 45 x "
+                "(442 prompt x $4e-6 + %d completion x $2e-5) = $1.114560, plus 45 x $0.000179 = "
+                "$0.008055, which is $1.122615.  Registered at $1.13, so the sender's independent "
+                "recompute has to come out at or under the registered number rather than equal to "
+                "it by construction.  Reported because an expected value is not a bound.  THIS "
+                "BOUND IS MIXED: one arm at its cap, one at an expectation.  It is the convention "
+                "the superseded lock used and Chris approved, kept so this attempt is priced the "
+                "way the approval was given -- and its weakness is registered immediately below "
+                "rather than left for a reader to find." % MAX_TOKENS_PINNED,
+            "ceiling_if_both_arms_at_cap": 1.19,
+            "ceiling_if_both_arms_at_cap_is":
+                "the only FULLY honest bound, and it does not fit.  45 x (442 x $4e-6 + %d x "
+                "$2e-5) + 45 x (305 x $3.2e-7 + %d x $1.28e-6) = $1.114560 + $0.070632 = "
+                "$1.185192, which with the $0.3421 already spent is $1.527292 -- about $0.027 past "
+                "the $1.50 Chris approved.  Stated plainly: the registered $1.13 bounds one arm at "
+                "its cap and the other at an n=1 expectation, so a run in which all 45 qwen "
+                "replies ran to the cap WOULD breach the approval by about three cents.  That "
+                "branch is largely self-limiting -- a capped qwen reply is `length` and unparsed, "
+                "and the head probe stops the arm after 2 such calls for about $0.003 -- but "
+                "`largely` is not `cannot`, since a reply can run to the cap and still parse, and "
+                "the honest thing is to say so in the record rather than to lean on the guard."
+                % (MAX_TOKENS_PINNED, MAX_TOKENS_PINNED),
+            "what_would_remove_the_weakness":
+                "a qwen-specific cap, derived by the SAME rule that gave opus 1150 (twice the "
+                "largest naturally-stopping completion, rounded up): 2 x 69 = 138 -> 150.  Then "
+                "both arms at their caps is $1.114560 + 45 x (305 x $3.2e-7 + 150 x $1.28e-6) = "
+                "$1.114560 + $0.013032 = $1.127592, which still registers at $1.13 and leaves the "
+                "fully honest bound INSIDE the approval.  NOT DONE HERE, and not a judgement call "
+                "I get to make: the sender has one cap, read out of this lock and checked against "
+                "a module pin in `run_params`, so a per-arm cap means turning one knob in several "
+                "places -- under an instruction that allows one attempt and no further spend.  It "
+                "is Chris's to approve, and the arithmetic is here so the decision costs him "
+                "nothing to make.",
             "ceiling_against_the_approval":
-                "$1.12 registered + $0.0421 already spent = $1.1621 committed against the $1.50 "
-                "Chris approved on 2026-11-30, leaving $0.3379.  The bound is what is checked "
+                "$1.13 registered + $0.3421 already spent = $1.4721 committed against the $1.50 "
+                "Chris approved on 2026-11-30, leaving $0.0279.  The bound is what is checked "
                 "against the approval, not the expectation: a budget met only in the expected case "
-                "is not met.",
+                "is not met.  His rule was `if the measured cap would push the run past $1.50, "
+                "stop and report instead`, and under the registered convention it does not.  Under "
+                "the both-arms-at-cap figure it does, by $0.027, which is why that number is "
+                "registered beside it and not instead of it.",
             "why_this_cap":
                 "the answer is a flag, a short consonant string and one line of reason, and 700 "
                 "was set as a cost bound on that shape.  On the first paid call it was a CONTENT "
