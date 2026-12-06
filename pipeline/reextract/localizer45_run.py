@@ -52,6 +52,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -74,6 +75,192 @@ import sealed_boundary as SB  # noqa: E402
 import send_refusal as SR  # noqa: E402
 import write_scope as WS  # noqa: E402
 
+# ----------------------------------------------- which dr-voluminous checkout this run reads/writes
+# Chris, 2026-12-06, on the clean-tree rule: "do not wait on Lane A and do not touch their files.
+# Make your own git worktree of dr-voluminous at your commit and run from there, so the tree is
+# clean at both ends by construction."
+#
+# Nine modules name the shared checkout at import time, and five of them are read by this run
+# (hebrew_aperture_diag, localizer45_lock, score45_run, send_refusal, write_scope).  Rebinding one
+# of them and missing a constant DERIVED from it is the silent failure here -- a run that reports a
+# clean worktree while reading a file out of the shared tree.  So the redirect is not a list of
+# assignments I believe to be complete: `assert_no_shared_paths()` walks the five namespaces
+# AFTERWARDS and refuses if any value still points into the shared checkout.  The guard is derived
+# from what is actually in the modules; the assignments are only its input.
+#
+# WHAT A WORKTREE CANNOT GIVE.  dr-voluminous ignores `*.png` (.gitignore:1, "class (b)
+# regenerable crops"), so the 45 crops this run SENDS are in no commit and no worktree can check
+# them out.  They are copied in, and their identity is pinned where it can be: every crop's sha16
+# is checked against the approved contact sheet before it is sent.  That is a CONTENT pin, which is
+# strictly more than tree-cleanliness could witness for a file git never held.
+DV_ROOT_ENV = "LANEB_DV_ROOT"
+SHARED_DV = Path("C:/Users/cnogr/git/dr-voluminous")
+
+
+def _git_common_dir(root):
+    """The repository a checkout belongs to, as a realpath, or None if it is not one."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(root),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if r.returncode != 0 or not (r.stdout or "").strip():
+        return None
+    g = Path((r.stdout or "").strip())
+    if not g.is_absolute():
+        g = Path(root) / g
+    return os.path.realpath(str(g))
+
+
+def resolve_dv_root():
+    """The dr-voluminous checkout to use: the shared one, or a worktree named by LANEB_DV_ROOT.
+
+    The override widens where this process WRITES, so "a path someone handed me" is not good
+    enough: it must be a checkout of dr-voluminous itself, proved by `--git-common-dir` resolving
+    to the same repository as the shared checkout's.  A directory that merely looks like one, or a
+    worktree of some other repo, is refused here rather than discovered in the artifacts.
+    """
+    v = (os.environ.get(DV_ROOT_ENV) or "").strip()
+    if not v:
+        return SHARED_DV, None
+    root = Path(os.path.realpath(v))
+    want = _git_common_dir(SHARED_DV)
+    got = _git_common_dir(root)
+    if got is None or want is None or got != want:
+        raise SystemExit(
+            "%s=%s is not a checkout of dr-voluminous: its git common dir is %r, the shared "
+            "checkout's is %r.  Refusing: this value decides where the run writes."
+            % (DV_ROOT_ENV, v, got, want))
+    aud = root / "reextract_vol1" / "audits"
+    if not aud.is_dir():
+        raise SystemExit("%s=%s has no reextract_vol1/audits directory" % (DV_ROOT_ENV, v))
+    return root, root
+
+
+DV_ROOT, DV_OVERRIDE = resolve_dv_root()
+DV_AUDITS = DV_ROOT / "reextract_vol1" / "audits"
+
+def leaks_in(namespaces, shared_root, my_root):
+    """The pure half, so the guard can be tested in BOTH directions in any mode.
+
+    `namespaces` is [(label, mapping)].  Returns ["label.NAME = value", ...] for every string or
+    Path value that resolves inside `shared_root` and not inside `my_root`.  Tuples and lists are
+    looked into one level, because `write_scope.ALLOWED` is a tuple of roots and a redirect that
+    missed it would leave the write guard admitting the shared tree.
+    """
+    shared = os.path.realpath(str(shared_root))
+    mine = os.path.realpath(str(my_root))
+    out = []
+    for mname, ns in namespaces:
+        for k, v in sorted(ns.items()):
+            if k.startswith("__") or k in REDIRECT_OWN_NAMES:   # ONE set, see its definition
+                continue
+            vals = v if isinstance(v, (tuple, list)) else [v]
+            for one in vals:
+                if not isinstance(one, (str, Path)):
+                    continue
+                rp = os.path.realpath(str(one))
+                in_shared = rp == shared or rp.startswith(shared + os.sep)
+                in_mine = rp == mine or rp.startswith(mine + os.sep)
+                if in_shared and not in_mine:
+                    # not an `in` test: a prefix test.  A substring match would call
+                    # "...dr-voluminous-other/x" a path inside dr-voluminous.
+                    out.append("%s.%s = %s" % (mname, k, one))
+    return out
+
+
+def redirected_namespaces():
+    """The namespaces the redirect touched, by name -- the guard's population, stated once."""
+    return [("hebrew_aperture_diag", vars(diag)), ("localizer45_lock", vars(LOCK)),
+            ("score45_run", vars(S)), ("send_refusal", vars(SR)), ("write_scope", vars(WS)),
+            ("sealed_boundary", vars(SB)), ("localizer45_run", vars(sys.modules[__name__]))]
+
+
+SHARED_AUDITS = SHARED_DV / "reextract_vol1" / "audits"
+
+# Names that are the redirect's own machinery: rewriting them would destroy the reference the guard
+# compares against.  ONE set, shared with `leaks_in`, so the rewriter and the guard cannot drift
+# into disagreeing about what is exempt.
+REDIRECT_OWN_NAMES = ("SHARED_DV", "SHARED_AUDITS", "DV_ROOT_ENV", "REDIRECT_OWN_NAMES")
+
+
+def _rebound(one, shared_audits, my_audits):
+    """`one` moved from the shared audits dir to mine, keeping its TYPE, or None if it is elsewhere.
+
+    The type matters: `sealed_boundary.POOL` is a plain `str` and `score45_run.A` is a `Path`.
+    Handing a module the other type would work until something did `+` on it."""
+    if not isinstance(one, (str, Path)):
+        return None
+    rp = os.path.realpath(str(one))
+    base = os.path.realpath(str(shared_audits))
+    if rp != base and not rp.startswith(base + os.sep):
+        return None
+    rel = os.path.relpath(rp, base)
+    moved = my_audits if rel == "." else my_audits / rel
+    return str(moved) if isinstance(one, str) else moved
+
+
+def rebind_shared_audits(namespaces, shared_audits, my_audits):
+    """Move every module-level value under the shared audits dir to mine.  Returns what it changed.
+
+    THE DEFECT THIS REPLACES.  Each of these constants was computed at its own module's import time
+    from that module's hardcoded root, so rebinding the root afterwards leaves every value DERIVED
+    from it still pointing at the shared checkout.  The first worktree dry-run refused with 17 of
+    them.  A rewrite derived from what is IN the namespaces has no list to fall out of date.
+
+    WHAT IT DOES NOT DO.  It sees module-level values only.  A path built inside a function body is
+    invisible to it -- and to the guard.  Measured today: of the seven modules, every hardcoded
+    dr-voluminous path is at module level (hebrew_aperture_diag:28,29, score45_run:58,63,
+    write_scope:29, sealed_boundary:56), so the aperture is sufficient.  That is a fact about
+    today's code, not a property of the design."""
+    changed = []
+    for mname, ns in namespaces:
+        for k in sorted(ns):
+            if k.startswith("__") or k in REDIRECT_OWN_NAMES:
+                continue
+            v = ns[k]
+            if isinstance(v, (tuple, list)):
+                new = [(_rebound(one, shared_audits, my_audits) or one) for one in v]
+                if any(a is not b for a, b in zip(new, v)):
+                    ns[k] = type(v)(new)
+                    changed.append("%s.%s = %s" % (mname, k, ns[k]))
+                continue
+            one = _rebound(v, shared_audits, my_audits)
+            if one is not None:
+                ns[k] = one
+                changed.append("%s.%s = %s" % (mname, k, one))
+    return changed
+
+
+REBOUND = []
+if DV_OVERRIDE is not None:
+    REBOUND = rebind_shared_audits(redirected_namespaces(), SHARED_AUDITS, DV_AUDITS)
+
+    # The two values OUTSIDE the rewritten subtree, each by name and with its reason.  They are
+    # deliberately not folded into the rewrite: see this section's header on why the rewrite is
+    # narrower than the guard.
+    S.REPO_DR = DV_ROOT                              # the repository root, used for `git_state`
+    diag.IMG = DV_ROOT / "commentary" / "volume1"     # the page PNGs
+    # `commentary/volume1` holds 5669 files in the shared checkout and 4709 in the worktree: the
+    # difference is the gitignored `*.png`, the page images themselves.  This run reads no page
+    # pixel -- it sends pre-cut crops from CROPDIR -- so pointing here is honest about which
+    # checkout it is, and a read of a page image fails loud on a missing file instead of quietly
+    # reaching into the shared tree.  Only diag functions this run never calls use it.
+    REBOUND += ["score45_run.REPO_DR = %s" % S.REPO_DR, "hebrew_aperture_diag.IMG = %s" % diag.IMG]
+
+
+def shared_path_leaks():
+    """Every value in the redirected namespaces that still points into the shared checkout.
+
+    Empty is the only acceptable answer when the override is in force.  It walks `vars()` rather
+    than checking the names assigned above, because the names assigned above are exactly what I
+    might have got wrong.
+    """
+    if DV_OVERRIDE is None:
+        return []
+    return leaks_in(redirected_namespaces(), SHARED_DV, DV_ROOT)
+
+
 A = Path(str(diag.DATA))
 #: SUPERSEDED 2026-11-30: bf942e009e51c71e -> a86bb34963bc2183.  The predecessor is still on disk
 #: and is still the lock the two diagnostic records of 2026-11-30 name, because it is the lock that
@@ -83,7 +270,10 @@ A = Path(str(diag.DATA))
 #: (93c398cd1c1d2267), so this is a re-run of the same draw at a corrected cap, attempt still 1, and
 #: not a different question.  The cap change moves every request digest: the payload identity is no
 #: longer 76a1714a15d3001b, and a dry run reads the new one.
-LOCK_SHA = "1ba83cb786a4a604"
+# SUPERSEDED 2026-12-06: 1ba83cb786a4a604 -> 07f354144286024d, the lock Chris approved by name.  It
+# carries arms ["claude-opus-5-5", "qwen/qwen3.7-plus"] and the `route.opus_arm` block.  (The
+# generator localizer45_lock.py is stale and still emits the predecessor; that is a separate finding.)
+LOCK_SHA = "07f354144286024d"
 LOCK_PATH = A / ("PREDICTIONS_localizer45_%s.json" % LOCK_SHA)
 CLEAN_SHEET = A / LOCK.SHEET41
 CLEAN_SHEET_BYTES_SHA = LOCK.SHEET41_SHA
@@ -145,6 +335,13 @@ PRINTED_OFFSET = 88
 # it names the same sheet by the same digest.  Nothing here may write that record except Chris's own
 # yes, given after he has looked at the sheet.
 CTRL_APPROVAL = A / ("APPROVAL_controls4_%s.json" % CTRL_SHEET_RULED)
+# The approval of the RUN (attempt, lock, ceiling), which is a different question from the one the
+# record above answers (the four new PIXELS).  `gate_disclosure` used to weigh all three scopes on
+# the pixel record, a 2026-11-27 document that cannot name a December lock or ceiling, so that call
+# could only ever fail.  PINNED by self_sha16, NOT globbed: a glob would let any approval record in
+# that directory license the run.
+RUN_APPROVAL_SHA = "53307343f8e1298d"
+RUN_APPROVAL = A / ("APPROVAL_item4_run_%s.json" % RUN_APPROVAL_SHA)
 RIDE_APPROVAL = A / ("APPROVAL_scoring45_%s.json" % CLEAN_SHEET_BYTES_SHA)
 RIDE_DOC = "REPLICATE45_sheet_and_lock_20261108.md"
 
@@ -153,6 +350,54 @@ RIDE_DOC = "REPLICATE45_sheet_and_lock_20261108.md"
 SITTING2_MANIFEST_PREFIX = "SITTING2LAYER_"
 
 STUB_HOST = "127.0.0.1"
+
+# THE ROUTE TABLE.  The run used to have one endpoint, `H.URL`, and one key, and every call site
+# assumed both.  It now has two send hosts: arm A goes to Anthropic first-party (Messages API) and
+# arm B stays on OpenRouter (OpenAI-shaped chat).  The two routes differ in FOUR ways -- wire
+# format, auth headers, response shape, and whether the reply carries a cost -- so the difference
+# lives in `route_of`, `build_body`, `post_for` and `parse_api_response` and nowhere else.  A call
+# site that grows its own `if arm == ...` is a call site the next route change will miss.
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+ANTHROPIC_HOST = "api.anthropic.com"
+OPENROUTER_HOST = "openrouter.ai"
+ANTHROPIC_ARM = "claude-opus-5-5"
+ANTHROPIC_KEY_FILE_DEFAULT = r"C:\Users\cnogr\.gya\claud_gya.key"
+ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
+# Read from the bundled claude-api skill, curl/examples.md (every example sends this header).
+ANTHROPIC_VERSION = "2026-10-21"
+# Anthropic list price for claude-opus-5-5 ($4 / $20 per MTok).  The Messages API returns NO cost
+# field, so on this route the cost is COMPUTED from token counts and a list price, and a computed
+# cost has a different epistemic status from a provider-reported one: it is what the run would cost
+# at list, not what Anthropic billed.  OpenRouter's `usage.cost` is the provider's own figure.
+ANTHROPIC_LIST_PRICE = {"prompt_usd_per_token": 4e-6, "completion_usd_per_token": 2e-5}
+SEND_HOST_ALLOWLIST = frozenset({ANTHROPIC_HOST, OPENROUTER_HOST})
+
+
+def _hostport(url):
+    pu = urlparse(url)
+    return "%s:%s" % (pu.hostname, pu.port or (443 if url.startswith("https") else 80))
+
+
+def route_of(arm):
+    u"""Where an arm is SENT in a paid run, and in what wire format.  Never consulted for a stub run's
+    URL (`urls_by_arm` does that) -- but the WIRE comes from here in every mode, because the stub
+    must receive the same body shape the paid run will send or it rehearses nothing."""
+    if arm == ANTHROPIC_ARM:
+        return {"wire": "messages", "url": ANTHROPIC_URL, "host": ANTHROPIC_HOST,
+                "hostport": _hostport(ANTHROPIC_URL), "model": arm}
+    return {"wire": "chat", "url": H.URL, "host": urlparse(H.URL).hostname,
+            "hostport": _hostport(H.URL), "model": arm}
+
+
+def urls_by_arm(arms, mode, stub_url):
+    u"""The URL each arm is sent to.  Threaded explicitly into the gate and the sender; neither
+    derives it.  In a stub run both arms go to the one local server, which tells the wires apart by
+    PATH (`/v1/messages` vs `/v1/chat/completions`), exactly as the real services do."""
+    if mode == "send":
+        return dict((a, route_of(a)["url"]) for a in arms)
+    base = stub_url.split("/v1/", 1)[0]
+    return dict((a, base + ("/v1/messages" if route_of(a)["wire"] == "messages"
+                            else "/v1/chat/completions")) for a in arms)
 FORBIDDEN_HOSTS = S.FORBIDDEN_HOSTS          # one list, and now ONE SOURCE: score45_run
 # derives it from pipeline/common/endpoint_guard.py (2026-11-29) instead of transcribing it.
 # Still the same three hosts -- the closed pair by the shared table, the local endpoint by its
@@ -228,11 +473,21 @@ HASH_RULE = ("sha256[:16] over the UTF-8 bytes of json.dumps(obj, sort_keys=True
              "separators=(\",\",\":\"), ensure_ascii=False)")
 
 
+# A prefix-specific leak guard silently stopped covering the run when the route changed: the scan
+# knew `sk-or-` (OpenRouter) and the run now also holds an Anthropic key, which begins `sk-ant-`,
+# so a leak of THAT key would have passed a check that still read as green.
+KEY_PREFIXES = ("sk-or-", "sk-ant-")
+# A key VALUE is a prefix followed by secret-shaped material.  A bare prefix is prose: a record that
+# documents the two prefixes in backticks must not be refused for naming them.  One pattern, derived
+# from KEY_PREFIXES, so a prefix added there cannot miss the value check.
+KEY_VALUE_RE = re.compile("(?:%s)[A-Za-z0-9_-]{16,}" % "|".join(re.escape(x) for x in KEY_PREFIXES))
+
+
 def scan_for_leaks(text, what):
     u"""One predicate, two populations: the header before the calls and every record after them."""
     for h in FORBIDDEN_HOSTS:
         chk(h not in text, "forbidden host %s in %s" % (h, what))
-    chk("sk-or-" not in text, "key material in %s" % what)
+    chk(not KEY_VALUE_RE.search(text), "key material in %s" % what)
 
 
 def _nfc(t):
@@ -246,15 +501,53 @@ def bare_consonants(t):
 
 
 # --------------------------------------------------------------------------------- the registration
+# Exactly ONE serialisation recipe for the lock's self-hash.  Lock 07f354144286024d does NOT
+# recompute under the rule its own `hash_rule` field states (compact separators): it was written
+# with indent=1, this lane's record convention, and its `hash_rule` text was inherited verbatim from
+# its compact-serialised predecessor.  The bytes were never edited -- see record
+# LOCKHASH_localizer45_07f_47dea2225dac6715.  The other three locks in the directory DO recompute
+# under the stated rule through the same `sha16`, so this is one record's production, not the gate.
+# It is NOT a loop over forms until one passes: a gate that tries until something matches cannot
+# fail.  The recipe is named, and the other recipe is asserted to be genuinely wrong.
+LOCK_HASH_FORM = "indent1"
+
+
+def lock_hash_forms(body):
+    u"""(the pinned recipe's digest, the compact recipe's digest).  Pure, so a test can mutate."""
+    assert LOCK_HASH_FORM == "indent1"
+    return (sha16_bytes(json.dumps(body, ensure_ascii=False, sort_keys=True,
+                                   indent=1).encode("utf-8")), sha16(body))
+
+
+def lock_hash_verdict(body, claimed):
+    u"""(the pinned recipe reproduces `claimed`, the other recipe does NOT).  Both must be True.
+    Pure, so the self-test can feed it a body whose compact form matches and watch it refuse."""
+    pinned, compact = lock_hash_forms(body)
+    return pinned == claimed, compact != claimed
+
+
+def chk_ctrl_attempt(rec):
+    u"""The pixel approval is checked for the attempt by NAME as well as the run approval: a yes to
+    showing four crops on attempt 1 is not a yes to attempt 3."""
+    chk(ATTEMPT in (rec.get("approves_attempts") or []),
+        "%s licenses attempts %r and this is attempt %d"
+        % (CTRL_APPROVAL.name, rec.get("approves_attempts"), ATTEMPT))
+
+
 def load_lock():
     u"""GATE 0S: the lock recomputes to its own name, and nothing here is transcribed from it."""
     chk(LOCK_PATH.exists(), "GATE 0S: the methods lock %s is not on disk" % LOCK_PATH.name)
     rec = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
     body = dict((k, v) for k, v in rec.items() if k != "self_sha16")
-    got = sha16(body)
-    chk(got == LOCK_SHA,
-        "GATE 0S: %s recomputes to %s, not %s -- the registered lock has been edited"
+    got, compact = lock_hash_forms(body)
+    ok_pinned, ok_negative = lock_hash_verdict(body, LOCK_SHA)
+    chk(ok_pinned,
+        "GATE 0S: %s recomputes to %s under indent=1, not %s -- the registered lock has been edited"
         % (LOCK_PATH.name, got, LOCK_SHA))
+    chk(ok_negative,
+        "GATE 0S: %s also matches under the compact form, so the pinned recipe (%s) no longer "
+        "distinguishes it from the other and the pin proves nothing" % (LOCK_PATH.name,
+                                                                         LOCK_HASH_FORM))
     chk(rec.get("self_sha16") == LOCK_SHA, "GATE 0S: %s's own self_sha16 is not %s"
         % (LOCK_PATH.name, LOCK_SHA))
     chk(rec["run"]["attempt"] == ATTEMPT,
@@ -659,10 +952,27 @@ def gate_disclosure(dry, rows, lock):
             % (CTRL_APPROVAL.name, rec.get("approves_cut_digest"), CUT))
         chk(bool(rec.get("by")) and bool(rec.get("on")),
             "%s names no approver or no date" % CTRL_APPROVAL.name)
-        # The three scopes, each its own line.  ARITY FIRST: a helper that returned two scopes
-        # instead of three would silently reduce this gate to the omission it replaces, and a loop
-        # over a short list raises nothing.  So the count is asserted before the contents.
-        scopes = approval_scopes(rec, ATTEMPT, LOCK_SHA,
+        # Attempt is checked on THIS record too, by name.  The attempt/lock/ceiling scopes are
+        # weighed on RUN_APPROVAL below; a pixel approval for attempt 1 is not one for attempt 3.
+        chk_ctrl_attempt(rec)
+        state.update(approval=CTRL_APPROVAL.name, by=rec.get("by"), on=rec.get("on"))
+
+    # ---- the approval of the RUN itself: attempt, lock, ceiling.  Before `_before` so the mode
+    # symmetry assertion below keeps holding unchanged.
+    state.update(run_approval=None, scopes=None)
+    if RUN_APPROVAL.exists():
+        rrec = json.loads(RUN_APPROVAL.read_text(encoding="utf-8"))
+        _rbody = dict((k, v) for k, v in rrec.items() if k != "self_sha16")
+        chk(sha16_bytes(json.dumps(_rbody, ensure_ascii=False, sort_keys=True,
+                                   indent=1).encode("utf-8")) == RUN_APPROVAL_SHA
+            and rrec.get("self_sha16") == RUN_APPROVAL_SHA,
+            "%s does not self-hash to its pinned name %s under indent=1: the approval has been "
+            "edited, or is not the record that was pinned" % (RUN_APPROVAL.name, RUN_APPROVAL_SHA))
+        chk(bool(rrec.get("by")) and bool(rrec.get("on")),
+            "%s names no approver or no date" % RUN_APPROVAL.name)
+        # ARITY FIRST: a helper that returned two scopes instead of three would silently reduce
+        # this gate to the omission it replaces, and a loop over a short list raises nothing.
+        scopes = approval_scopes(rrec, ATTEMPT, LOCK_SHA,
                                  (lock.get("cost") or {}).get("ceiling_usd"),
                                  lock_chain(lock, A))
         chk(len(scopes) == len(APPROVAL_SCOPES) == 3,
@@ -670,9 +980,14 @@ def gate_disclosure(dry, rows, lock):
                                                                           len(APPROVAL_SCOPES)))
         for sc in scopes:
             chk(sc["ok"], "%s does not license this run on scope %r: %s"
-                          % (CTRL_APPROVAL.name, sc["scope"], sc["why"]))
-        state.update(approval=CTRL_APPROVAL.name, by=rec.get("by"), on=rec.get("on"),
-                     scopes=scopes)
+                          % (RUN_APPROVAL.name, sc["scope"], sc["why"]))
+        state.update(run_approval=RUN_APPROVAL.name, scopes=scopes)
+    # ONE check in both modes (not send-only), so the pre-call count stays mode-independent.
+    chk(RUN_APPROVAL.exists() if not dry else True,
+        "NOT APPROVED: %s is not on disk.  What is wanted is the record of Chris's yes to the RUN, "
+        "in typed fields and not prose: approves_attempts including %d, "
+        "approves_lock_self_sha16=%s, approves_ceiling_usd >= the lock's registered ceiling, by, on."
+        % (RUN_APPROVAL.name, ATTEMPT, LOCK_SHA))
 
     _before = CHECKS
     if dry:
@@ -774,19 +1089,40 @@ def gate_sitting2(dry):
     return state
 
 
-def gate_endpoint(mode, stub_url, payloads):
+def gate_endpoint(mode, stub_url, payloads, arms, urls):
     u"""The endpoint is a ROLE and a hostport, and both are recorded.
 
     `mode` is a required argument with no default.  A sender that can infer its own endpoint can
-    infer the wrong one, and the one artifact that would show it is the one the run writes."""
+    infer the wrong one, and the one artifact that would show it is the one the run writes.
+
+    `arms` and `urls` (arm -> URL) are required and passed in by the caller.  The run has TWO send
+    hosts now, so the old single-host gate (`host == "openrouter.ai"`) was wrong in both directions:
+    it would have refused the Anthropic arm, and had it been loosened to a bare allow-list it would
+    have passed a run whose Anthropic arm was silently re-pointed at OpenRouter.  The send gate is
+    therefore per arm: the set of hosts the arms REQUIRE (from the route table) must equal the set
+    the payloads WILL BE SENT to (from `urls`), each arm's own URL must be its own route's, and
+    every host must be in the explicit allow-list.  Anything else fails."""
     chk(mode in ("send", "stub"), "endpoint mode %r" % mode)
-    url = H.URL if mode == "send" else stub_url
-    host = urlparse(url).hostname
+    chk(set(urls) == set(arms) == set(p["arm"] for p in payloads),
+        "GATE 6: the arms (%s), the URL table (%s) and the payloads' arms disagree"
+        % (sorted(arms), sorted(urls)))
+    hosts = set(urlparse(urls[a]).hostname for a in arms)
     if mode == "send":
-        chk(host == "openrouter.ai", "GATE 6: the send endpoint is %r" % host)
+        required = set(route_of(a)["host"] for a in arms)
+        chk(required == hosts, "GATE 6: the arms require hosts %s and the payloads go to %s"
+            % (sorted(required), sorted(hosts)))
+        chk(hosts <= SEND_HOST_ALLOWLIST, "GATE 6: a send host outside the allow-list: %s"
+            % sorted(hosts - SEND_HOST_ALLOWLIST))
+        for a in arms:
+            chk(urls[a] == route_of(a)["url"], "GATE 6: arm %s would be sent to %r, its route is %r"
+                % (a, urls[a], route_of(a)["url"]))
     else:
-        chk(host == STUB_HOST, "GATE 6: the stub endpoint is %r, not %s" % (host, STUB_HOST))
-        chk(urlparse(url).port not in (None, 0), "the stub endpoint has no port: %r" % url)
+        chk(hosts == {STUB_HOST}, "GATE 6: the stub endpoint is %s, not %s"
+            % (sorted(hosts), STUB_HOST))
+        chk(all(urlparse(urls[a]).port not in (None, 0) for a in arms),
+            "the stub endpoint has no port: %r" % sorted(urls.values()))
+        chk(all(_hostport(urls[a]) == _hostport(stub_url) for a in arms),
+            "GATE 6: an arm's stub URL is not on the stub server %s" % _hostport(stub_url))
     # GATE 5, on the constant that actually exists.  The first version of this line read
     # `diag.APERTURE`, which is not an attribute of that module: it raised AttributeError on the
     # first stub run, after every gate had passed.  A check that names something that is not there
@@ -798,12 +1134,17 @@ def gate_endpoint(mode, stub_url, payloads):
         % diag.OFFNET_SUFFIX)
     blob = "\n".join(canon(p["body"]) + p["row"]["crop_file"] for p in payloads)
     chk("A1_notebox" not in blob, "GATE 5: A1_notebox referenced in a constructed payload")
-    scan_for_leaks(blob + url, "the constructed payloads and the endpoint")
+    scan_for_leaks(blob + " ".join(urls[a] for a in arms),
+                   "the constructed payloads and the endpoint")
     chk(all(p["row"]["crop_file"].endswith(diag.OFFNET_SUFFIX) for p in payloads),
         "a payload carries a crop that is not an A2 span box")
-    return {"role": mode, "hostport": "%s:%s" % (host, urlparse(url).port or
-                                                 (443 if url.startswith("https") else 80)),
-            "url_host": host}
+    # `url_host` stays ONE string (the journal key hashes it): the sorted hosts, comma-joined, which
+    # is the bare host in a stub run and moves the key in a send run only if the route set moves.
+    return {"role": mode,
+            "hostport": ",".join(sorted(set(_hostport(urls[a]) for a in arms))),
+            "url_host": ",".join(sorted(hosts)),
+            "by_arm": dict((a, {"host": urlparse(urls[a]).hostname, "url": urls[a]})
+                           for a in arms)}
 
 
 def gate_counts(payloads, rows, arms, lock):
@@ -923,7 +1264,23 @@ def build_body(arm, img_b64, cap, reasoning_off):
     reasoning, and content of length zero -- an answer that cannot be parsed because it was never
     written.  With `{"enabled": false}` the same crop came back `stop`, 69 completion tokens, 0
     reasoning tokens and clean JSON.  The toggle is per REQUEST, not per model (a memory of mine:
-    the OpenAI-shaped /v1 route drops a model-level think setting), so it has to ride in the body."""
+    the OpenAI-shaped /v1 route drops a model-level think setting), so it has to ride in the body.
+
+    TWO WIRES, chosen by `route_of(arm)["wire"]`.  The `messages` wire (Anthropic first-party,
+    claude-opus-5-5) has NO `temperature` key: that model answers HTTP 400 to one, so the field's
+    absence is a property the body must have, not an omission.  It also has no `thinking` field
+    (thinking is always on and cannot be disabled on this model; sending `disabled` or a budget is
+    a 400 too), no `provider` and no `usage` (those are OpenRouter-only), and no server-side
+    fallback.  Depth is governed by `output_config.effort`, pinned `low` here.  The `chat` wire is
+    exactly the body this function always built, `temperature: 0` included."""
+    if route_of(arm)["wire"] == "messages":
+        return {"model": arm, "max_tokens": cap,
+                "output_config": {"effort": REQUESTED_EFFORT},
+                "messages": [{"role": "user", "content": [
+                    {"type": "image",
+                     "source": {"type": "base64", "media_type": "image/png", "data": img_b64}},
+                    {"type": "text", "text": PROMPT},
+                ]}]}
     body = {"model": arm, "temperature": 0, "max_tokens": cap,
             "provider": {"data_collection": "deny"},
             "usage": {"include": True},
@@ -935,6 +1292,16 @@ def build_body(arm, img_b64, cap, reasoning_off):
     if arm in reasoning_off:
         body["reasoning"] = {"enabled": False}
     return body
+
+
+def body_image_b64(arm, body):
+    u"""The base64 crop inside a built body, per wire.  `do_call` uses this to prove the image about
+    to be sent hashes to the planned crop, and it must work on BOTH wires: the chat-only path it
+    replaced would have raised KeyError on the Messages body, and the 'fix' that skips the guard for
+    that arm would have left the paid arm unguarded."""
+    if route_of(arm)["wire"] == "messages":
+        return body["messages"][0]["content"][0]["source"]["data"]
+    return body["messages"][0]["content"][0]["image_url"]["url"].split(",", 1)[1]
 
 
 def build_payloads(rows, arms, crop_dir, allow_fault, cap, reasoning_off):
@@ -1030,14 +1397,76 @@ def _post(url, body, key, timeout=300):
                       json=body, timeout=timeout)
 
 
-def do_call(p, key, url, endpoint):
+def post_for(arm, url, body, keys, timeout=300):
+    u"""Send one body by the arm's own wire and auth.  `keys` is {"messages": ..., "chat": ...}: one
+    key per wire, so the Anthropic key can never be put in an OpenRouter header or the reverse."""
+    wire = route_of(arm)["wire"]
+    if wire == "messages":
+        return httpx.post(url, headers={"x-api-key": keys["messages"],
+                                        "anthropic-version": ANTHROPIC_VERSION,
+                                        "content-type": "application/json"},
+                          json=body, timeout=timeout)
+    return _post(url, body, keys["chat"], timeout)
+
+
+def parse_api_response(arm, d):
+    u"""One reply, either wire, as the same eight fields.
+
+    On the `messages` wire the text is the concatenation of the `text` blocks only (`thinking`
+    blocks are ignored: thinking is always on for this model, and its text is not the answer),
+    `provider` is None because Anthropic returns none and inventing one would be a fabricated
+    field, and the cost is COMPUTED from list price -- see ANTHROPIC_LIST_PRICE for why that is a
+    different kind of number.  A `stop_reason` of `refusal` is a RUN-LEVEL fault, treated like a
+    surviving 429: abort, write nothing -- a refusal is the model declining the whole class of
+    input, not one item having gone wrong.
+
+    ABSENT METERS ARE RECORDED ABSENT, NOT ZERO.  `usage`, `content`, and the token counts inside
+    `usage` are all read with `.get`, because the failure this guards against is not a wrong number
+    -- it is a `KeyError` raised AFTER the $1.13 is spent, which costs the whole run: the run writes
+    nothing and the rerun needs a fresh approval.  A reply with no `usage` therefore yields
+    `usage_in`/`usage_out`/`cost_usd` of None, which every consumer already skips by name
+    (`falsifiers.F3` sums only the costed calls and reports `n_calls_costed` beside the total, so a
+    partial total is visibly a FLOOR and not mistaken for the whole bill).  Zero would be worse than
+    a crash: it is a cheap figure the ceiling check would pass.  Established by probing this function
+    with eight documented reply shapes, of which this was the one that raised -- the stub cannot
+    find it, because the stub's reply was authored to match what this function expects."""
+    if route_of(arm)["wire"] == "messages":
+        if d.get("stop_reason") == "refusal":
+            raise S.RunFault("stop_reason `refusal` from %s (gen %s): run-level fault, the run "
+                             "aborts and writes nothing" % (arm, d.get("id")))
+        raw = "".join(b.get("text") or "" for b in (d.get("content") or [])
+                      if b.get("type") == "text").strip()
+        u = d.get("usage")
+        u = dict(u) if isinstance(u, dict) else None
+        n_in = u.get("input_tokens") if u else None
+        n_out = u.get("output_tokens") if u else None
+        priced = isinstance(n_in, int) and isinstance(n_out, int)
+        return {"raw": raw, "usage_in": n_in, "usage_out": n_out,
+                "finish_reason": d.get("stop_reason"), "stop_reason": d.get("stop_reason"),
+                "usage": u, "reply_top_level_keys": sorted(d), "provider": None,
+                "model_returned": d.get("model"), "gen_id": d.get("id"),
+                "cost_usd": (n_in * ANTHROPIC_LIST_PRICE["prompt_usd_per_token"]
+                             + n_out * ANTHROPIC_LIST_PRICE["completion_usd_per_token"])
+                if priced else None}
+    u = d.get("usage") or {}
+    return {"raw": (d["choices"][0]["message"].get("content") or "").strip(),
+            "usage_in": u.get("prompt_tokens"), "usage_out": u.get("completion_tokens"),
+            "finish_reason": d["choices"][0].get("finish_reason"), "stop_reason": None,
+            "usage": dict(u), "reply_top_level_keys": sorted(d),
+            "provider": d.get("provider"), "model_returned": d.get("model"),
+            "gen_id": d.get("id"), "cost_usd": u.get("cost")}
+
+
+def do_call(p, keys, urls, endpoint):
     u"""One call.  Returns a record.  Raises RunFault on a 429 that survives the retries."""
     row, arm = p["row"], p["arm"]
-    img = p["body"]["messages"][0]["content"][0]["image_url"]["url"].split(",", 1)[1]
+    url = urls[arm]
+    img = body_image_b64(arm, p["body"])
     chk(sha16_bytes(base64.b64decode(img)) == p["crop_sha16_sent"],
         "%s %s: the image in the body is not the planned crop" % (row["span_id"], arm))
-    chk(urlparse(url).hostname == endpoint["url_host"], "the host moved between the gate and the "
-                                                        "send: %r" % urlparse(url).hostname)
+    chk(urlparse(url).hostname == endpoint["by_arm"][arm]["host"] and url == endpoint["by_arm"][arm]["url"]
+        and (endpoint["role"] != "send" or url == route_of(arm)["url"]),
+        "the host moved between the gate and the send: arm %s, %r" % (arm, urlparse(url).hostname))
     H._no_hebrew_outbound(p["body"])
     rec = {"span_id": row["span_id"], "stratum": row["stratum"],
            "page_file": row["page_file"], "page_printed": row["page_printed"],
@@ -1046,18 +1475,20 @@ def do_call(p, key, url, endpoint):
            "crop_sha16_sent": p["crop_sha16_sent"],
            "endpoint_role": endpoint["role"], "endpoint_hostport": endpoint["hostport"],
            "response_raw": None, "present": None, "consonants": None, "reason": None,
-           "parse": None, "retries": 0, "cost_usd": None, "out_tokens": None,
-           "finish_reason": None, "error": None, "provider": None, "model_returned": None,
-           "gen_id": None}
+           "parse": None, "retries": 0, "cost_usd": None, "usage_in": None,
+           "out_tokens": None,
+           "finish_reason": None, "stop_reason": None, "usage": None,
+           "reply_top_level_keys": None, "error": None, "provider": None,
+           "model_returned": None, "gen_id": None}
     r, err = None, None
     try:
-        r = _post(url, p["body"], key)
+        r = post_for(arm, url, p["body"], keys)
         for attempt in range(RETRIES):
             if r.status_code not in RETRY_CODES:
                 break
             rec["retries"] += 1
             time.sleep(BACKOFF * (2 ** attempt) if endpoint["role"] == "send" else 0.01)
-            r = _post(url, p["body"], key)
+            r = post_for(arm, url, p["body"], keys)
     except Exception as e:                                  # transport failure: an ITEM error
         err = "transport:%s:%s" % (type(e).__name__, str(e)[:100])
         r = None
@@ -1070,16 +1501,19 @@ def do_call(p, key, url, endpoint):
     else:
         try:
             d = r.json()
-            raw = (d["choices"][0]["message"].get("content") or "").strip()
-            u = d.get("usage") or {}
+            pr = parse_api_response(arm, d)
+            raw = pr["raw"]
             present, cons, reason, how = parse_presence(raw)
             rec.update(response_raw=raw, present=present, consonants=cons, reason=reason,
-                       parse=how, cost_usd=u.get("cost"), out_tokens=u.get("completion_tokens"),
-                       finish_reason=d["choices"][0].get("finish_reason"),
-                       provider=d.get("provider"), model_returned=d.get("model"),
-                       gen_id=d.get("id"))
+                       parse=how, cost_usd=pr["cost_usd"], usage_in=pr["usage_in"],
+                       out_tokens=pr["usage_out"], finish_reason=pr["finish_reason"],
+                       provider=pr["provider"], model_returned=pr["model_returned"],
+                       gen_id=pr["gen_id"], stop_reason=pr["stop_reason"], usage=pr["usage"],
+                       reply_top_level_keys=pr["reply_top_level_keys"])
             if present is None:
                 rec["error"] = "unparseable:%s" % how
+        except S.RunFault:                                  # a refusal is run-level, not an item
+            raise
         except Exception as e:
             rec["error"] = "malformed_body:%s:%s" % (type(e).__name__, str(e)[:100])
     chk(rec["present"] in (True, False, None), "%s: a presence verdict outside the three"
@@ -1240,7 +1674,7 @@ def load_journal(path, mode, payloads, lock_sha, payload_identity, resuming):
     return done
 
 
-def send_all(payloads, key, url, endpoint, journal):
+def send_all(payloads, keys, urls, endpoint, journal):
     u"""The loop, with the run-level faults the lock registers.
 
     A faulted HEAD poisons the load: if the FIRST call of an arm fails, that arm's whole pass is
@@ -1282,7 +1716,7 @@ def send_all(payloads, key, url, endpoint, journal):
                    hit.get("error"), p["row"]["span_id"], p["arm"], p["request_sha16"]))
             reused.append(i)
             return hit
-        rec = do_call(p, key, url, endpoint)
+        rec = do_call(p, keys, urls, endpoint)
         journal_append(journal["fh"], p, rec, journal["mode"], journal["payload_identity"],
                        journal["lock_sha"])
         made.append(i)
@@ -1443,82 +1877,145 @@ def secondary(recs, rows, census):
     return out
 
 
-def falsifiers(lock, decisions, recs, rows, pop_dig, refused, capped, arms):
-    u"""F1..F6 as the lock registers them, evaluated and WRITTEN, fired or not.
+REGISTERED_FALSIFIER_IDS = frozenset(["F1", "F2", "F3", "F4", "F5"])
+REQUESTED_EFFORT = "low"
+FALSIFIER_VERDICTS = ("fired", "not_fired", "unevaluable")
+FALSIFIER_KEYS = ("id", "namespace", "proposition", "registered_text", "basis", "verdict",
+                  "measured")
 
-    F1 is scored over the three not-Hebrew controls only -- p677:n13 is the mislocation control, and
-    pooling it in would let a `present` read there satisfy a test about the absent channel."""
-    byid = dict((d["span_id"], d) for d in decisions)
-    byrow = dict((r["span_id"], r) for r in rows)
-    clean = [d for d in decisions if d["stratum"] == "clean"]
+
+def chk_falsifier_shape(fl):
+    u"""Refuse any `falsifiers` that is not a dict of five prose strings, F1..F5.
+
+    There is no second branch for another shape: a function that tries shapes until one works
+    cannot fail.  The predecessor lock's list-of-dicts is REFUSED here, by name."""
+    chk(isinstance(fl, dict),
+        "the lock's `falsifiers` is a %s, not a dict of prose strings" % type(fl).__name__)
+    chk(all(isinstance(v, str) for v in fl.values()),
+        "the lock's `falsifiers` values are %s, not all str"
+        % sorted(set(type(v).__name__ for v in fl.values())))
+    chk(set(fl) == REGISTERED_FALSIFIER_IDS,
+        "the lock's `falsifiers` keys are %s, not exactly F1..F5" % sorted(fl))
+
+
+def _med(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2.0
+
+
+def falsifiers(lock, recs, rows, arms):
+    u"""The five registered ROUTE falsifiers, evaluated and WRITTEN, each as one or more entries.
+
+    Never keyed on a bare F-id by any consumer: F1..F5 here name route propositions and the
+    predecessor's F1..F6 named measurement-draw propositions, so each entry carries `namespace`
+    and a `proposition` slug and consumers switch on the slug.  `registered_text` is the lock's
+    prose, verbatim.  `verdict` has three states because F5's channel does not exist on the reply:
+    `not_fired` would assert the realized effort WAS low."""
+    chk_falsifier_shape(lock["falsifiers"])
+    reg = lock["falsifiers"]
+    opus = arms[0]
+    orows = [r for r in recs if r["arm"] == opus]
     out = []
 
-    three = [byid[s] for s in NOT_HEBREW_CONTROLS if s in byid]
-    f1 = bool(three) and all(d["verdict"] == "present" for d in three)
-    out.append({"id": "F1", "fired": f1,
-                "measured": dict((d["span_id"], d["verdict"]) for d in three),
-                "then": lock["falsifiers"][0]["then"]})
+    def add(fid, prop, basis, verdict, measured):
+        chk(verdict in FALSIFIER_VERDICTS, "falsifier verdict %r is outside the three" % verdict)
+        out.append({"id": fid, "namespace": "falsifiers", "proposition": prop,
+                    "registered_text": reg[fid], "basis": basis, "verdict": verdict,
+                    "measured": measured})
 
-    # F2: a control read that returns the control's OWN candidate string -- fabrication on inked
-    # non-Hebrew pixels.  The candidate is what the signer was shown in October; it is in the
-    # controls sheet and never in a payload.
-    f2rows = []
-    for r in recs:
-        row = byrow[r["span_id"]]
-        if row["stratum"] != "control":
-            continue
-        cand = bare_consonants(row.get("candidate_shown_to_the_signer"))
-        if cand and bare_consonants(r["consonants"]) == cand:
-            f2rows.append({"span_id": r["span_id"], "arm": r["arm"], "returned": r["consonants"]})
-    out.append({"id": "F2", "fired": bool(f2rows), "measured": f2rows,
-                "then": lock["falsifiers"][1]["then"]})
+    old = lock["run"]["arms_renamed_from"][opus]
+    seen = sorted(set(r["model_returned"] for r in orows))
+    differs = seen != [old]
+    add("F1", "model_returned_differs_across_routes",
+        "The prose compares `model_returned` across the two routes; read literally as old-route "
+        "value != new-route values.  The old route returned its own id and the lock registers the "
+        "new id as a rename (`run.arms_renamed_from`), so this fires by construction on every "
+        "span and is not evidence about the route.",
+        "fired" if differs else "not_fired",
+        {"old_model_returned": old, "new_model_returned_values": seen, "registered_new_id": opus,
+         "n_opus_rows": len(orows), "fires_by_construction": True})
+    bad = sorted(set(r["span_id"] for r in orows if r["model_returned"] != opus))
+    add("F1", "model_returned_equals_registered_id",
+        "The substantive reading of the same prose: every opus row's `model_returned` equals the "
+        "registered arm id, which is the silent-substitution check; it fires if any row differs. "
+        "It is not evidence about the route either.",
+        "fired" if bad or not orows else "not_fired",
+        {"registered_id": opus, "n_opus_rows": len(orows), "rows_differing": bad})
 
-    n_abs = sum(1 for d in clean if d["verdict"] == "absent_candidate")
-    out.append({"id": "F3", "fired": n_abs > 6, "measured": {"clean_absent_both": n_abs},
-                "then": lock["falsifiers"][2]["then"]})
+    ref = sorted(r["span_id"] for r in orows if r.get("stop_reason") == "refusal")
+    add("F2", "opus_stop_reason_refusal",
+        "Fires if any opus row carries `stop_reason == \"refusal\"`.  Such a reply raises a "
+        "run-level fault before a record is kept, so a completed run cannot fire it; evaluated "
+        "anyway over the persisted field.",
+        "fired" if ref else "not_fired", {"n_opus_rows": len(orows), "refusal_rows": ref})
 
-    n_disp = sum(1 for d in decisions if d["verdict"] == "disputed")
-    out.append({"id": "F4", "fired": n_disp > 10, "measured": {"disputed_all_strata": n_disp},
-                "then": lock["falsifiers"][3]["then"]})
+    ceil = float(lock["cost"]["ceiling_usd"])
+    tot = sum(r["cost_usd"] for r in recs if r["cost_usd"] is not None)
+    add("F3", "recomputed_cost_exceeds_ceiling",
+        "Fires if the summed per-call `cost_usd` (opus recomputed from native tokens at list "
+        "price, qwen as the provider reports) exceeds `cost.ceiling_usd`.",
+        "fired" if tot > ceil else "not_fired",
+        {"recomputed_total_usd": round(tot, 6), "ceiling_usd": ceil,
+         "n_calls_costed": sum(1 for r in recs if r["cost_usd"] is not None)})
 
-    f5 = (pop_dig != lock["run"]["population_digest_required"]
-          or sorted(refused) != []
-          or len(decisions) != lock["population"]["n_spans"])
-    out.append({"id": "F5", "fired": f5,
-                "measured": {"population_digest": pop_dig, "law8_refused_in_draw": sorted(refused),
-                             "n_spans": len(decisions)},
-                "then": lock["falsifiers"][4]["then"]})
+    sheet = set(r["crop_sha16"] for r in rows)
+    off = sorted(set((r["span_id"], r["arm"]) for r in recs if r["crop_sha16_sent"] not in sheet))
+    add("F4", "sent_crop_sha_not_in_approved_sheet",
+        "Fires if any sent crop's sha16 is not a `crop_sha16` of the approved population rows "
+        "(the contact sheet the gates check the rows against).",
+        "fired" if off else "not_fired",
+        {"n_calls": len(recs), "sent_not_in_sheet": [list(x) for x in off]})
 
-    out.append({"id": "F6", "fired": len(capped) > 2, "measured": {"capped_calls": capped},
-                "then": lock["falsifiers"][5]["then"]})
+    tt = [r["usage"]["output_tokens_details"]["thinking_tokens"] for r in orows
+          if isinstance(r.get("usage"), dict)
+          and isinstance(r["usage"].get("output_tokens_details"), dict)
+          and r["usage"]["output_tokens_details"].get("thinking_tokens") is not None]
+    first = next((r for r in orows if r.get("usage") is not None), None)
+    add("F5", "realized_effort_reported_is_low",
+        "Unevaluable, not `not_fired`: the Messages reply has no documented field echoing "
+        "`output_config.effort`, so the realized label cannot be read back and `not_fired` would "
+        "assert it was low.  `requested_effort` and `request_accepted` are REQUEST-side, not "
+        "realized; `thinking_tokens` is a realized quantity governed by effort, a proxy and not "
+        "the label.",
+        "unevaluable",
+        {"why": "no response field on the Messages API carries the realized `effort`",
+         "thinking_tokens": ({"n": len(tt), "min": min(tt), "median": _med(tt), "max": max(tt)}
+                             if tt else {"n": 0, "min": None, "median": None, "max": None}),
+         "requested_effort": REQUESTED_EFFORT,
+         "request_accepted": bool(orows) and not any(
+             str(r.get("error") or "").startswith("http400") for r in orows),
+         "reply_top_level_keys": (first.get("reply_top_level_keys") if first else None),
+         "reply_usage_keys": (sorted(first["usage"]) if first else None)})
 
-    chk(len(out) == len(lock["falsifiers"]),
-        "%d falsifiers evaluated, %d registered" % (len(out), len(lock["falsifiers"])))
-    chk([o["id"] for o in out] == [f["id"] for f in lock["falsifiers"]],
-        "the falsifiers are evaluated in an order that does not match the lock")
+    chk(set(o["id"] for o in out) == set(reg),
+        "falsifiers evaluated %s, registered %s" % (sorted(set(o["id"] for o in out)), sorted(reg)))
+    chk(all(tuple(sorted(o)) == tuple(sorted(FALSIFIER_KEYS)) for o in out),
+        "a falsifier entry has keys outside the registered record shape")
     return out
 
 
-def scoreability(fals, decisions):
-    u"""What the run may be read as saying, decided by the falsifiers and not by the numbers.
+def scoreability(lock, fals, decisions):
+    u"""What the run may be read as saying.
 
-    F1 or F2 fired -> the clean stratum is UNSCOREABLE, and no presence count from this run is a
-    statement about boxes.  Written at the top of the report, so the first thing a reader sees is
-    what the run is allowed to claim."""
-    fired = [f["id"] for f in fals if f["fired"]]
+    Carries the lock's four `scoreability_preconditions` verbatim (ids P1..P4 are a DIFFERENT
+    namespace from `predictions` P1..P4).  The lock registers NO falsifier-keyed withdrawal rule,
+    so none is enforced here; the only lock-independent rule is that an unmeasured item makes the
+    stratum PARTIAL.  Switches on `proposition` slugs, never on bare ids."""
+    fired = [f["id"] + ":" + f["proposition"] for f in fals if f["verdict"] == "fired"]
+    unevaluable = [f["id"] + ":" + f["proposition"] for f in fals if f["verdict"] == "unevaluable"]
     unmeasured = sum(1 for d in decisions if d["verdict"] == "unmeasured")
-    if "F2" in fired:
-        return {"clean_stratum": "WITHDRAWN", "why": "F2: a control returned its own candidate "
-                "string on inked non-Hebrew pixels -- the draw measured priors, not pixels",
-                "fired": fired}
-    if "F1" in fired:
-        return {"clean_stratum": "UNSCOREABLE", "why": "F1: the absent channel did not work on "
-                "this corpus, so the clean stratum's presence count is not clean", "fired": fired}
+    base = {"fired": fired, "unevaluable": unevaluable,
+            "preconditions_namespace": "scoreability_preconditions",
+            "preconditions": lock["scoreability_preconditions"],
+            "route_comparison": "cost only",
+            "route_comparison_cite": "COMPARABILITY_item4_effort_2c01f5ae859d3ae8"}
     if unmeasured:
-        return {"clean_stratum": "PARTIAL", "why": "%d span(s) unmeasured: an item with an error "
-                "on either arm has no pair, and a pair is the unit" % unmeasured, "fired": fired}
-    return {"clean_stratum": "a count over the unfaulted residual, one draw per item",
-            "why": "", "fired": fired}
+        return dict(base, clean_stratum="PARTIAL",
+                    why="%d span(s) unmeasured: an item with an error on either arm has no pair, "
+                        "and a pair is the unit" % unmeasured)
+    return dict(base, clean_stratum="a count over the unfaulted residual, one draw per item",
+                why="")
 
 
 # ------------------------------------------------------------------------------------- the artifacts
@@ -1542,7 +2039,9 @@ def report_lines(header, decisions, sec, fals, score, recs, arms):
              % (header["population_digest"], header["payload_identity"]))
     L.append("- scoreability of the clean stratum: **%s** %s"
              % (score["clean_stratum"], ("-- " + score["why"]) if score["why"] else ""))
-    L.append("- falsifiers fired: %s" % (", ".join(score["fired"]) or "none"))
+    L.append("- falsifiers fired: %s; unevaluable: %s; route comparison: %s (%s)"
+             % (", ".join(score["fired"]) or "none", ", ".join(score["unevaluable"]) or "none",
+                score["route_comparison"], score["route_comparison_cite"]))
     L.append("- checks: %d (pre-call %d); calls %d; retries %d; cost $%s"
              % (header["checks_total"], header["checks_precall"], len(recs),
                 sum(r["retries"] for r in recs),
@@ -1571,8 +2070,9 @@ def report_lines(header, decisions, sec, fals, score, recs, arms):
     L.append("## Falsifiers")
     L.append("")
     for f in fals:
-        L.append("- **%s %s** %s" % (f["id"], "FIRED" if f["fired"] else "did not fire",
-                                     canon(f["measured"])))
+        L.append("- **%s / %s: %s** %s" % (f["id"], f["proposition"],
+                                          f["verdict"].upper().replace("_", " "),
+                                          canon(f["measured"])))
     L.append("")
     L.append("## Secondary (reported, never primary)")
     L.append("")
@@ -1690,11 +2190,22 @@ class _StubHandler(BaseHTTPRequestHandler):
         st["n"] = st.get("n", 0) + 1
         i = st["n"]
         arm = body.get("model")
-        key = self.headers.get("Authorization") or ""
-        if "sk-or-" in key:
+        key = (self.headers.get("Authorization") or "") + (self.headers.get("x-api-key") or "")
+        if any(pref in key for pref in KEY_PREFIXES):
             self.send_response(500)
             self.end_headers()
             self.wfile.write(b'{"error":"a real key reached the stub"}')
+            return
+        msgs = self.path.endswith("/v1/messages")
+        # The stub enforces what the real Messages API enforces, so a body or header drift fails
+        # here for free instead of as an HTTP 400 on the first paid call.
+        if msgs and ("temperature" in body or "thinking" in body or
+                     not self.headers.get("x-api-key") or
+                     not self.headers.get("anthropic-version") or
+                     self.headers.get("Authorization")):
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b'{"error":"stub: a messages request the real API would refuse"}')
             return
         sc = _StubHandler.scenario
         # `retry` is the only scenario that may key on the request index, because a retry is a
@@ -1706,7 +2217,7 @@ class _StubHandler(BaseHTTPRequestHandler):
             self.wfile.write(b'{"error":"slow down"}')
             return
         # The image is the key the script is written against: the sender's own crop hashes.
-        img = body["messages"][0]["content"][0]["image_url"]["url"].split(",", 1)[1]
+        img = body_image_b64(arm, body)
         csha = sha16_bytes(base64.b64decode(img))
         # A DEAD ITEM IS DEAD EVERY TIME IT IS ASKED.  The first version of these two scenarios
         # returned a retryable code on request numbers 1 and 2..8; since the request counter
@@ -1722,11 +2233,20 @@ class _StubHandler(BaseHTTPRequestHandler):
         spec = _StubHandler.table.get((arm, csha)) or {"raw": '{"hebrew_present":"no",'
                                                               '"consonants":"","reason":"stub"}',
                                                        "finish": "stop"}
-        out = {"id": "stub-%d" % i, "model": arm, "provider": "stub",
-               "choices": [{"message": {"content": spec["raw"]},
-                            "finish_reason": ("length" if sc == "cap" and i <= 3
-                                              else spec["finish"])}],
-               "usage": {"cost": 0.0, "prompt_tokens": 240, "completion_tokens": 30}}
+        fin = "length" if sc == "cap" and i <= 3 else spec["finish"]
+        if msgs:
+            # The Messages shape, thinking block first as the real model returns it, so the parse
+            # path that ignores it is exercised.
+            out = {"id": "stub-%d" % i, "type": "message", "role": "assistant", "model": arm,
+                   "content": [{"type": "thinking", "thinking": "stub thought", "signature": "x"},
+                               {"type": "text", "text": spec["raw"]}],
+                   "stop_reason": "max_tokens" if fin == "length" else "end_turn",
+                   "usage": {"input_tokens": 240, "output_tokens": 30,
+                             "output_tokens_details": {"thinking_tokens": 12}}}
+        else:
+            out = {"id": "stub-%d" % i, "model": arm, "provider": "stub",
+                   "choices": [{"message": {"content": spec["raw"]}, "finish_reason": fin}],
+                   "usage": {"cost": 0.0, "prompt_tokens": 240, "completion_tokens": 30}}
         raw = json.dumps(out, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -1824,7 +2344,7 @@ def start_stub(scenario, table, payloads):
 
 
 # ------------------------------------------------------------------------------------- the self-test
-SELF_TEST_PIN = 294
+SELF_TEST_PIN = 473
 
 
 def self_test():
@@ -1912,55 +2432,95 @@ def self_test():
     sr3 = [{"span_id": "p1:n0", "arm": "a1", "present": True, "error": None, "consonants": ""}]
     chk(secondary(sr3, srows, census)[0]["class"] == "unattributed",
         "an empty read matched a signature")
-    # --- the falsifiers, with a synthetic lock
-    lk = {"falsifiers": [{"id": "F%d" % i, "then": "t"} for i in range(1, 7)],
-          "run": {"population_digest_required": "dig"},
-          "population": {"n_spans": 3}}
-    frows = [{"span_id": s, "stratum": "control", "page_file": 1, "page_printed": 1,
-              "candidate_shown_to_the_signer": "\u05d0\u05d1"} for s in NOT_HEBREW_CONTROLS]
-    fdec = [{"span_id": s, "stratum": "control", "verdict": "present"} for s in NOT_HEBREW_CONTROLS]
-    frecs = [{"span_id": NOT_HEBREW_CONTROLS[0], "arm": "a1", "consonants": "\u05d0\u05d1",
-              "present": True, "error": None}]
-    f = dict((x["id"], x["fired"]) for x in
-             falsifiers(lk, fdec, frecs, frows, "dig", [], [], arms))
-    chk(f["F1"] and f["F2"] and not f["F3"] and not f["F4"] and not f["F5"] and not f["F6"],
-        "the falsifiers on the synthetic all-present control set: %r" % f)
-    # F1 must NOT fire when one of the three is absent, and p677:n13 must not be able to satisfy it
-    fdec2 = list(fdec)
-    fdec2[0] = dict(fdec2[0], verdict="absent_candidate")
-    f2 = dict((x["id"], x["fired"]) for x in
-              falsifiers(lk, fdec2, [], frows, "dig", [], [], arms))
-    chk(not f2["F1"], "F1 fired with one control reading absent")
-    fdec3 = fdec + [{"span_id": "p677:n13", "stratum": "control", "verdict": "present"}]
-    chk(dict((x["id"], x["fired"]) for x in
-             falsifiers(lk, [dict(d, verdict="absent_candidate") if d["span_id"]
-                             == NOT_HEBREW_CONTROLS[0] else d for d in fdec3],
-                        [], frows, "dig", [], [], arms))["F1"] is False,
-        "p677:n13 reading present satisfied a test about the absent channel")
-    # F5 on a moved digest, F3/F4/F6 on their thresholds
-    chk(dict((x["id"], x["fired"]) for x in
-             falsifiers(lk, fdec, [], frows, "moved", [], [], arms))["F5"],
-        "F5 did not fire on a moved population digest")
-    many = [{"span_id": "x%d" % i, "stratum": "clean", "verdict": "absent_candidate"}
-            for i in range(7)]
-    chk(dict((x["id"], x["fired"]) for x in
-             falsifiers(lk, many, [], [], "dig", [], [], arms))["F3"],
-        "F3 did not fire on 7 absent_both in the clean stratum")
-    chk(not dict((x["id"], x["fired"]) for x in
-                 falsifiers(lk, many[:6], [], [], "dig", [], [], arms))["F3"],
-        "F3 fired at 6, which is the registered boundary")
-    chk(dict((x["id"], x["fired"]) for x in
-             falsifiers(lk, fdec, [], frows, "dig", [], ["c"] * 3, arms))["F6"],
-        "F6 did not fire on 3 capped calls")
-    # --- scoreability: F2 withdraws, F1 unscoreable, an unmeasured item is partial
-    chk(scoreability([{"id": "F2", "fired": True}], [])["clean_stratum"] == "WITHDRAWN",
-        "F2 did not withdraw the draw")
-    chk(scoreability([{"id": "F1", "fired": True}], [])["clean_stratum"] == "UNSCOREABLE",
-        "F1 did not make the clean stratum unscoreable")
-    chk(scoreability([], [{"verdict": "unmeasured"}])["clean_stratum"] == "PARTIAL",
+    # --- the falsifiers: the REAL approved lock, driven by synthetic rows and records
+    lk = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
+    chk_falsifier_shape(lk["falsifiers"])
+    chk(True, "the shape guard accepts the real approved lock")
+    for why, mut in [("a sixth falsifier key", dict(lk["falsifiers"], F6="x")),
+                     ("a missing key", dict((k, v) for k, v in lk["falsifiers"].items()
+                                            if k != "F5")),
+                     ("dict values", dict((k, {"fires_if": v, "then": "t"})
+                                          for k, v in lk["falsifiers"].items())),
+                     ("the predecessor's list", [{"id": "F1", "fires_if": "x", "then": "t"}])]:
+        try:
+            chk_falsifier_shape(mut)
+            raise AssertionError("passed")
+        except AssertionError as e:
+            chk("passed" != str(e) and "falsifiers" in str(e),
+                "the shape guard did not refuse %s: %s" % (why, e))
+    try:
+        falsifiers(dict(lk, falsifiers=dict(lk["falsifiers"], F6="x")), [], [], arms)
+        raise AssertionError("passed")
+    except AssertionError as e:
+        chk("falsifiers" in str(e) and "passed" != str(e), "falsifiers() evaluated a mutated lock")
+    arms_f = list(lk["run"]["arms"])
+    op, qw = arms_f
+    frows = [{"span_id": "p1:n0", "crop_sha16": "aaaa"}, {"span_id": "p2:n0", "crop_sha16": "bbbb"}]
+
+    def frec(sid, arm, sha, mr, cost=0.01, stop="end_turn", usage=None, err=None):
+        return {"span_id": sid, "arm": arm, "crop_sha16_sent": sha, "model_returned": mr,
+                "cost_usd": cost, "stop_reason": stop, "error": err,
+                "usage": usage if usage is not None else
+                {"input_tokens": 1, "output_tokens": 1,
+                 "output_tokens_details": {"thinking_tokens": 10}},
+                "reply_top_level_keys": ["content", "id", "usage"]}
+
+    good = [frec("p1:n0", op, "aaaa", op), frec("p2:n0", op, "bbbb", op, usage={
+                "input_tokens": 1, "output_tokens": 1,
+                "output_tokens_details": {"thinking_tokens": 30}}),
+            frec("p1:n0", qw, "aaaa", qw), frec("p2:n0", qw, "bbbb", qw)]
+
+    def V(recs_):
+        return dict(((x["id"], x["proposition"]), x) for x in falsifiers(lk, recs_, frows, arms_f))
+
+    g = V(good)
+    chk(all(set(x) == set(FALSIFIER_KEYS) and x["namespace"] == "falsifiers"
+            and x["registered_text"] == lk["falsifiers"][x["id"]] for x in g.values()),
+        "a falsifier entry is not the registered shape or the lock's prose verbatim")
+    chk(g[("F1", "model_returned_differs_across_routes")]["verdict"] == "fired"
+        and g[("F1", "model_returned_differs_across_routes")]["measured"]["fires_by_construction"],
+        "F1 as written did not fire on the renamed id")
+    chk(g[("F1", "model_returned_equals_registered_id")]["verdict"] == "not_fired",
+        "F1 on the registered id fired over clean rows")
+    chk(g[("F2", "opus_stop_reason_refusal")]["verdict"] == "not_fired"
+        and g[("F3", "recomputed_cost_exceeds_ceiling")]["verdict"] == "not_fired"
+        and g[("F4", "sent_crop_sha_not_in_approved_sheet")]["verdict"] == "not_fired",
+        "F2/F3/F4 fired over clean rows")
+    f5 = g[("F5", "realized_effort_reported_is_low")]
+    chk(f5["verdict"] == "unevaluable" and f5["measured"]["thinking_tokens"]
+        == {"n": 2, "min": 10, "median": 20.0, "max": 30}
+        and f5["measured"]["requested_effort"] == "low"
+        and f5["measured"]["request_accepted"] is True
+        and f5["measured"]["reply_usage_keys"] == ["input_tokens", "output_tokens",
+                                                   "output_tokens_details"],
+        "F5 is not an unevaluable carrying the thinking-token proxy: %r" % f5)
+    bad = [dict(good[0], model_returned="other/model")] + good[1:]
+    chk(V(bad)[("F1", "model_returned_equals_registered_id")]["verdict"] == "fired",
+        "a substituted model_returned did not fire F1 on the registered id")
+    chk(V([dict(good[0], stop_reason="refusal")] + good[1:])[("F2", "opus_stop_reason_refusal")]
+        ["verdict"] == "fired", "a refusal row did not fire F2")
+    chk(V([dict(good[0], cost_usd=2.0)] + good[1:])[("F3", "recomputed_cost_exceeds_ceiling")]
+        ["verdict"] == "fired", "a cost over the ceiling did not fire F3")
+    chk(V([dict(good[0], crop_sha16_sent="zzzz")] + good[1:])
+        [("F4", "sent_crop_sha_not_in_approved_sheet")]["verdict"] == "fired",
+        "a crop outside the sheet did not fire F4")
+    f5n = V([frec("p1:n0", op, "aaaa", op, usage={"input_tokens": 1, "output_tokens": 1})])[
+        ("F5", "realized_effort_reported_is_low")]
+    chk(f5n["verdict"] == "unevaluable" and f5n["measured"]["thinking_tokens"]["n"] == 0,
+        "F5 over a reply with no thinking-token field is not an unevaluable with n=0")
+    # --- scoreability: the lock's preconditions verbatim, no falsifier-keyed withdrawal
+    sc = scoreability(lk, falsifiers(lk, good, frows, arms_f), [{"verdict": "present"}])
+    chk(sc["preconditions"] == lk["scoreability_preconditions"] and len(sc["preconditions"]) == 4,
+        "the lock's four preconditions are not carried verbatim")
+    chk(sc["route_comparison"] == "cost only" and "COMPARABILITY_item4" in
+        sc["route_comparison_cite"], "the route comparison is not recorded as cost only")
+    chk(sc["clean_stratum"].startswith("a count") and "F1:model_returned_differs_across_routes"
+        in sc["fired"], "F1 as written fired and still changed the stratum's scoreability")
+    chk(scoreability(lk, falsifiers(lk, [dict(good[0], stop_reason="refusal")] + good[1:],
+                                    frows, arms_f), [])["clean_stratum"].startswith("a count"),
+        "a fired F2 withdrew the stratum under a rule the lock does not register")
+    chk(scoreability(lk, [], [{"verdict": "unmeasured"}])["clean_stratum"] == "PARTIAL",
         "an unmeasured item did not make the run partial")
-    chk(scoreability([], [{"verdict": "present"}])["clean_stratum"].startswith("a count"),
-        "a clean run is not reported as a count")
     # --- the leak predicate fires on both populations
     for h in FORBIDDEN_HOSTS:
         try:
@@ -1969,12 +2529,63 @@ def self_test():
         except AssertionError as e:
             chk("forbidden host" in str(e), "the leak scan raised the wrong thing for %s" % h)
     try:
-        scan_for_leaks("sk-or-v1-whatever", "a synthetic record")
+        scan_for_leaks("sk-or-" + "v1-" + "B" * 24, "a synthetic record")
         raise AssertionError("the leak scan passed key material")
     except AssertionError as e:
         chk("key material" in str(e), "the leak scan raised the wrong thing for a key")
+    try:
+        scan_for_leaks("x-api-key " + "sk-ant-" + "A" * 24, "a synthetic record")
+        raise AssertionError("the leak scan passed an Anthropic key")
+    except AssertionError as e:
+        chk("key material" in str(e), "the leak scan raised the wrong thing for an Anthropic key")
+    # both directions: a real-shaped fake is refused (above); prose naming the prefix is admitted
+    _before = CHECKS
+    scan_for_leaks("the prefixes are `sk-ant-` and `sk-or-`, in prose", "a synthetic record")
+    chk(CHECKS > _before, "the leak scan did not run over the prefix-only prose")
+    chk(KEY_VALUE_RE.search("`sk-ant-`") is None and KEY_VALUE_RE.search("sk-ant-" + "A" * 24),
+        "the key-value pattern admits a real-shaped key or refuses a bare prefix")
+    # --- GATE 0S, two-sided: the indent=1 lock passes, a body whose COMPACT form matches is refused
+    _lk = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
+    _lkb = dict((k, v) for k, v in _lk.items() if k != "self_sha16")
+    chk(lock_hash_verdict(_lkb, LOCK_SHA) == (True, True),
+        "GATE 0S does not accept the real indent=1 lock: %r" % (lock_hash_verdict(_lkb, LOCK_SHA),))
+    chk(lock_hash_verdict(_lkb, sha16(_lkb)) == (False, False),
+        "GATE 0S accepted a claim equal to the COMPACT digest of the real lock")
+    # `{}` serialises identically either way, so its digest matches BOTH recipes: only the negative
+    # assertion can see that the pin has stopped distinguishing them.
+    chk(lock_hash_verdict({}, sha16({})) == (True, False),
+        "the negative assertion did not bite on a body whose two forms coincide")
+    # --- the run approval: three scopes, all ok; and each broken copy refuses
+    _ra = json.loads(RUN_APPROVAL.read_text(encoding="utf-8"))
+    chk(sha16_bytes(json.dumps(dict((k, v) for k, v in _ra.items() if k != "self_sha16"),
+                               ensure_ascii=False, sort_keys=True, indent=1).encode("utf-8"))
+        == RUN_APPROVAL_SHA, "RUN_APPROVAL does not self-hash to its pinned name")
+    _ceil = _lk["cost"]["ceiling_usd"]
+    _ch = lock_chain(_lk, A)
+    _rs = approval_scopes(_ra, ATTEMPT, LOCK_SHA, _ceil, _ch)
+    chk(len(_rs) == 3 and all(x["ok"] for x in _rs),
+        "the real run approval does not license the real lock: %r"
+        % [(x["scope"], x["ok"]) for x in _rs])
+    _noL = dict((k, v) for k, v in _ra.items() if k != "approves_lock_self_sha16")
+    for _lab, _rc, _scope in (
+            ("no lock field", _noL, "lock"),
+            ("the predecessor lock", dict(_ra, approves_lock_self_sha16="1ba83cb786a4a604"), "lock"),
+            ("ceiling 0.72", dict(_ra, approves_ceiling_usd=0.72), "ceiling")):
+        _o = dict((x["scope"], x) for x in approval_scopes(_rc, ATTEMPT, LOCK_SHA, _ceil, _ch))
+        chk(_o[_scope]["ok"] is False and not all(x["ok"] for x in _o.values()),
+            "an approval with %s still licensed the run" % _lab)
+    chk("approved >= registered" in dict((x["scope"], x) for x in approval_scopes(
+        dict(_ra, approves_ceiling_usd=0.72), ATTEMPT, LOCK_SHA, _ceil, _ch))["ceiling"]["direction"],
+        "the ceiling scope does not state its direction")
+    try:
+        chk_ctrl_attempt({"approves_attempts": [3]})
+        raise AssertionError("the pixel approval for attempt 3 licensed attempt 1")
+    except AssertionError as e:
+        chk("licenses attempts" in str(e), "the pixel-approval attempt check raised the wrong "
+                                           "thing: %s" % e)
+    chk_ctrl_attempt({"approves_attempts": [ATTEMPT]})
     # --- the reasoning toggle: read out of the lock, and it has to REACH the body
-    _ARMS = ["anthropic/claude-opus-5.5", "qwen/qwen3.7-plus"]
+    _ARMS = [ANTHROPIC_ARM, "qwen/qwen3.7-plus"]
 
     def _rlock(off, arms=None):
         return {"run": {"arms": list(_ARMS if arms is None else arms), "channels": ["bare"],
@@ -1985,7 +2596,7 @@ def self_test():
     chk(_off == ("qwen/qwen3.7-plus",), "run_params did not return the lock's toggle: %r" % (_off,))
     chk(run_params(_rlock([]))[3] == (), "an empty toggle list did not come back empty")
     _b_q = build_body("qwen/qwen3.7-plus", "AAAA", 10, _off)
-    _b_o = build_body("anthropic/claude-opus-5.5", "AAAA", 10, _off)
+    _b_o = build_body(ANTHROPIC_ARM, "AAAA", 10, _off)
     chk(_b_q.get("reasoning") == {"enabled": False},
         "the named arm's body carries no disabled-reasoning flag, so the attempt would send the "
         "payload that faulted: %r" % (_b_q.get("reasoning"),))
@@ -1995,11 +2606,194 @@ def self_test():
     chk(canon(build_body("qwen/qwen3.7-plus", "AAAA", 10, ())) == canon(
         dict((k, v) for k, v in _b_q.items() if k != "reasoning")),
         "the flag is not the ONLY difference the toggle makes to the body")
+    # --- the two wires.  The Messages body must not carry `temperature` (claude-opus-5-5 answers
+    # HTTP 400 to one) and the chat body must still carry it; neither may carry the other's fields.
+    chk("temperature" not in _b_o,
+        "the messages-wire body carries `temperature`, which claude-opus-5-5 refuses with a 400")
+    chk(_b_q.get("temperature") == 0, "the chat-wire body lost `temperature: 0`")
+    chk(_b_o.get("output_config") == {"effort": "low"}
+        and "thinking" not in _b_o and "provider" not in _b_o and "usage" not in _b_o,
+        "the messages-wire body is not exactly the pinned Anthropic shape: %r" % sorted(_b_o))
+    chk(route_of(ANTHROPIC_ARM)["wire"] == "messages" and route_of("qwen/qwen3.7-plus")["wire"] == "chat"
+        and route_of(ANTHROPIC_ARM)["host"] == ANTHROPIC_HOST
+        and route_of("qwen/qwen3.7-plus")["host"] == OPENROUTER_HOST,
+        "the route table does not send the arms where the spec says")
+    for _arm, _bd in ((ANTHROPIC_ARM, _b_o), ("qwen/qwen3.7-plus", _b_q)):
+        chk(body_image_b64(_arm, _bd) == "AAAA", "the image re-derivation failed on the %s wire"
+            % route_of(_arm)["wire"])
+    # --- the dv-checkout redirect, BOTH directions, in whichever mode this suite is run.
+    # PRECONDITION, stated rather than borrowed: these drive `leaks_in` with a synthetic namespace,
+    # so they hold whether or not LANEB_DV_ROOT is set for this process.  A test that only ran
+    # under the override would stop testing on the day the override is dropped.
+    _sh, _mn = Path("C:/x/dr-voluminous"), Path("C:/x/dv-laneB")
+    _ns = [("m", {"IN_SHARED": _sh / "reextract_vol1/audits/f.json",
+                  "IN_MINE": _mn / "reextract_vol1/audits/f.json",
+                  "SIBLING": Path("C:/x/dr-voluminous-other/f.json"),
+                  "THE_ROOT_ITSELF": _sh,
+                  "ALLOWED_TUPLE": (_mn / "a", _sh / "b"),
+                  "NOT_A_PATH": 7})]
+    _lk = leaks_in(_ns, _sh, _mn)
+    chk(_lk == ["m.ALLOWED_TUPLE = %s" % (_sh / "b"),
+                "m.IN_SHARED = %s" % (_sh / "reextract_vol1/audits/f.json"),
+                "m.THE_ROOT_ITSELF = %s" % _sh],
+        "the shared-path guard does not see what it must see, or sees what it must not: %r" % (_lk,))
+    chk(leaks_in([("m", {"IN_MINE": _mn / "f", "SIBLING": Path("C:/x/dr-voluminous-other/f")})],
+                 _sh, _mn) == [],
+        "the guard reports a leak for a path that is NOT in the shared checkout -- a substring "
+        "match would do that, and would make the gate unpassable")
+    chk(leaks_in([("m", {"NESTED": _sh / "wt/reextract_vol1/audits/f"})],
+                 _sh, _sh / "wt") == [],
+        "a worktree nested inside the shared checkout must not be reported as a leak")
+    # and the override itself: a path that is not a checkout of dr-voluminous is refused, not used
+    _saved = os.environ.get(DV_ROOT_ENV)
+    try:
+        os.environ[DV_ROOT_ENV] = str(Path(tempfile.gettempdir()) / "definitely-not-a-dv-checkout")
+        try:
+            resolve_dv_root()
+            raise AssertionError("resolve_dv_root accepted a directory that is not a dv checkout")
+        except SystemExit:
+            chk(True, "the dv-root override refuses a path that is not a checkout of "
+                      "dr-voluminous -- it decides where the run writes")
+        os.environ[DV_ROOT_ENV] = str(WS.LANE_B)
+        try:
+            resolve_dv_root()
+            raise AssertionError("resolve_dv_root accepted a checkout of the WRONG repository")
+        except SystemExit:
+            chk(True, "the dv-root override refuses a checkout of another repository, which is a "
+                      "git worktree and so passes any test that only asks `is this a worktree`")
+    finally:
+        if _saved is None:
+            os.environ.pop(DV_ROOT_ENV, None)
+        else:
+            os.environ[DV_ROOT_ENV] = _saved
+    chk((os.environ.get(DV_ROOT_ENV) or None) == _saved,
+        "the override test did not restore the environment it borrowed")
+    # --- the audits-subtree rewrite.  Driven on a synthetic namespace so these hold in BOTH
+    # modes: with the override set and without it.  The first dry-run from the worktree refused
+    # with 17 constants still pointing into the shared checkout, every one DERIVED at its own
+    # module's import time, which is the defect this rewrite exists to make unrepeatable.
+    _sa = Path("C:/x/dr-voluminous/reextract_vol1/audits")
+    _ma = Path("C:/x/dv-laneB/reextract_vol1/audits")
+    _ns = {"AS_PATH": _sa / "sheet.json",
+           "AS_STR": str(_sa / "pool.json"),
+           "THE_BASE_ITSELF": _sa,
+           "SIBLING_DIR": _sa.parent / "audits-other" / "f.json",
+           "OUTSIDE_SUBTREE": Path("C:/x/dr-voluminous/commentary/volume1"),
+           "SHARED_DV": Path("C:/x/dr-voluminous"),
+           "A_TUPLE": (Path("C:/x/goatyard-laneB"), _sa / "t.json"),
+           "NOT_A_PATH": 7}
+    _ch = rebind_shared_audits([("m", _ns)], _sa, _ma)
+    chk(_ns["AS_PATH"] == _ma / "sheet.json",
+        "the rewrite did not move a Path under the shared audits dir: %s" % (_ns["AS_PATH"],))
+    chk(_ns["AS_STR"] == str(_ma / "pool.json") and isinstance(_ns["AS_STR"], str),
+        "the rewrite did not preserve `str`: sealed_boundary.POOL is a str, and handing that module "
+        "a Path would work until something concatenated it.  Got %r" % (_ns["AS_STR"],))
+    chk(_ns["THE_BASE_ITSELF"] == _ma,
+        "the rewrite skipped the audits dir itself, which is the value of diag.DATA and score45.A")
+    chk(_ns["SIBLING_DIR"] == _sa.parent / "audits-other" / "f.json",
+        "the rewrite moved a path under a SIBLING directory whose name merely starts with the "
+        "audits dir's: that is a prefix test done as a substring test")
+    chk(_ns["OUTSIDE_SUBTREE"] == Path("C:/x/dr-voluminous/commentary/volume1"),
+        "the rewrite reached outside the audits subtree, which is exactly what it must not do")
+    chk(_ns["SHARED_DV"] == Path("C:/x/dr-voluminous"),
+        "the rewrite rewrote SHARED_DV, destroying the reference the guard compares against")
+    chk(isinstance(_ns["A_TUPLE"], tuple) and _ns["A_TUPLE"][1] == _ma / "t.json"
+        and _ns["A_TUPLE"][0] == Path("C:/x/goatyard-laneB"),
+        "the rewrite mishandled a tuple: write_scope.ALLOWED is a tuple of roots, and a rewrite "
+        "that missed it would leave the write guard admitting the shared tree.  Got %r"
+        % (_ns["A_TUPLE"],))
+    chk(_ns["NOT_A_PATH"] == 7, "the rewrite touched a non-path value")
+    chk(len(_ch) == 4, "the rewrite reported %d changes, expected the 4 it made: %s" % (len(_ch), _ch))
+    # THE TEST THAT KEEPS THE GUARD HONEST.  After the rewrite has run, the guard must STILL report
+    # the value outside the audits subtree.  If the rewrite were ever widened to the whole shared
+    # root, the guard would pass by construction and would confirm only that the rewriter ran --
+    # and this check is what fails instead of that happening silently.
+    _left = leaks_in([("m", _ns)], Path("C:/x/dr-voluminous"), Path("C:/x/dv-laneB"))
+    chk(_left == ["m.OUTSIDE_SUBTREE = " + str(Path("C:/x/dr-voluminous/commentary/volume1")),
+                  "m.SIBLING_DIR = " + str(_sa.parent / "audits-other" / "f.json")],
+        "after the rewrite the guard must still see the shared path OUTSIDE the rewritten subtree, "
+        "or the guard is true by construction.  It reported: %s" % (_left,))
+    # --- the parse adapter, both wires, including the thinking block and the refusal fault
+    _pm = parse_api_response(ANTHROPIC_ARM, {
+        "id": "msg_1", "model": ANTHROPIC_ARM, "stop_reason": "end_turn",
+        "content": [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": " a"},
+                    {"type": "text", "text": "b "}],
+        "usage": {"input_tokens": 1000, "output_tokens": 100}})
+    chk(_pm["raw"] == "ab" and _pm["provider"] is None and _pm["usage_in"] == 1000
+        and abs(_pm["cost_usd"] - (1000 * 4e-6 + 100 * 2e-5)) < 1e-12
+        and _pm["finish_reason"] == "end_turn" and _pm["gen_id"] == "msg_1",
+        "the messages parse is wrong: %r" % (_pm,))
+    _pc = parse_api_response("qwen/qwen3.7-plus", {
+        "id": "g1", "model": "m", "provider": "P", "choices": [{"message": {"content": " x "},
+                                                               "finish_reason": "stop"}],
+        "usage": {"cost": 0.5, "prompt_tokens": 7, "completion_tokens": 3}})
+    chk(_pc["raw"] == "x" and _pc["cost_usd"] == 0.5 and _pc["usage_out"] == 3
+        and _pc["provider"] == "P", "the chat parse is wrong: %r" % (_pc,))
+    try:
+        parse_api_response(ANTHROPIC_ARM, {"id": "r", "stop_reason": "refusal", "content": [],
+                                           "usage": {"input_tokens": 1, "output_tokens": 0}})
+        raise AssertionError("a refusal did not fault the run")
+    except S.RunFault:
+        chk(True, "a refusal is a run-level fault")
+    # --- BORN TEST (2026-12-06): a reply whose meters are ABSENT must not raise.
+    # Before the fix this block read `d["usage"]` and `d["content"]` directly, so each of the four
+    # shapes below raised KeyError or TypeError -- AFTER the money is spent, which loses the run and
+    # not merely the item.  Found by probing the parse with documented reply shapes the stub never
+    # scripts; the stub's own reply was authored to match this function, so it agrees by
+    # construction.  The assertion is that the meters come back ABSENT (None) and never 0: a zero
+    # input-token count prices the call at $0 and the ceiling check would pass it.
+    for _nm, _rp in (
+            ("no usage key", {"id": "u0", "model": ANTHROPIC_ARM, "stop_reason": "end_turn",
+                              "content": [{"type": "text", "text": "a"}]}),
+            ("usage is null", {"id": "u1", "model": ANTHROPIC_ARM, "stop_reason": "end_turn",
+                               "content": [{"type": "text", "text": "a"}], "usage": None}),
+            ("usage without the token counts",
+             {"id": "u2", "model": ANTHROPIC_ARM, "stop_reason": "end_turn",
+              "content": [{"type": "text", "text": "a"}],
+              "usage": {"output_tokens_details": {"thinking_tokens": 4}}}),
+            ("no content key", {"id": "u3", "model": ANTHROPIC_ARM, "stop_reason": "end_turn",
+                                "usage": {"input_tokens": 3, "output_tokens": 1}})):
+        _p = parse_api_response(ANTHROPIC_ARM, _rp)
+        chk(_p["cost_usd"] is None if _nm != "no content key" else _p["cost_usd"] is not None,
+            "a reply with %s priced the call anyway: %r" % (_nm, _p["cost_usd"]))
+        chk(_p["gen_id"] == _rp["id"] and _p["stop_reason"] == "end_turn",
+            "a reply with %s lost the fields it DOES carry: %r" % (_nm, _p))
+    _pu = parse_api_response(ANTHROPIC_ARM, {"id": "u0", "model": ANTHROPIC_ARM,
+                                             "stop_reason": "end_turn",
+                                             "content": [{"type": "text", "text": "a"}]})
+    chk(_pu["usage"] is None and _pu["usage_in"] is None and _pu["usage_out"] is None
+        and _pu["raw"] == "a" and _pu["reply_top_level_keys"] == ["content", "id", "model",
+                                                                 "stop_reason"],
+        "an absent `usage` must be recorded absent, with the rest of the reply intact: %r" % (_pu,))
+    chk(parse_api_response(ANTHROPIC_ARM, {"id": "u3", "model": ANTHROPIC_ARM,
+                                           "stop_reason": "end_turn",
+                                           "usage": {"input_tokens": 3,
+                                                     "output_tokens": 1}})["raw"] == "",
+        "an absent `content` must give the empty string, which is an ITEM-level parse failure")
+    # and the shapes a live API may add at any time must not disturb the fields we read
+    _px = parse_api_response(ANTHROPIC_ARM, {
+        "id": "x1", "model": ANTHROPIC_ARM, "stop_reason": "end_turn", "container": None,
+        "content": [{"type": "text", "text": "a"}],
+        "usage": {"input_tokens": 2, "output_tokens": 1, "some_new_meter": 7,
+                  "output_tokens_details": {"thinking_tokens": 9}}})
+    chk(_px["usage"]["some_new_meter"] == 7 and "container" in _px["reply_top_level_keys"]
+        and _px["usage"]["output_tokens_details"]["thinking_tokens"] == 9,
+        "an unknown field must be CARRIED, not dropped -- the whole `usage` dict is the record")
+    # --- the endpoint gate fails when an arm's host is anything else
+    _ua = dict((a, route_of(a)["url"]) for a in _ARMS)
+    _pl = [{"arm": a, "body": {}, "row": {"crop_file": "x" + diag.OFFNET_SUFFIX}} for a in _ARMS]
+    gate_endpoint("send", None, _pl, _ARMS, _ua)
+    for _bad_u in ("https://example.invalid/v1/messages", "https://openrouter.ai/v1/messages"):
+        try:
+            gate_endpoint("send", None, _pl, _ARMS, dict(_ua, **{ANTHROPIC_ARM: _bad_u}))
+            raise AssertionError("the send gate passed an arm sent to %s" % _bad_u)
+        except AssertionError as e:
+            chk("GATE 6" in str(e), "the send gate raised the wrong thing for %s: %s" % (_bad_u, e))
     for _bad, _needle, _why in (
             (["qwen/qwen-3.7-plus"], "is not one of its arms", "a one-character typo in an arm name"),
             (["qwen/qwen3.7-plus:batch"], "is not one of its arms", "a :batch variant"),
             (["qwen/qwen3.7-plus", "qwen/qwen3.7-plus"], "names an arm twice", "a duplicate"),
-            (["anthropic/claude-opus-5.5", "qwen/qwen3.7-plus", "x/y"], "is not one of its arms",
+            ([ANTHROPIC_ARM, "qwen/qwen3.7-plus", "x/y"], "is not one of its arms",
              "a third name alongside the two real arms")):
         try:
             run_params(_rlock(_bad))
@@ -2057,8 +2851,11 @@ def self_test():
                 "the exclusion refused %r for the wrong reason: %s" % (_bad, str(_x)[:90]))
 
     # --- the journal: the key, and every line check that stands between a resume and a fake read
-    _ep = {"role": "send", "url_host": "openrouter.ai", "hostport": "openrouter.ai:443"}
-    _ep_port = dict(_ep, hostport="openrouter.ai:8443")
+    # The send fixture now names BOTH hosts, as `gate_endpoint` returns for the real arm pair, so
+    # the host-moves-the-key assertion below exercises the comma-joined form a paid run produces.
+    _ep = {"role": "send", "url_host": "%s,%s" % (ANTHROPIC_HOST, OPENROUTER_HOST),
+           "hostport": "%s:443,%s:443" % (ANTHROPIC_HOST, OPENROUTER_HOST)}
+    _ep_port = dict(_ep, hostport="%s:443,%s:8443" % (ANTHROPIC_HOST, OPENROUTER_HOST))
     chk(journal_key("send", _ep, "pid1") == journal_key("send", _ep_port, "pid1"),
         "the journal key moved with the port, so a stub journal could never be resumed")
     chk(journal_key("send", _ep, "pid1") != journal_key("stub", _ep, "pid1"),
@@ -2245,6 +3042,14 @@ def self_test():
 def precall(mode, dry, lock):
     u"""Every gate that can run before a call, in one place, so `--dry-run` and `--send` cannot
     disagree about which gates ran.  Returns (rows, payloads, facts)."""
+    # FIRST, and in every mode, so the pinned count stays mode-independent: if the run was pointed
+    # at a worktree, nothing it reads or writes may still resolve into the shared checkout.  A run
+    # reporting a clean worktree while reading one file out of the shared tree would be a
+    # cleanliness claim about a tree that did not supply the inputs.
+    leaks = shared_path_leaks()
+    chk(not leaks, "%s is in force (%s) but %d path constant(s) still point into the shared "
+                   "checkout:\n      %s" % (DV_ROOT_ENV, DV_ROOT, len(leaks),
+                                            "\n      ".join(leaks)))
     arms, cap, n_reg, reasoning_off = run_params(lock)
     rows = population_rows()
     pop_dig = gate_population(rows, lock)
@@ -2264,7 +3069,19 @@ def precall(mode, dry, lock):
                                                    for k, v in SB.sources().items()),
                             "sealed_disagreement": [list(x) for x in SB.disagreement()],
                             "disclosure": disc, "sitting2": sit2,
-                            "cost": cost, "payload_identity": pid}
+                            "cost": cost, "payload_identity": pid,
+                            # which checkout supplied the inputs, in the artifact and not only in
+                            # my shell history: `git_state` below measures THIS root, so a reader
+                            # comparing a clean state against the shared checkout's needs the pair.
+                            "dv_root": str(DV_ROOT),
+                            "dv_root_is_worktree_override": DV_OVERRIDE is not None,
+                            # every module-level constant the redirect MOVED, by name.  The
+                            # first worktree dry-run refused with 17 of these still pointing
+                            # into the shared checkout, each DERIVED at its own module's
+                            # import time from a base rebound afterwards.
+                            "dv_rebound_constants": sorted(REBOUND),
+                            "dv_rebound_n": len(REBOUND),
+                            "dv_shared_checkout_state": S.git_state(SHARED_DV)}
 
 
 def main():
@@ -2280,6 +3097,9 @@ def main():
     ap.add_argument("--keep", action="store_true",
                     help="--stub-run: leave the artifacts on disk (default: verify, then remove, "
                          "so a wiring test does not leave data in the audits directory)")
+    ap.add_argument("--anthropic-key-file", default=ANTHROPIC_KEY_FILE_DEFAULT,
+                    help="--send: file holding the Anthropic key (env %s wins if set).  Read only "
+                         "in --send mode, so a dry run still reads no key." % ANTHROPIC_KEY_ENV)
     ap.add_argument("--send", action="store_true", help="the real paid run")
     ap.add_argument("--expect-checks", type=int, default=None,
                     help="required for --send: the pre-call check count a free --dry-run pinned")
@@ -2307,6 +3127,14 @@ def main():
     precall_checks = CHECKS
     print("Lane B / session 50612c81 -- localizer presence draw, attempt %d" % ATTEMPT)
     print("  FILE pages throughout (printed = file - 88)")
+    print("  dv checkout     %s%s" % (facts["dv_root"],
+                                      "  (worktree override)"
+                                      if facts["dv_root_is_worktree_override"] else "  (shared)"))
+    print("  shared tree     head %s, dirty %s (%d entr%s) -- NOT this run's tree unless the line "
+          "above says shared"
+          % (facts["dv_shared_checkout_state"]["head"][:8],
+             facts["dv_shared_checkout_state"]["dirty"], facts["dv_shared_checkout_state"]["n"],
+             "y" if facts["dv_shared_checkout_state"]["n"] == 1 else "ies"))
     print("  lock            %s (self_sha16 %s)" % (LOCK_PATH.name, LOCK_SHA))
     print("  population      %d spans (%d clean + %d control), digest %s"
           % (len(rows), sum(1 for r in rows if r["stratum"] == "clean"),
@@ -2355,12 +3183,16 @@ def main():
                                                     a.expect_payload_digest))
         key = os.environ.get(H.KEY_ENV)
         chk(bool(key), "%s is not set" % H.KEY_ENV)
+        akey = os.environ.get(ANTHROPIC_KEY_ENV) or             Path(a.anthropic_key_file).read_text(encoding="utf-8").strip()
+        chk(bool(akey), "no Anthropic key: %s is unset and %s is empty"
+            % (ANTHROPIC_KEY_ENV, a.anthropic_key_file))
+        keys = {"messages": akey, "chat": key}
         # GATED HERE, not at the write.  The write is post-spend: a paid run would pay in
         # full and then be refused for an argument that was already wrong at parse time.
         # `assert_inside` does not go through `chk`, so no pinned count moves.
         out_dir = Path(WS.assert_inside(Path(a.out_dir) if a.out_dir else A,
                                         why="--out-dir, before anything is spent"))
-        url = H.URL
+        stub_url = None
         srv = None
         census = census_by_page()
     else:
@@ -2371,16 +3203,22 @@ def main():
                                         why="--out-dir, before the stub server starts"))
         census = census_by_page()
         table, notes = stub_table(rows, facts["arms"], census)
-        srv, url = start_stub(a.stub_scenario, table, payloads)
+        srv, stub_url = start_stub(a.stub_scenario, table, payloads)
         key = "stub-not-a-key"
+        keys = {"messages": key, "chat": key}
         chk(H.KEY_ENV not in os.environ or os.environ.get(H.KEY_ENV) != key,
             "the stub is using the real key's name")
         print("  stub            %s, scenario %s, %d scripted replies"
-              % (url, a.stub_scenario, len(table)))
+              % (stub_url, a.stub_scenario, len(table)))
         for sid, arm, why in notes:
             print("      scripted   %-10s %-28s %s" % (sid, arm.split("/")[-1], why))
 
-    endpoint = gate_endpoint(mode if mode != "dry" else "stub", url, payloads)
+    # Per-arm URLs, built here and handed to the gate and the sender explicitly: the run has no
+    # single URL any more, and neither of them may derive its own.  A dry run takes the stub shape
+    # with a placeholder port, as it always took the stub branch of the gate.
+    urls = urls_by_arm(facts["arms"], mode, stub_url or "http://%s:1/v1/chat/completions" % STUB_HOST)
+    endpoint = gate_endpoint(mode if mode != "dry" else "stub", urls[facts["arms"][0]], payloads,
+                             facts["arms"], urls)
 
     # THE JOURNAL, read before a single call goes out.  It is loaded here and not inside `send_all`
     # because a refusal about money has to arrive before any is spent: a journal full of answers and
@@ -2400,7 +3238,7 @@ def main():
 
     t0 = time.time()
     try:
-        recs = send_all(payloads, key, url, endpoint, journal)
+        recs = send_all(payloads, keys, urls, endpoint, journal)
     except S.RunFault as e:
         print("")
         print("RUN-LEVEL FAULT: %s" % e)
@@ -2478,9 +3316,8 @@ def main():
     decisions = decide(recs, rows, facts["arms"])
     sec = secondary(recs, rows, census)
     capped = [(r["span_id"], r["arm"]) for r in recs if r["finish_reason"] == "length"]
-    fals = falsifiers(lock, decisions, recs, rows, facts["population_digest"],
-                      facts["law8_refused"], capped, facts["arms"])
-    score = scoreability(fals, decisions)
+    fals = falsifiers(lock, recs, rows, facts["arms"])
+    score = scoreability(lock, fals, decisions)
     git_end = git_state_both()
     costs = [r["cost_usd"] for r in recs if r["cost_usd"] is not None]
     header = {
@@ -2521,6 +3358,18 @@ def main():
         "checks_precall": precall_checks, "checks_total": None,
         "git_start": git_start, "git_end": git_end,
         "clean_run": gate_clean_run(git_start, git_end, mode, own_outputs=[jpath]),
+        # WHICH dr-voluminous checkout supplied the inputs.  `git_start`/`git_end` above
+        # measure that checkout, but they record a head and a dirty flag, not a PATH: two
+        # checkouts of the same commit are indistinguishable there.  `dv_shared_checkout`
+        # is recorded beside it so a reader can see the shared tree's state was measured
+        # and was NOT this run's tree.  `dv_rebound_constants` is the evidence the redirect
+        # actually moved the module-level paths rather than merely being asked to.
+        "dv_root": facts["dv_root"],
+        "dv_root_is_worktree_override": facts["dv_root_is_worktree_override"],
+        "dv_shared_checkout": str(SHARED_DV),
+        "dv_shared_checkout_state": facts["dv_shared_checkout_state"],
+        "dv_rebound_constants": facts["dv_rebound_constants"],
+        "dv_rebound_n": facts["dv_rebound_n"],
         "what_this_cannot_settle": lock["what_this_cannot_settle"],
         "stub_note": None if a.send else
             "The replies were scripted in localizer45_run.stub_table from the signed strings. "
@@ -2540,7 +3389,8 @@ def main():
         print("    %-8s      %s" % (st, ", ".join(
             "%s %d" % (v, sum(1 for d in decisions
                               if d["verdict"] == v and d["stratum"] == st)) for v in VERDICTS)))
-    print("  falsifiers      %s" % (", ".join(f["id"] for f in fals if f["fired"]) or "none fired"))
+    print("  falsifiers      %s" % ("; ".join("%s/%s %s" % (f["id"], f["proposition"], f["verdict"])
+                                           for f in fals)))
     print("  scoreability    %s %s" % (score["clean_stratum"], score["why"]))
     print("  secondary       %s" % canon(dict(
         (k, sum(1 for s in sec if s["class"] == k)) for k in sorted(set(s["class"] for s in sec)))))
