@@ -2042,8 +2042,10 @@ def report_lines(header, decisions, sec, fals, score, recs, arms):
     L.append("- falsifiers fired: %s; unevaluable: %s; route comparison: %s (%s)"
              % (", ".join(score["fired"]) or "none", ", ".join(score["unevaluable"]) or "none",
                 score["route_comparison"], score["route_comparison_cite"]))
-    L.append("- checks: %d (pre-call %d); calls %d; retries %d; cost $%s"
-             % (header["checks_total"], header["checks_precall"], len(recs),
+    L.append("- checks: %d before the artifacts were written (pre-call %d); the run total is "
+             "in `%s`, which this file cannot hold; calls %d; retries %d; cost $%s"
+             % (header["checks_before_artifacts"], header["checks_precall"],
+                header["checks_total_final_cite"], len(recs),
                 sum(r["retries"] for r in recs),
                 header["cost_usd_total"] if header["cost_usd_total"] is not None else "n/a"))
     L.append("- clean-run rule: %s" % ("PROVISIONAL -- " + header["clean_run"]["why"]
@@ -2091,6 +2093,51 @@ def report_lines(header, decisions, sec, fals, score, recs, arms):
     for w in header["what_this_cannot_settle"]:
         L.append("- %s" % w)
     return L
+
+
+def write_checks_tail(out_dir, header, paths, checks_after_artifacts):
+    """Write the one quantity the header cannot: the check count AFTER the artifacts exist.
+
+    RUNS NO CHECKS, BY CONSTRUCTION.  Not as a style preference -- `chk` increments the counter
+    this file reports, so a single `chk` in here would make the recorded total wrong by exactly the
+    number of guards protecting it.  The caller asserts the count is unchanged across this call,
+    which is the born-test's hook and the only place in the module where a bare `assert` is the
+    correct instrument rather than a lazy one.
+
+    WHAT IT STILL CANNOT SAY.  This file's own write is not counted in any number it contains, and
+    nothing can close that gap -- a count of the writing of a count is a regress.  What changes is
+    that the gap is now ONE named file write wide, declared in the record, instead of 378 checks
+    hiding behind the word "total".
+    """
+    stem = re.sub(r"[^A-Za-z0-9._-]", "-", str(header["mode"]))
+    name = "LOCALIZER45_%s_%s.checks.json" % (stem, header["run_sha16"])
+    # The header already committed to this filename before the artifacts were written.  If the two
+    # disagree the citation in the artifacts points at nothing, so it is compared, not trusted.
+    assert header["checks_total_final_cite"] == name, (
+        "the header cites %r and the tail is %r: the artifacts would name a file that does not "
+        "exist" % (header["checks_total_final_cite"], name))
+    rec = {
+        "record": "CHECKS_TAIL",
+        "run_sha16": header["run_sha16"],
+        "mode": header["mode"],
+        "lock": header.get("lock_sha16"),
+        "checks_precall": header["checks_precall"],
+        "checks_before_artifacts": header["checks_before_artifacts"],
+        "checks_during_artifact_write": checks_after_artifacts - header["checks_before_artifacts"],
+        "checks_total_final": checks_after_artifacts,
+        "excluded_from_every_count_here": "the writing of this file.  A count of the writing of a "
+                                          "count is a regress; it is declared, not closed.",
+        "why_this_file_exists": "`checks_total` in the header was set before write_artifacts and "
+                                "was therefore not a total.  The paid run printed 1642 on the "
+                                "console and recorded 1264, both honest readings of different "
+                                "moments under one name.",
+        "artifacts": dict((k, str(v.name)) for k, v in sorted(paths.items())),
+    }
+    p = Path(WS.assert_inside(Path(out_dir) / name, why="the run's check-count tail"))
+    rec["self_sha16"] = sha16(rec)
+    with io.open(str(p), "x", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(rec, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+    return p
 
 
 def write_artifacts(out_dir, header, recs, decisions, sec, fals, score, arms, created_dir):
@@ -3355,7 +3402,16 @@ def main():
                           "A reused reply was paid for by an earlier attempt of this exact run "
                           "(same lock, same payload identity, same mode, same request bytes) and "
                           "its cost_usd is that attempt's."},
-        "checks_precall": precall_checks, "checks_total": None,
+        # THREE QUANTITIES, NOT ONE.  `checks_total` used to be set before the artifacts were
+        # written and was therefore never the total.  `checks_before_artifacts` is the most
+        # this file can honestly hold; the true final count lives in the tail record named by
+        # `checks_total_final_cite`, because a file cannot state a number its own writing
+        # changes.  The null is the point: it is a declared absence, not a missing field.
+        "checks_precall": precall_checks, "checks_before_artifacts": None,
+        "checks_total_final": None, "checks_total_final_cite": None,
+        "checks_aperture": "checks_before_artifacts is measured at the last line before "
+                           "write_artifacts.  The artifact writer runs checks of its own, so "
+                           "this header cannot carry the run total; the tail record does.",
         "git_start": git_start, "git_end": git_end,
         "clean_run": gate_clean_run(git_start, git_end, mode, own_outputs=[jpath]),
         # WHICH dr-voluminous checkout supplied the inputs.  `git_start`/`git_end` above
@@ -3378,10 +3434,21 @@ def main():
     header["run_sha16"] = sha16({"payload_identity": facts["payload_identity"],
                                  "mode": header["mode"], "endpoint": endpoint["hostport"],
                                  "started": int(t0)})
-    header["checks_total"] = CHECKS
+    header["checks_before_artifacts"] = CHECKS
+    header["checks_total_final_cite"] = "LOCALIZER45_%s_%s.checks.json" % (
+        re.sub(r"[^A-Za-z0-9._-]", "-", str(header["mode"])), header["run_sha16"])
     jfh.close()
     paths = write_artifacts(out_dir, header, recs, decisions, sec, fals, score, facts["arms"],
                             created_dir)
+    # THE TAIL, and why the guard below is a bare `assert` and not `chk`.  `chk` increments
+    # the very counter being measured, so using it here would make the tail's own write
+    # change the number the tail reports -- the defect again, one layer down.  The tail must
+    # run ZERO checks, and this is the only assertion that can say so.
+    _after_artifacts = CHECKS
+    paths["checks_tail"] = write_checks_tail(out_dir, header, paths, _after_artifacts)
+    assert CHECKS == _after_artifacts, (
+        "write_checks_tail ran %d check(s).  It must run none by construction, or the regress "
+        "it exists to stop starts again one file along." % (CHECKS - _after_artifacts))
     print("")
     print("  verdicts        %s" % ", ".join(
         "%s %d" % (v, sum(1 for d in decisions if d["verdict"] == v)) for v in VERDICTS))
@@ -3397,7 +3464,8 @@ def main():
     print("  retries %d, capped %d, errors %d, wall %.1fs, cost $%s"
           % (header["retries_total"], len(capped), sum(1 for r in recs if r["error"]), wall,
              header["cost_usd_total"]))
-    print("  checks          %d total (%d pre-call)" % (CHECKS, precall_checks))
+    print("  checks          %d pre-call, %d before artifacts, %d now (the tail record holds "
+          "the last of these)" % (precall_checks, header["checks_before_artifacts"], CHECKS))
     print("  clean-run       %s" % ("PROVISIONAL: " + header["clean_run"]["why"]
                                     if header["clean_run"]["provisional"] else "clean"))
     for k in sorted(paths):
