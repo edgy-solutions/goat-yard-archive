@@ -17,6 +17,7 @@ import hanging_indent as hi
 import apparatus_router as R
 from extract_apparatus import transcribe
 import httpx
+from ollama_endpoint import require_bare_host
 
 IMG = "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"
 HEB = re.compile(r"[\u0590-\u05FF]")
@@ -35,7 +36,7 @@ def reader(model, host, profile):
 def _heb(notes): return any(HEB.search(n["text"]) for n in notes)
 
 def main():
-    host = os.getenv("OLLAMA_HOST", "192.168.1.169")
+    host = require_bare_host("overnight_run")
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "overnight_out.json"
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill.yaml"))
     UP = profile['transcription'].get('apparatus_upscale', 2)

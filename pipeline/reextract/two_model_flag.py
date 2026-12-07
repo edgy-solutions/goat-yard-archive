@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
 from extract_apparatus import transcribe
 import cv_footnote_presplit as ps
+from ollama_endpoint import require_bare_host
 
 def _norm(t):
     return re.sub(r"[^\wא-ת]+", "", t.lower())   # compare on alnum+Hebrew, ignore punctuation/spacing
@@ -39,7 +40,7 @@ def compare_page(image_path, profile, host, second_model="gemma4:31b"):
 if __name__ == "__main__":
     try: sys.stdout.reconfigure(encoding="utf-8")
     except Exception: pass
-    host = os.getenv("OLLAMA_HOST", "192.168.1.169")
+    host = require_bare_host("two_model_flag")
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill.yaml"))
     profile["transcription"]["recrop_enabled"] = False   # compare BASE reads, not recrop
     for pg in (int(x) for x in (sys.argv[1:] or ["473", "550"])):

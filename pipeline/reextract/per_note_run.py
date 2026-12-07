@@ -16,9 +16,10 @@ import httpx
 IMG = "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"
 HEB = re.compile(r"[\u0590-\u05FF]")
 from router_run import EXPECT, PAGES   # same failure set
+from ollama_endpoint import require_bare_host
 
 def main():
-    host = os.getenv("OLLAMA_HOST", "192.168.1.169")
+    host = require_bare_host("per_note_run")
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "per_note_run_out.json"
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill.yaml"))
     UP = profile['transcription'].get('apparatus_upscale', 2)

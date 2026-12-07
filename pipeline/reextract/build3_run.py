@@ -17,6 +17,7 @@ from per_note_extract import per_note_read
 from extract_apparatus import transcribe
 import apparatus_router as R
 import httpx
+from ollama_endpoint import require_bare_host
 
 IMG = "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"
 HEB = re.compile(r"[\u0590-\u05FF]")
@@ -25,7 +26,7 @@ CLEAN = json.loads((Path(__file__).parent / "clean_slice.json").read_text())
 STRIP = {r["page"]: r for r in json.loads((Path(__file__).parent / "overnight_out.json").read_text())["clean"]}
 
 def main():
-    host = os.getenv("OLLAMA_HOST", "192.168.1.169")
+    host = require_bare_host("build3_run")
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "build3_out.json"
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill.yaml"))
     UP = profile['transcription'].get('apparatus_upscale', 2)
