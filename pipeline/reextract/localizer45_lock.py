@@ -117,6 +117,34 @@ def body(pop_digest, n_clean, n_control):
         "first_written": "2026-11-22",
         "by": "Lane B / session 50612c81",
 
+        # ------------------------------------------------------------------ the endpoint-C move
+        # Its own block, NOT a field under `supersedes`: that block is the record of ONE
+        # revision (the qwen reasoning toggle under a86bb34963bc2183) and every field in it
+        # explains that revision.  Repointing its hash would have made its header name one
+        # revision while its prose described another.
+        "addendum_20261206_endpoint_c_address": {
+            "this_body_differs_from": "1ba83cb786a4a604",
+            "by": "ONE additive field, `run.endpoint_c_address_addendum_20261206`, plus this "
+                  "block.  No draw parameter, cap, arm, channel, span set, digest or cost "
+                  "figure differs, and the `endpoint_c_rule_not_engaged` sentence it sits "
+                  "beside is byte-identical to the one 1ba83cb786a4a604 carried -- asserted, "
+                  "not asserted-of: the patch that wrote this checked the 392 bytes against "
+                  "`git show HEAD:` before writing.",
+            "why_not_a_correction":
+                "The sentence records what Chris instructed when the lock was written.  An "
+                "instruction is not falsified by a later instruction, and rewriting it would "
+                "destroy the evidence of what was pinned at the time.",
+            "what_is_NOT_decided_here":
+                "Which address endpoint C now has, for this lane.  Chris's standing security "
+                "rule to Lane B names 192.168.1.169 in those words; his commit a817c76 refuses "
+                ".169 and reserves .213.  Those are two instructions from the same person and a "
+                "lane does not pick between them by writing one into its own lock.  Local "
+                "traffic goes to NEITHER until he rules.",
+            "attempt_is_still_1":
+                "unchanged by this addendum: the draw has still produced no measurement, and "
+                "this block spends nothing and sends nothing.",
+        },
+
         # ------------------------------------------------------------------ what this revises
         "supersedes": {
             "lock_self_sha16": "a86bb34963bc2183",
@@ -270,6 +298,24 @@ def body(pop_digest, n_clean, n_control):
                 "signed verdicts stay on endpoint C (192.168.1.169:11434) is not engaged.  If a "
                 "local arm is ever added to this draw it goes on endpoint C and nowhere else.  "
                 "192.168.1.179 and 192.168.1.188 are never contacted.",
+            "endpoint_c_address_addendum_20261206":
+                "ADDENDUM, not a correction: the sentence above is byte-identical to what this "
+                "lock carried when it was written, because it records what Chris instructed at "
+                "that time, and an instruction is not falsified by a later instruction.  What "
+                "changed is the ADDRESS, not the rule.  Chris's commit a817c76 (origin/main, "
+                "2026-12-06) refuses 192.168.1.169 by name -- the ollama host on ai2 did not "
+                "come back at that address after a power cut -- and reserves 192.168.1.213 for "
+                "C (:11434) and D (:11435).  So the address written above is now a REFUSED "
+                "destination, and the rule it states points at a machine that is not there.  "
+                "This lock does not repoint it, for two reasons.  (1) Chris's standing security "
+                "rule to Lane B names 192.168.1.169 as endpoint C in those words; a lane does "
+                "not resolve a disagreement between two of its user's own instructions by "
+                "writing the answer into its own lock.  (2) On THIS branch the loaded guard "
+                "(pipeline/common/endpoint_guard.py, bf4c09f) still ALLOWS .169 and REFUSES "
+                ".213 as unassigned -- measured by executing it, and that file is Lane A's.  "
+                "Until Chris rules, this lane sends local traffic to NEITHER address.  Nothing "
+                "about this draw changes: it has no local arm, every call goes to openrouter.ai, "
+                "and the two arms and 90 calls registered above are untouched.",
             "calls": 90,
             "composition": "2 arms x 45 spans x 1 channel x 1 draw",
             "max_tokens": MAX_TOKENS_PINNED,
