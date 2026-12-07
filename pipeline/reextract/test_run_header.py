@@ -27,6 +27,8 @@ SCOPE. This asserts that the machine is RECORDED, not that it was the right mach
 was reachable, and not that the weights did not change mid-run. `run_vol1.py` is shared substrate and is
 listed below as UNWIRED so the gap is documented rather than silent."""
 import io
+import os
+import hashlib
 import json
 import sys
 import tempfile
@@ -34,6 +36,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import run_header as _rh
 from run_header import (ENDPOINT_IDS, build_header, require_endpoint, config_sha16, endpoint_id,
                         normalize_hostport, model_digests, HeaderMissingEndpoint)
 
@@ -155,19 +158,29 @@ check("normalize_hostport strips scheme and path",
       normalize_hostport("http://192.0.2.7:11435/v1") == "192.0.2.7:11435")
 check("endpoint_id never returns blank", endpoint_id("10.0.0.9:11434").startswith("UNREGISTERED:"))
 
-# ---------------------------------------------------------------- the .169 retirement, 2026-12-06
-# THE BORN ASSERTION of this change.  Commit a817c76 refuses 192.168.1.169 by name and the lane
-# that wrote it reports that as Chris's ruling; see the .169 paragraph in run_header.py for why
-# that cannot be authenticated from inside this repo -- specifically, that an agent wrote it is
-# establishable and whose words it reports is not -- and why the removal does not depend on it.
-# What this test pins is the consequence either way: until it existed, run_header would stamp the
-# authoritative letter "C" onto whatever answers at a disputed address, while an address with a
-# better claim to the letter got UNREGISTERED -- the two tables disagreeing in the dangerous
-# direction, because a wrong letter is authoritative and a missing one is honest.
+# ------------------------------------------------- the .169 retirement and the ruling, 2026-12-06
+# THE BORN ASSERTION of this change.  Chris ruled directly on 2026-12-06, in session 50612c81:
+# after a power cut the shared Ollama server is at 192.168.1.213 (reserved in OPNsense, answering
+# as Ollama 0.40.21); 192.168.1.169 "now belongs to a network switch and another device"; "nothing
+# is ever to be sent to .169 again; this replaces any earlier rule of mine that named .169".
+# Recorded word for word in dr-voluminous/reextract_vol1/audits/
+# RULING_endpoint_20261206_919b41cea2b62bbb.json.  That record, not this comment, is the ruling.
 #
-# Asserted in BOTH directions, because only one of them is the unsafe one: that the stale
-# address no longer borrows a letter (unsafe if it fails), and that the fallback still PASSES
-# require_endpoint rather than aborting runs (this file's design, documented at the table).
+# What this block pins, and why each direction matters -- only SOME of these are the unsafe one:
+#
+#   (a) .169 gets NO LETTER.  Unsafe if it fails, and now for a stronger reason than when the
+#       rows were first removed: then the letter was merely unassertable, now the address is a
+#       SWITCH.  A wrong letter is authoritative; a missing one is honest.
+#   (b) .213 DOES get C and D.  This check is the inversion of the one it replaces.  The removal
+#       was written to be self-reversing -- its stated basis was that the letter could not be
+#       asserted from the address alone, and the ruling makes it assertable -- so the rows return
+#       by the rule that removed them, not by an exception to it.  Failing here means a Lane B run
+#       stamps UNREGISTERED onto the machine the ruling names, which is a lost record, not a leak.
+#   (c) C and D differ ONLY by port on one address.  .213 is the first address in this table to
+#       carry two letters, which is what makes normalize_hostport keeping the port load-bearing.
+#   (d) a run on the retired address is still RECORDED, not aborted (this file's design, at the
+#       table).  Refusing to SEND is the guard's job; refusing to WRITE DOWN would destroy the
+#       only evidence that it happened.
 for _stale in ("192.168.1.169:11434", "192.168.1.169:11435"):
     check("the retired %s gets no letter" % _stale,
           endpoint_id(_stale) == "UNREGISTERED:" + _stale, endpoint_id(_stale))
@@ -177,15 +190,125 @@ check("no row anywhere in the table still maps .169",
 check("a run on the retired address is still RECORDED, not aborted",
       require_endpoint(build_header(host="192.168.1.169", model="m", digest_fn=FAKE)) is True)
 
-# .213 is absent ON PURPOSE and this pins it.  a817c76 assigns C and D to .213, but that claim
-# rests on one source this repo cannot authenticate, and gpu-servers.md -- the register the table
-# is transcribed from -- does not carry .213 at all.  Separately, the guard loaded on this branch
-# (pipeline/common/endpoint_guard.py, bf4c09f) REFUSES .213 as unassigned while still ALLOWING
-# .169 -- measured by executing it.  If this check fails because someone added the row, read the
-# .213 paragraph in run_header.py first: the row needs the register or Chris, not a lane.
-check("the unassigned .213 is not registered ahead of the guard",
-      not [k for k in ENDPOINT_IDS if k.startswith("192.168.1.213")],
-      [k for k in ENDPOINT_IDS if k.startswith("192.168.1.213")])
+check("the ruling's C is 192.168.1.213:11434",
+      endpoint_id("192.168.1.213:11434") == "C", endpoint_id("192.168.1.213:11434"))
+check("the ruling's D is 192.168.1.213:11435",
+      endpoint_id("192.168.1.213:11435") == "D", endpoint_id("192.168.1.213:11435"))
+check("C and D differ only by port, on one address",
+      ENDPOINT_IDS["192.168.1.213:11434"] != ENDPOINT_IDS["192.168.1.213:11435"])
+check(".213 is the only address in the table carrying two letters",
+      len([k for k in ENDPOINT_IDS if k.startswith("192.168.1.213")]) == 2
+      and len(set(ENDPOINT_IDS.values())) == len(ENDPOINT_IDS))
+check("the table still has no inverse: no letter -> address map in the module",
+      not [n for n in dir(_rh) if "id_to" in n or "for_id" in n],
+      [n for n in dir(_rh) if "id_to" in n or "for_id" in n])
+
+print("\n(2a2) the pinned guard: bytes, provenance and BEHAVIOUR, each proven by mutation")
+# WHY MUTATION.  A born-test that only exercises the happy path passes identically against a
+# guard_pin that checks nothing -- the digest, the provenance check and the behaviour check all
+# "succeed" when they are no-ops.  So each of the three is BROKEN ON PURPOSE here and the refusal
+# is what gets asserted.  A guard is proven by what it rejects.
+import guard_pin as _gp
+
+check("the pin names a830-era tree, path and size as constants, not computed",
+      _gp.GUARD_TREE.startswith("a817c76") and _gp.GUARD_REL == "pipeline/common/endpoint_guard.py"
+      and isinstance(_gp.GUARD_BYTES, int) and len(_gp.GUARD_SHA256) == 64)
+
+# (1) bytes.  Point the loader at a tree that is not the pinned one.
+_saved = os.environ.get(_gp.CHECKOUT_ENV)
+try:
+    os.environ[_gp.CHECKOUT_ENV] = str(Path(__file__).resolve().parents[2])
+    try:
+        _gp.read_pinned_bytes()
+        check("MUTATION bytes: a wrong checkout is refused", False, "it was ACCEPTED")
+    except _gp.GuardPinError as exc:
+        check("MUTATION bytes: a wrong checkout is refused",
+              "pinned guard" in str(exc).lower(), type(exc).__name__)
+finally:
+    if _saved is None:
+        os.environ.pop(_gp.CHECKOUT_ENV, None)
+    else:
+        os.environ[_gp.CHECKOUT_ENV] = _saved
+
+_guard = _gp.load_pinned_guard()
+check("the pinned guard loads and answers from the pinned file",
+      os.path.abspath(_guard.__file__) == os.path.abspath(_gp.guard_path()), _guard.__file__)
+check("sha256 of the loaded file equals the pin",
+      hashlib.sha256(io.open(_gp.guard_path(), "rb").read()).hexdigest() == _gp.GUARD_SHA256)
+
+# (2) provenance.  A module that hashes nothing and is loaded from nowhere must be rejected.
+class _Imposter(object):
+    __file__ = str(Path(_gp.RETIRED_COPY))
+try:
+    _gp._assert_provenance(_Imposter())
+    check("MUTATION provenance: a module from the retired path is refused", False, "ACCEPTED")
+except _gp.GuardPinError as exc:
+    check("MUTATION provenance: a module from the retired path is refused",
+          "pinned" in str(exc).lower(), type(exc).__name__)
+
+# (3) behaviour.  A stand-in that allows everything hashes nothing and must still be caught --
+# this is the one a digest cannot see, which is the whole reason the behaviour check exists.
+class _AllowAll(object):
+    __file__ = _gp.guard_path()
+    @staticmethod
+    def assert_endpoint_allowed(url, source=None):
+        return True
+    @staticmethod
+    def endpoint_for_id(letter):
+        return _gp.MUST_RESOLVE[letter]
+try:
+    _gp._assert_behaviour(_AllowAll())
+    check("MUTATION behaviour: a guard that allows .169 is refused", False, "ACCEPTED")
+except _gp.GuardPinError as exc:
+    check("MUTATION behaviour: a guard that allows .169 is refused",
+          "192.168.1.169" in str(exc), str(exc)[:60])
+
+class _WrongLetter(object):
+    __file__ = _gp.guard_path()
+    @staticmethod
+    def assert_endpoint_allowed(url, source=None):
+        if "192.168.1.169" in url:
+            raise RuntimeError("refused")
+        return True
+    @staticmethod
+    def endpoint_for_id(letter):
+        return "http://192.168.1.169:11434"
+try:
+    _gp._assert_behaviour(_WrongLetter())
+    check("MUTATION behaviour: a guard resolving C to the switch is refused", False, "ACCEPTED")
+except _gp.GuardPinError as exc:
+    check("MUTATION behaviour: a guard resolving C to the switch is refused",
+          "resolves" in str(exc), str(exc)[:60])
+
+# and the real one, called, not read -- the ruling is about where bytes go
+for _u in _gp.MUST_REFUSE:
+    try:
+        _guard.assert_endpoint_allowed(_u, source="born-test")
+        check("the pinned guard refuses %s" % _u, False, "ALLOWED")
+    except _gp.GuardPinError:
+        raise
+    except Exception as exc:
+        check("the pinned guard refuses %s" % _u, True, type(exc).__name__)
+for _u in _gp.MUST_ALLOW:
+    _guard.assert_endpoint_allowed(_u, source="born-test")
+    check("the pinned guard allows %s" % _u, True)
+# A FINDING, NOT A TEST DEFECT, and recorded as a FAIL rather than allowed to abort: a raise
+# here would skip every check below it and leave the suite's own ok/fail count computed over a
+# truncated population.  What it found: `run_header.py:132` does `from endpoint_guard import
+# host_ip`, and pipeline/reextract/endpoint_guard.py is a SHIM that re-exports from
+# pipeline/common/endpoint_guard.py (line 70) -- the copy the ruling retires.  So the retired
+# table is in the import graph of every Lane B run that writes a header.  The shim is in NEITHER
+# lane's write list, so Lane B does not repoint it unilaterally; the finding goes to Chris.
+try:
+    _gp.assert_retired_copy_not_loaded()
+    check("the retired branch copy is not imported in this process", True)
+except _gp.GuardPinError as exc:
+    check("the retired branch copy is not imported in this process", False, str(exc)[:200])
+check("the two tables agree: ENDPOINT_IDS letter -> the guard's address for that letter",
+      all(_guard.endpoint_for_id(v).endswith(k) for k, v in ENDPOINT_IDS.items()
+          if k.startswith("192.168.1.213")))
+check("pin_record carries the tree, the sha and the ruling, for a run header",
+      {"guard_tree", "guard_sha256", "guard_bytes", "ruling_record"} <= set(_gp.pin_record()))
 
 print("\n(2b) the header says whether the tree was DIRTY, and that is inside the hash")
 # WHY. `git_head` alone is a lie whenever the tree is dirty: it names a commit, and what ran was

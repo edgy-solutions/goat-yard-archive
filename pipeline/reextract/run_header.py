@@ -58,7 +58,12 @@ REF = "C:/Users/cnogr/git/gpu-servers.md"
 # A CONVENIENCE INDEX, NOT THE RECORD.  `endpoint_id()` below falls back to
 # `UNREGISTERED:<host:port>` for anything absent here, and that fallback is the correct
 # behaviour, not a degraded one: the authoritative field is `endpoint_host`, which is always
-# the literal hostport.  A machine is therefore ABSENT from this table whenever its letter
+# the literal hostport.  RULED 2026-12-06: "every run record stores the real address it
+# sent to, as well as the endpoint letter.  Never rebuild a past run's address from the
+# letter."  That is this table's direction of travel made a rule -- it maps address ->
+# letter and has NO INVERSE anywhere in this module, deliberately, so a reader cannot
+# reconstruct an address from a stored letter even by accident.  An id is a name for a
+# machine AT A TIME; this address moved twice in 2026 (gpu-servers.md:384, :401).  A machine is therefore ABSENT from this table whenever its letter
 # cannot be asserted from its address alone.  Two are, on purpose:
 #
 #   .100  was listed as "B" from this file's creation until 2026-11-28.  Wrong twice over: the
@@ -77,67 +82,42 @@ REF = "C:/Users/cnogr/git/gpu-servers.md"
 #         it to "B4" would assert what only a witness can.  `UNREGISTERED:192.168.1.198:11434`
 #         is the honest stamp until a witness is recorded alongside it.
 #
-#   .169  was "C" (:11434) and "D" (:11435) from this file's creation until 2026-12-06.  Removed
-#         on the .198 precedent, NOT the .100 one: this is indeterminacy, not retirement.  What
-#         is known is that the letter is IN DISPUTE.  Commit a817c76 refuses .169 by name and
-#         reserves .213 for C and D, and the lane that wrote it reports that as Chris's ruling
-#         after the ollama host on ai2 failed to return at .169 following a power cut.  What
-#         cannot be established from inside this repo is whether that is so:
-#           - every commit on this machine, this lane's included, is authored "Chris Nogradi
-#             <cnogradi@gmail.com>", because that is the machine's git identity.  The author
-#             field therefore identifies the machine and not the author, and a817c76 carries no
-#             signature (`%G?` is N; no signing is configured).
-#           - the commit body DOES carry one authorship channel, and an earlier version of this
-#             paragraph left it out: line 96 of a817c76 is `Co-Authored-By: Claude Opus 5`.
-#             That is positive evidence the commit is agent-written, so it CORROBORATES the
-#             conclusion here rather than weakening it -- it was the second refutation of
-#             "Chris's own artifact" and it was sitting in the body I had already read.  What it
-#             cannot do is discriminate WITHIN the current regime.  Measured on origin/main:
-#             168 of 615 commits carry the trailer, the newest one without it is 6f34c9d
-#             (2026-07-07), and in the 150 commits since then it is on 150 of 150 -- including
-#             this lane's own.  So it marks the ambient condition of every recent commit, not
-#             anything about this one, and its ABSENCE would be uninformative at best
-#             (0 instances to calibrate against) and misleading at worst, since an agent that
-#             omitted it would read as a human.  A one-directional signal.
-#             So, precisely: a lane can tell that an agent wrote a commit, and cannot tell whose
-#             words it reports.  The second half is the half this table needs, and a817c76's own
-#             author has since said it reports a ruling rather than being one.
-#             SIGNING WOULD NOT FIX THE SECOND HALF, and asking for it would make things worse:
-#             this machine's git identity is Chris's, so signing with its key would make
-#             agent-written commits MORE convincingly his, not less.  What the second half needs
-#             is a channel outside the commit stream -- the register, or Chris directly -- which
-#             is exactly what the .213 paragraph below requires.
-#           - gpu-servers.md -- the register cited as REF at the top of this file, and the thing
-#             ENDPOINT_IDS is transcribed FROM -- still lists C at .169:11434 and D at
-#             .169:11435, and was last modified 2026-11-22, which is BEFORE the claimed move.
-#             So the register does not contradict the claim; it is silent on it, which is worse,
-#             because silence is what a stale register and a false claim look like alike.
-#         Under the rule stated at the top of this table a machine is absent whenever its letter
-#         cannot be asserted from its address alone.  That is now exactly the case for .169, so
-#         `UNREGISTERED:192.168.1.169:11434` is the honest stamp, and it is honest under EITHER
-#         resolution of the dispute -- which is why the removal does not wait for one.
-#         The interpretability cost was MEASURED, not assumed: of the records under
-#         dr-voluminous/reextract_vol1 carrying a machine-readable bare letter, 3 of 3 also
-#         carry the literal .169 in the same file, so no record depends on this table to resolve
-#         its letter.  Nothing becomes unreadable.
+#   .169  carried "C" (:11434) and "D" (:11435) from this file's creation until 2026-12-06 and
+#         is now REFUSED PERMANENTLY.  Not stale and no longer in dispute: Chris ruled directly
+#         on 2026-12-06 that the address "now belongs to a network switch and another device"
+#         and that "nothing is ever to be sent to .169 again; this replaces any earlier rule of
+#         mine that named .169".  Recorded word for word in
+#         dr-voluminous/reextract_vol1/audits/RULING_endpoint_20261206_919b41cea2b62bbb.json.
+#         It gets NO LETTER here.  The rule at the top of this table already required that for
+#         a weaker reason -- the letter was unassertable -- and the ruling supplies a stronger
+#         one: a letter stamped on a switch is an authoritative WRONG answer, which is the worst
+#         thing this table can produce.  Enforcement is not here but in the pinned guard
+#         (guard_pin.py), which refuses the whole host, every port, as RefusedDestinationError;
+#         measured by calling it, not by reading it.
+#         The three ENDPOINTMOVE records in dr-voluminous hold how this lane got here between
+#         the removal and the ruling.  That history is closed and is not re-opened in source.
 #
-#   .213  is NOT added here, though a817c76 assigns C and D to it.  Two independent reasons, and
-#         the first alone is sufficient: the claim that C is .213 rests on one unauthenticatable
-#         source, and the register this file transcribes from does not carry it.  Adding the row
-#         would assert from the weaker evidence what was just removed for being unassertable.
-#         Second, on THIS branch `pipeline/common/endpoint_guard.py` (bf4c09f) still ALLOWS .169
-#         and REFUSES .213 as unassigned -- measured by executing the loaded guard, not by
-#         reading it -- so the row would also make two tables disagree about which machine is C,
-#         which is the defect above with the sign flipped.  That file is Lane A's.  The row goes
-#         in when gpu-servers.md carries .213 or Chris rules directly, not on a lane's say-so.
-#         Until then a run to .213 cannot happen, and would be stamped UNREGISTERED if it did.
+#   .213  is "C" (:11434) and "D" (:11435), by that same ruling: after a power cut the shared
+#         Ollama server was reserved there in OPNsense and confirmed answering as Ollama
+#         0.40.21.  Three independent channels now agree -- the ruling, gpu-servers.md lines
+#         17-18 (mtime 2026-12-06 19:07, where .169 survives only as a refusal at line 27), and
+#         a817c76 on main, whose bytes this lane loads under a sha256 pin rather than merging.
+#         THE ROWS RETURNED BY THE RULE THAT REMOVED THEM, not by an exception to it: the
+#         removal's stated basis was that the letter could not be asserted from the address
+#         alone, and the ruling makes it assertable.  A removal written to be self-reversing
+#         reversed itself, which is the whole argument for having written it that way.
+#         Same machine, same ids, same ports as before the power cut.
 #
 # There is deliberately NO transcription date here.  The comment it replaced read "last updated
 # 2026-09-20", a date literal that told a reader the copy had been checked without telling them
 # when it stopped being true -- and the retirements above postdate it.  C and D differ ONLY by
-# port, on whichever address carries them; no address in this table now carries two.
+# port, on whichever address carries them, and 192.168.1.213 is now that address and
+# carries both.  It is the only address in this table that maps to two letters, which
+# is why `normalize_hostport` keeping the port is load-bearing and not tidiness.
 ENDPOINT_IDS = {
     "192.168.1.126:11434": "A",
+    "192.168.1.213:11434": "C",
+    "192.168.1.213:11435": "D",
     "192.168.1.179:11434": "E",
     "192.168.1.188:11434": "F",
 }

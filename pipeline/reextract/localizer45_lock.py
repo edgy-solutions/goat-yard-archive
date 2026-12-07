@@ -298,6 +298,84 @@ def body(pop_digest, n_clean, n_control):
                 "signed verdicts stay on endpoint C (192.168.1.169:11434) is not engaged.  If a "
                 "local arm is ever added to this draw it goes on endpoint C and nowhere else.  "
                 "192.168.1.179 and 192.168.1.188 are never contacted.",
+            "endpoint_c_ruling_20261206": {
+                "status": "RULED BY CHRIS DIRECTLY, 2026-12-06, in session 50612c81.  The two "
+                          "fields above are left byte-identical: the first records what was "
+                          "instructed when this lock was written, the second records why this "
+                          "lane declined to act on a commit on the day it saw one.  Neither is "
+                          "falsified by a ruling that came later through a channel they both "
+                          "named as the one that would settle it.",
+                "ruling": "C = 192.168.1.213:11434, D = 192.168.1.213:11435.  192.168.1.169 "
+                          "\"now belongs to a network switch and another device\"; \"nothing is "
+                          "ever to be sent to .169 again; this replaces any earlier rule of mine "
+                          "that named .169\".  Word for word in dr-voluminous/reextract_vol1/"
+                          "audits/RULING_endpoint_20261206_919b41cea2b62bbb.json.",
+                "adoption": "BY PINNED BYTES, as the ruling directs: do not merge, do not edit. "
+                            "Lane A1's guard is loaded from a clean detached checkout of main at "
+                            "a817c76 and its bytes are checked against the sha256 below BEFORE "
+                            "import.  pipeline/reextract/guard_pin.py is the mechanism; its "
+                            "GUARD_SHA256 constant must equal the value here.",
+                "guard_path": "pipeline/common/endpoint_guard.py",
+                "guard_tree": "a817c763c79dbf66ecde047067defcf229c20c81",
+                "guard_sha256": "8316a81808c3b0f86d03ccdaeca355c083e771d41e3f40d69281abd9169724d1",
+                "guard_bytes": 59603,
+                "three_checks_none_implying_the_others":
+                    "(1) BYTES: sha256 against the value above.  (2) PROVENANCE: the module that "
+                    "answers must have __file__ under the pinned checkout -- a digest cannot "
+                    "audit which module answers a call, and sys.modules is mutable.  (3) "
+                    "BEHAVIOUR: the guard is CALLED -- .169 refused, .213 allowed, C and D "
+                    "resolving -- because schema validity is not behaviour and a file can hash "
+                    "correctly while allowing a refused address.  Each of the three is proven in "
+                    "test_run_header.py BY MUTATION: broken on purpose, with the refusal "
+                    "asserted, because a born-test that only walks the happy path passes "
+                    "identically against a guard_pin that checks nothing.",
+                "what_the_retired_copy_DOES": {
+                    "measured_how": "executed, not read: resolve_host() called on five addresses "
+                                    "x two ports through the shim run_header.py:132 imports.",
+                    "retired": "pipeline/common/endpoint_guard.py on apparatus-next ALLOWS "
+                               "192.168.1.169 on both ports and REFUSES 192.168.1.213 as "
+                               "UnassignedEndpointError.",
+                    "pinned": "a817c76 REFUSES .169 both ports as RefusedDestinationError and "
+                              "ALLOWS .213 both ports.",
+                    "the_other_three_agree": ".126 Unassigned, .179 and .188 Closed, in both.  So "
+                              "the divergence is exactly the two addresses the ruling is about, "
+                              "and it is an INVERSION on both of them, not a gap.",
+                },
+                "A_FINDING_THIS_ADOPTION_DOES_NOT_CLOSE":
+                    "the retired copy is still in the IMPORT GRAPH of every Lane B run that "
+                    "writes a header.  run_header.py:132 does `from endpoint_guard import "
+                    "host_ip`; pipeline/reextract/endpoint_guard.py is a shim that re-exports "
+                    "from pipeline/common/endpoint_guard.py at its line 70.  So the table that "
+                    "allows the switch is loaded, under the name "
+                    "`pipeline.common.endpoint_guard`, in the same process as the pinned one.  "
+                    "The born-test records this as a FAIL rather than raising, because a raise "
+                    "in a test file aborts the suite and leaves its own ok/fail count computed "
+                    "over a truncated population.  THE FIX IS NOT LANE B'S TO MAKE "
+                    "UNILATERALLY: the shim is in neither lane's write list, and repointing it "
+                    "changes which table every script resolving through it obeys, this lane's "
+                    "and not-this-lane's alike.  The pinned guard is name-compatible (it exports "
+                    "resolve_host, host_ip, EndpointMissing, EndpointRefused and RESERVED, as a "
+                    "superset), so the repoint is a one-line change and not a translation -- "
+                    "which is why it is a question for Chris and not a project.",
+                "a_refusal_ADOPTED_WITH_THE_BYTES_and_disclosed":
+                    "a817c76's REFUSED_DESTINATIONS is ['192.168.1.169', '192.168.1.52'].  Chris "
+                    "told this lane not to union .52 into its own refused set and that the "
+                    "stricter shared allow-list at its five call sites was intended.  Loading "
+                    "A1's bytes whole brings the .52 refusal with them.  That is stricter, not "
+                    "looser, and it is a consequence of the adoption mechanism the ruling "
+                    "chose, not a lane adding a rule -- but it is a change in what this lane's "
+                    "guard refuses, so it is named here rather than absorbed silently.",
+                "a_pre_existing_mismatch_NOT_fixed_here":
+                    "ENDPOINT_IDS maps 192.168.1.126:11434 to letter A, and BOTH guards refuse "
+                    ".126 as UnassignedEndpointError.  So the table names a letter for an "
+                    "address no guard will send to.  Pre-dates this ruling, is not what the "
+                    "ruling is about, and is recorded rather than quietly corrected.",
+                "run_records": "every run record stores the REAL ADDRESS sent to as well as the "
+                               "letter; a past run's address is NEVER rebuilt from its letter.  "
+                               "ENDPOINT_IDS is address -> letter with no inverse anywhere in "
+                               "the module, and the born-test asserts the absence of an "
+                               "inverse, so this is enforced by construction and not by care.",
+            },
             "endpoint_c_address_addendum_20261206":
                 "ADDENDUM, not a correction: the sentence above is byte-identical to what this "
                 "lock carried when it was written, because it records what Chris instructed at "
