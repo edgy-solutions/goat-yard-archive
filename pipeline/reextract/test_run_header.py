@@ -34,7 +34,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from run_header import (build_header, require_endpoint, config_sha16, endpoint_id,
+from run_header import (ENDPOINT_IDS, build_header, require_endpoint, config_sha16, endpoint_id,
                         normalize_hostport, model_digests, HeaderMissingEndpoint)
 
 OWNED = ["born_test.py", "collapse_run.py", "gemma_witness.py", "hebrew_frontier_or.py"]
@@ -68,7 +68,7 @@ def rejects(hdr, label):
 
 print("(1) require_endpoint")
 
-GOOD = {"kind": "config_header", "endpoint_id": "C", "endpoint_host": "192.168.1.169:11434"}
+GOOD = {"kind": "config_header", "endpoint_id": "A", "endpoint_host": "192.168.1.126:11434"}
 check("accept a header naming the machine", require_endpoint(GOOD) is True)
 check("accept UNREGISTERED (a recorded machine is still recorded)",
       require_endpoint({"kind": "config_header", "endpoint_id": "UNREGISTERED:10.0.0.5:11434",
@@ -78,8 +78,8 @@ check("accept UNREGISTERED (a recorded machine is still recorded)",
 rejects({"kind": "config_header", "git_head": "fb6ed2c7", "profile_sha16": "abc123",
          "extractor": "extract_apparatus.extract_page", "started": "2026-09-06T01:00:00"},
         "the frozen run's header shape (no host at all)")
-rejects({"kind": "config_header", "endpoint_host": "192.168.1.169:11434"}, "host but no endpoint_id")
-rejects({"kind": "config_header", "endpoint_id": "C"}, "endpoint_id but no host")
+rejects({"kind": "config_header", "endpoint_host": "192.168.1.126:11434"}, "host but no endpoint_id")
+rejects({"kind": "config_header", "endpoint_id": "A"}, "endpoint_id but no host")
 for placeholder in ("", "   ", "unknown", "none", "?"):
     rejects({"kind": "config_header", "endpoint_id": placeholder, "endpoint_host": placeholder},
             f"placeholder {placeholder!r}")
@@ -88,21 +88,27 @@ rejects(None, "no header at all")
 
 print("\n(2) build_header cannot produce a failing header, and the hash covers the machine")
 
-h = build_header(host="192.168.1.169", model="qwen3.6-16k:35b", digest_fn=FAKE)
+h = build_header(host="192.168.1.126", model="qwen3.6-16k:35b", digest_fn=FAKE)
 check("build_header passes require_endpoint", require_endpoint(h) is True)
-check("endpoint_id resolved to C", h["endpoint_id"] == "C", h.get("endpoint_id"))
-check("bare IP got the default port", h["endpoint_host"] == "192.168.1.169:11434", h.get("endpoint_host"))
+check("endpoint_id resolved to A", h["endpoint_id"] == "A", h.get("endpoint_id"))
+check("bare IP got the default port", h["endpoint_host"] == "192.168.1.126:11434", h.get("endpoint_host"))
 check("model digest recorded", h["model_digest16"] == "deadbeefcafe0001", h.get("model_digest16"))
 check("header cites gpu-servers.md", "gpu-servers.md" in str(h.get("endpoint_ref", "")))
 check("api path is NOT written as 'endpoint'", "endpoint" not in h,
       "key collision with the API-path meaning of 'endpoint'")
 
-# C and D are the same IP on different ports. If the port fell out of the hash they would be identical.
-hC = build_header(host="192.168.1.169", model="m", digest_fn=FAKE)
-hD = build_header(host="192.168.1.169:11435", model="m", digest_fn=FAKE)
-check("D resolves by port", hD["endpoint_id"] == "D", hD.get("endpoint_id"))
-check("C and D hash DIFFERENTLY (port is in the hash)", hC["config_sha16"] != hD["config_sha16"],
-      "same hash for two different GPUs")
+# Two ports on one address are two different GPUs.  If the port fell out of the hash they would
+# be indistinguishable.  Until 2026-12-06 this law was carried by host="192.168.1.169", C and D
+# -- the same instance-testing fault the hUnreg comment below records for .100: when .169 was
+# removed from ENDPOINT_IDS the assertion `hD["endpoint_id"] == "D"` was what broke, though the
+# law under test had not changed at all.  TEST-NET-1 carries it now and cannot be retired.
+hC = build_header(host="192.0.2.7", model="m", digest_fn=FAKE)
+hD = build_header(host="192.0.2.7:11435", model="m", digest_fn=FAKE)
+check("two ports on one address hash DIFFERENTLY (port is in the hash)",
+      hC["config_sha16"] != hD["config_sha16"], "same hash for two different GPUs")
+check("the port reaches the authoritative field",
+      (hC["endpoint_host"], hD["endpoint_host"]) == ("192.0.2.7:11434", "192.0.2.7:11435"),
+      (hC.get("endpoint_host"), hD.get("endpoint_host")))
 
 # This fixture was host="192.168.1.100" and the variable was named `hB`, from this file's
 # creation until 2026-11-28.  Three faults in two lines, all the same one: it tested the
@@ -123,22 +129,22 @@ check("the authoritative field is the literal hostport",
       hUnreg["endpoint_host"] == "192.0.2.1:11434", hUnreg.get("endpoint_host"))
 check("different endpoint -> different hash", hC["config_sha16"] != hUnreg["config_sha16"])
 
-hRepull = build_header(host="192.168.1.169", model="m",
+hRepull = build_header(host="192.0.2.7", model="m",
                        digest_fn=lambda hp, mo, t=None: "0000000000000002")
 check("re-pulled weights under the same tag -> different hash",
       hC["config_sha16"] != hRepull["config_sha16"], "a weight change would have been invisible")
 
-hSame = build_header(host="192.168.1.169", model="m", digest_fn=FAKE)
+hSame = build_header(host="192.0.2.7", model="m", digest_fn=FAKE)
 check("same configuration -> same hash", hC["config_sha16"] == hSame["config_sha16"])
 
 check("identity_extra changes the hash",
-      build_header(host="192.168.1.169", model="m", identity_extra={"seam": "baml"},
+      build_header(host="192.0.2.7", model="m", identity_extra={"seam": "baml"},
                    digest_fn=FAKE)["config_sha16"] != hC["config_sha16"])
 check("extra does NOT change the hash",
-      build_header(host="192.168.1.169", model="m", extra={"pages": [1, 2]},
+      build_header(host="192.0.2.7", model="m", extra={"pages": [1, 2]},
                    digest_fn=FAKE)["config_sha16"] == hC["config_sha16"])
 try:
-    build_header(host="192.168.1.169", model="m", extra={"endpoint_id": "E"}, digest_fn=FAKE)
+    build_header(host="192.0.2.7", model="m", extra={"endpoint_id": "E"}, digest_fn=FAKE)
     check("extra cannot overwrite a hashed identity field", False, "silently overwrote endpoint_id")
 except ValueError:
     check("extra cannot overwrite a hashed identity field", True)
@@ -146,8 +152,36 @@ except ValueError:
 check("multi-model digests map", model_digests("h:1", ["a", "b"], digest_fn=FAKE) ==
       {"a": "deadbeefcafe0001", "b": "deadbeefcafe0001"})
 check("normalize_hostport strips scheme and path",
-      normalize_hostport("http://192.168.1.169:11435/v1") == "192.168.1.169:11435")
+      normalize_hostport("http://192.0.2.7:11435/v1") == "192.0.2.7:11435")
 check("endpoint_id never returns blank", endpoint_id("10.0.0.9:11434").startswith("UNREGISTERED:"))
+
+# ---------------------------------------------------------------- the .169 retirement, 2026-12-06
+# THE BORN ASSERTION of this change.  Chris's commit a817c76 refuses 192.168.1.169 by name; the
+# ollama host on ai2 did not come back at that address.  Until this test existed, run_header
+# would stamp the authoritative letter "C" onto whatever now answers there, while the correct
+# new address got UNREGISTERED -- the two tables disagreeing in the dangerous direction.
+#
+# Asserted in BOTH directions, because only one of them is the unsafe one: that the stale
+# address no longer borrows a letter (unsafe if it fails), and that the fallback still PASSES
+# require_endpoint rather than aborting runs (this file's design, documented at the table).
+for _stale in ("192.168.1.169:11434", "192.168.1.169:11435"):
+    check("the retired %s gets no letter" % _stale,
+          endpoint_id(_stale) == "UNREGISTERED:" + _stale, endpoint_id(_stale))
+check("no row anywhere in the table still maps .169",
+      not [k for k in ENDPOINT_IDS if k.startswith("192.168.1.169")],
+      [k for k in ENDPOINT_IDS if k.startswith("192.168.1.169")])
+check("a run on the retired address is still RECORDED, not aborted",
+      require_endpoint(build_header(host="192.168.1.169", model="m", digest_fn=FAKE)) is True)
+
+# .213 is absent ON PURPOSE and this pins it.  a817c76 assigns C and D to .213, but the guard
+# loaded on this branch (pipeline/common/endpoint_guard.py, bf4c09f) REFUSES .213 as unassigned
+# while still ALLOWING .169 -- measured by executing it.  A row here would make two tables
+# disagree about which machine is C, which is the defect above with the sign flipped.  If this
+# check fails because someone added the row, read the .213 paragraph in run_header.py first:
+# the row is correct only once the loaded guard agrees, and that file is Lane A's.
+check("the unassigned .213 is not registered ahead of the guard",
+      not [k for k in ENDPOINT_IDS if k.startswith("192.168.1.213")],
+      [k for k in ENDPOINT_IDS if k.startswith("192.168.1.213")])
 
 print("\n(2b) the header says whether the tree was DIRTY, and that is inside the hash")
 # WHY. `git_head` alone is a lie whenever the tree is dirty: it names a commit, and what ran was
@@ -162,7 +196,7 @@ print("\n(2b) the header says whether the tree was DIRTY, and that is inside the
 # git is the honest primitive and the only one whose answer does not depend on whose shell ran it.
 IDENTITY_KEYS = ["git_head", "git_dirty", "profile_sha16", "model", "model_digest16",
                  "endpoint_host", "endpoint_id"]
-hd = build_header(host="192.168.1.169", model="m", digest_fn=FAKE)
+hd = build_header(host="192.0.2.7", model="m", digest_fn=FAKE)
 check("header records git_dirty", "git_dirty" in hd)
 check("git_dirty has a state of clean/dirty/unknown",
       isinstance(hd.get("git_dirty"), dict) and
@@ -188,7 +222,7 @@ with tempfile.TemporaryDirectory() as td:
     from run_header import read_header
     good = Path(td) / "good.jsonl"
     with io.open(good, "w", encoding="utf-8") as f:
-        f.write(json.dumps(build_header(host="192.168.1.169", model="m", digest_fn=FAKE)) + "\n")
+        f.write(json.dumps(build_header(host="192.0.2.7", model="m", digest_fn=FAKE)) + "\n")
         f.write(json.dumps({"page": 100, "notes": []}) + "\n")
     check("a run written by build_header passes", require_endpoint(read_header(good), "good.jsonl") is True)
 
@@ -241,7 +275,7 @@ print("\n(6) BORN-TEST -- the header is written before the first outbound call, 
 import os, tempfile, json as _json                                            # noqa: E402
 from run_header import RunWriter, HeaderlessWrite                          # noqa: E402
 
-_GOOD = {"kind": "config_header", "endpoint_id": "C", "endpoint_host": "127.0.0.1:1"}
+_GOOD = {"kind": "config_header", "endpoint_id": "A", "endpoint_host": "127.0.0.1:1"}
 _tmp = tempfile.mkdtemp()
 
 def _w(name, **kw):

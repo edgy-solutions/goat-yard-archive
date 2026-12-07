@@ -1,8 +1,8 @@
 """Run provenance header: every run records WHICH MACHINE produced it (Chris's ruling, 2026-09-20).
 
     from run_header import build_header, require_endpoint
-    hdr = build_header(host=\n"192.168.1.169", model="qwen3.6-16k:35b", extra={"seam": "baml"})
-    # -> endpoint_id "C", endpoint_host "192.168.1.169:11434", model_digest16, config_sha16
+    hdr = build_header(host="192.168.1.126", model="qwen3.6-16k:35b", extra={"seam": "baml"})
+    # -> endpoint_id "A", endpoint_host "192.168.1.126:11434", model_digest16, config_sha16
 
 WHY THIS EXISTS. The frozen vol1 run is a **signed artifact and is not regenerable**: Chris adjudicated its
 strings on 2026-09-06, and those signatures are the truth this lane scores against. Its `config_header`
@@ -27,9 +27,11 @@ hash is what let the frozen run and a fresh C run look like the same configurati
   - **The model digest, not just the tag.** `qwen3.6-16k:35b` is a mutable pointer. A re-pull under the same
     tag changes the weights and nothing in the old header would have noticed. `/api/tags` reports a content
     digest; that is the thing that was actually run.
-  - **host:PORT, not the bare IP.** Endpoints C and D are the same address on different ports —
-    `192.168.1.169:11434` is the 32 GB discrete GPU, `:11435` is the Strix Halo iGPU. Recording the IP alone
-    would make two different GPUs indistinguishable in the record.
+  - **host:PORT, not the bare IP.** Endpoints C and D are one address on two ports: the 32 GB discrete
+    GPU on `:11434` and the Strix Halo iGPU on `:11435`. Recording the IP alone would make two different
+    GPUs indistinguishable in the record. That address was `192.168.1.169` through 2026-12-06 and is
+    reserved as `192.168.1.213` after it; see the `.169` and `.213` paragraphs at `ENDPOINT_IDS`. The law
+    is the port, not the address — which is why the pair moved and this paragraph did not.
   - **The endpoint ID is a convenience, not the record.** `ENDPOINT_IDS` is transcribed from
     `gpu-servers.md` and can go stale; an address that is not in it is recorded as `UNREGISTERED:<host:port>`
     rather than silently dropped. `endpoint_host` is the authoritative field.
@@ -75,14 +77,31 @@ REF = "C:/Users/cnogr/git/gpu-servers.md"
 #         it to "B4" would assert what only a witness can.  `UNREGISTERED:192.168.1.198:11434`
 #         is the honest stamp until a witness is recorded alongside it.
 #
+#   .169  was "C" (:11434) and "D" (:11435) from this file's creation until 2026-12-06.  Chris's
+#         commit a817c76 refuses .169 by name: the ollama host on ai2 did not come back at that
+#         address after a power cut, and the register now reserves .213 for it.  REMOVED rather
+#         than remapped, on the .100 precedent above -- a listed stale address bypasses the
+#         UNREGISTERED fallback and stamps an authoritative letter onto whatever answers there
+#         next.  The interpretability cost was MEASURED, not assumed: of the records under
+#         dr-voluminous/reextract_vol1 carrying a machine-readable bare letter, 3 of 3 also
+#         carry the literal .169 in the same file, and `endpoint_guard.endpoint_for_id("C")`
+#         still resolves the letter for a reader of an older record.  Nothing becomes unreadable.
+#
+#   .213  is NOT added here, though a817c76 assigns C and D to it.  On THIS branch
+#         `pipeline/common/endpoint_guard.py` (bf4c09f) still ALLOWS .169 and REFUSES .213 as
+#         unassigned -- measured by executing the loaded guard, not by reading it.  Registering
+#         an address the loaded guard refuses would recreate the defect this removal fixes, in
+#         the opposite direction: two tables disagreeing about which machine is C.  That file is
+#         Lane A's, so the row goes in when the guard on this branch agrees -- Lane A's change or
+#         Chris's ruling, not Lane B's.  Until then a run to .213 cannot happen, and would be
+#         stamped UNREGISTERED if it did, which is honest.
+#
 # There is deliberately NO transcription date here.  The comment it replaced read "last updated
 # 2026-09-20", a date literal that told a reader the copy had been checked without telling them
-# when it stopped being true -- and both retirements above postdate it.  C and D differ ONLY by
-# port.
+# when it stopped being true -- and the retirements above postdate it.  C and D differ ONLY by
+# port, on whichever address carries them; no address in this table now carries two.
 ENDPOINT_IDS = {
     "192.168.1.126:11434": "A",
-    "192.168.1.169:11434": "C",
-    "192.168.1.169:11435": "D",
     "192.168.1.179:11434": "E",
     "192.168.1.188:11434": "F",
 }
@@ -93,7 +112,7 @@ class HeaderMissingEndpoint(RuntimeError):
 
 
 def normalize_hostport(host, port=None):
-    """`192.168.1.169` -> `192.168.1.169:11434`; an explicit port in the string wins over `port`."""
+    """`192.0.2.7` -> `192.0.2.7:11434`; an explicit port in the string wins over `port`."""
     from endpoint_guard import host_ip
     raw = str(host).strip()
     ip = host_ip(raw)
