@@ -77,24 +77,41 @@ REF = "C:/Users/cnogr/git/gpu-servers.md"
 #         it to "B4" would assert what only a witness can.  `UNREGISTERED:192.168.1.198:11434`
 #         is the honest stamp until a witness is recorded alongside it.
 #
-#   .169  was "C" (:11434) and "D" (:11435) from this file's creation until 2026-12-06.  Chris's
-#         commit a817c76 refuses .169 by name: the ollama host on ai2 did not come back at that
-#         address after a power cut, and the register now reserves .213 for it.  REMOVED rather
-#         than remapped, on the .100 precedent above -- a listed stale address bypasses the
-#         UNREGISTERED fallback and stamps an authoritative letter onto whatever answers there
-#         next.  The interpretability cost was MEASURED, not assumed: of the records under
+#   .169  was "C" (:11434) and "D" (:11435) from this file's creation until 2026-12-06.  Removed
+#         on the .198 precedent, NOT the .100 one: this is indeterminacy, not retirement.  What
+#         is known is that the letter is IN DISPUTE.  Commit a817c76 refuses .169 by name and
+#         reserves .213 for C and D, and the lane that wrote it reports that as Chris's ruling
+#         after the ollama host on ai2 failed to return at .169 following a power cut.  What
+#         cannot be established from inside this repo is whether that is so:
+#           - every commit on this machine, this lane's included, is authored "Chris Nogradi
+#             <cnogradi@gmail.com>", because that is the machine's git identity.  The author
+#             field therefore identifies the machine and not the author, and a817c76 carries no
+#             signature (`%G?` is N; no signing is configured).  So the commit cannot be told
+#             apart from a relay of a ruling, and its own author has since said it IS one.
+#           - gpu-servers.md -- the register cited as REF at the top of this file, and the thing
+#             ENDPOINT_IDS is transcribed FROM -- still lists C at .169:11434 and D at
+#             .169:11435, and was last modified 2026-11-22, which is BEFORE the claimed move.
+#             So the register does not contradict the claim; it is silent on it, which is worse,
+#             because silence is what a stale register and a false claim look like alike.
+#         Under the rule stated at the top of this table a machine is absent whenever its letter
+#         cannot be asserted from its address alone.  That is now exactly the case for .169, so
+#         `UNREGISTERED:192.168.1.169:11434` is the honest stamp, and it is honest under EITHER
+#         resolution of the dispute -- which is why the removal does not wait for one.
+#         The interpretability cost was MEASURED, not assumed: of the records under
 #         dr-voluminous/reextract_vol1 carrying a machine-readable bare letter, 3 of 3 also
-#         carry the literal .169 in the same file, and `endpoint_guard.endpoint_for_id("C")`
-#         still resolves the letter for a reader of an older record.  Nothing becomes unreadable.
+#         carry the literal .169 in the same file, so no record depends on this table to resolve
+#         its letter.  Nothing becomes unreadable.
 #
-#   .213  is NOT added here, though a817c76 assigns C and D to it.  On THIS branch
-#         `pipeline/common/endpoint_guard.py` (bf4c09f) still ALLOWS .169 and REFUSES .213 as
-#         unassigned -- measured by executing the loaded guard, not by reading it.  Registering
-#         an address the loaded guard refuses would recreate the defect this removal fixes, in
-#         the opposite direction: two tables disagreeing about which machine is C.  That file is
-#         Lane A's, so the row goes in when the guard on this branch agrees -- Lane A's change or
-#         Chris's ruling, not Lane B's.  Until then a run to .213 cannot happen, and would be
-#         stamped UNREGISTERED if it did, which is honest.
+#   .213  is NOT added here, though a817c76 assigns C and D to it.  Two independent reasons, and
+#         the first alone is sufficient: the claim that C is .213 rests on one unauthenticatable
+#         source, and the register this file transcribes from does not carry it.  Adding the row
+#         would assert from the weaker evidence what was just removed for being unassertable.
+#         Second, on THIS branch `pipeline/common/endpoint_guard.py` (bf4c09f) still ALLOWS .169
+#         and REFUSES .213 as unassigned -- measured by executing the loaded guard, not by
+#         reading it -- so the row would also make two tables disagree about which machine is C,
+#         which is the defect above with the sign flipped.  That file is Lane A's.  The row goes
+#         in when gpu-servers.md carries .213 or Chris rules directly, not on a lane's say-so.
+#         Until then a run to .213 cannot happen, and would be stamped UNREGISTERED if it did.
 #
 # There is deliberately NO transcription date here.  The comment it replaced read "last updated
 # 2026-09-20", a date literal that told a reader the copy had been checked without telling them

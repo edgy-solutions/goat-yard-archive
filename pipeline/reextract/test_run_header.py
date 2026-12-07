@@ -156,10 +156,13 @@ check("normalize_hostport strips scheme and path",
 check("endpoint_id never returns blank", endpoint_id("10.0.0.9:11434").startswith("UNREGISTERED:"))
 
 # ---------------------------------------------------------------- the .169 retirement, 2026-12-06
-# THE BORN ASSERTION of this change.  Chris's commit a817c76 refuses 192.168.1.169 by name; the
-# ollama host on ai2 did not come back at that address.  Until this test existed, run_header
-# would stamp the authoritative letter "C" onto whatever now answers there, while the correct
-# new address got UNREGISTERED -- the two tables disagreeing in the dangerous direction.
+# THE BORN ASSERTION of this change.  Commit a817c76 refuses 192.168.1.169 by name and the lane
+# that wrote it reports that as Chris's ruling; see the .169 paragraph in run_header.py for why
+# that cannot be authenticated from inside this repo, and why the removal does not depend on it.
+# What this test pins is the consequence either way: until it existed, run_header would stamp the
+# authoritative letter "C" onto whatever answers at a disputed address, while an address with a
+# better claim to the letter got UNREGISTERED -- the two tables disagreeing in the dangerous
+# direction, because a wrong letter is authoritative and a missing one is honest.
 #
 # Asserted in BOTH directions, because only one of them is the unsafe one: that the stale
 # address no longer borrows a letter (unsafe if it fails), and that the fallback still PASSES
@@ -173,12 +176,12 @@ check("no row anywhere in the table still maps .169",
 check("a run on the retired address is still RECORDED, not aborted",
       require_endpoint(build_header(host="192.168.1.169", model="m", digest_fn=FAKE)) is True)
 
-# .213 is absent ON PURPOSE and this pins it.  a817c76 assigns C and D to .213, but the guard
-# loaded on this branch (pipeline/common/endpoint_guard.py, bf4c09f) REFUSES .213 as unassigned
-# while still ALLOWING .169 -- measured by executing it.  A row here would make two tables
-# disagree about which machine is C, which is the defect above with the sign flipped.  If this
-# check fails because someone added the row, read the .213 paragraph in run_header.py first:
-# the row is correct only once the loaded guard agrees, and that file is Lane A's.
+# .213 is absent ON PURPOSE and this pins it.  a817c76 assigns C and D to .213, but that claim
+# rests on one source this repo cannot authenticate, and gpu-servers.md -- the register the table
+# is transcribed from -- does not carry .213 at all.  Separately, the guard loaded on this branch
+# (pipeline/common/endpoint_guard.py, bf4c09f) REFUSES .213 as unassigned while still ALLOWING
+# .169 -- measured by executing it.  If this check fails because someone added the row, read the
+# .213 paragraph in run_header.py first: the row needs the register or Chris, not a lane.
 check("the unassigned .213 is not registered ahead of the guard",
       not [k for k in ENDPOINT_IDS if k.startswith("192.168.1.213")],
       [k for k in ENDPOINT_IDS if k.startswith("192.168.1.213")])
