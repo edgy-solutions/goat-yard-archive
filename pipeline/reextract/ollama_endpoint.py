@@ -40,7 +40,12 @@ import importlib.util
 import os
 import sys
 
-__all__ = ["GUARD_PATH", "guard", "require_bare_host"]
+__all__ = ["GUARD_PATH", "guard", "require_bare_host", "endpoint_label", "PORT"]
+
+# The only port these call sites can reach, stated once instead of in each consumer's f-string.
+# It is also what makes `endpoint_label` unambiguous: .213 carries both C (:11434) and D
+# (:11435), so an address alone does not name an endpoint -- an address and a port do.
+PORT = 11434
 
 # The guard lives in a sibling package and these scripts run with `pipeline/reextract` on
 # sys.path (they import their neighbours flatly, as `import assembler`), so a package-relative
@@ -91,3 +96,28 @@ def require_bare_host(who, explicit=None, env="OLLAMA_HOST"):
     """
     return guard.resolve_ollama_bare_host(
         explicit, env_vars=(env,), purpose="pipeline/reextract/%s.py" % who)
+
+
+def endpoint_label(host):
+    """The endpoint letter for an address this directory will send to, or None.
+
+    Chris's ruling of 2026-12-06: "every run record stores the real address it sent to, as
+    well as the endpoint letter. Never rebuild a past run's address from the letter." This is
+    the permitted direction -- address to letter -- and it exists so a record can carry both
+    without a caller typing a letter by hand next to an address it does not match.
+
+    Derived, never asserted: the URL this directory builds is `http://{host}:PORT`, and the
+    letter is whichever id in the guard's own `ENDPOINTS_BY_ID` has exactly that URL. One
+    table, one direction, no second copy of the mapping here.
+
+    Returns None rather than a guess when nothing matches -- which happens for a DNS name
+    that resolves to an allowed address, since the table is keyed by address. A record then
+    carries the address with `endpoint_id: null`, which is honest: the address is the fact
+    that was used, and the letter is a label that this function could not establish. The
+    reverse -- storing a letter the sender did not resolve -- is what the ruling forbids.
+    """
+    want = "http://%s:%d" % (host, PORT)
+    for endpoint_id, url in guard.ENDPOINTS_BY_ID.items():
+        if url == want:
+            return endpoint_id
+    return None

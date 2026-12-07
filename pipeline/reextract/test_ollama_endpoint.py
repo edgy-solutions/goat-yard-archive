@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Born-test for pipeline/reextract/ollama_endpoint.py and its seven consumers.
+"""Born-test for pipeline/reextract/ollama_endpoint.py and its thirteen consumers.
 
 Run: python -B pipeline/reextract/test_ollama_endpoint.py
 
@@ -9,9 +9,9 @@ the thing neither of them can witness -- that an allowed address still passes
 (`t_the_new_cd_host_passes_and_comes_back_bare`). A suite of refusals alone would also pass if
 this module refused everything, which would be a worse defect than the one it fixes.
 
-WHAT THIS SUITE SCANS RATHER THAN RUNS
---------------------------------------
-The seven consumers are not imported. Several of them read files and build dictionaries at
+WHAT THIS SUITE SCANS, AND WHAT IT RUNS
+---------------------------------------
+The structural checks do not import the consumers. Several of them read files and build dictionaries at
 module scope, so importing one does work on disk, and one of them imports another. Their
 conformance is therefore read off their source with `ast` -- not with a line regex, because
 comments and docstrings in this directory name addresses on purpose, and a line regex cannot
@@ -22,10 +22,17 @@ check, before any file is scanned with it. A scan whose instrument is unproven a
 WHAT IT DOES NOT CLAIM
 ----------------------
 No network call and no model call: nothing here shows that 192.168.1.213 answers, holds a
-model, or is the machine anyone meant. It also does not cover the six scripts in this directory
-that still default to endpoint E; that population is pinned by name and by count in
-`t_the_known_remainder_is_exactly_the_six_e_defaults`, so it cannot change in either direction
-without this suite going red.
+model, or is the machine anyone meant. The six scripts that used to default to endpoint E are now in
+scope with the original seven, and the remainder is pinned at EMPTY by
+`t_the_remainder_is_empty_and_the_directory_census_is_pinned`, so neither a new address
+nor a new unlisted script can appear without this suite going red.
+
+Two checks DO call main(). They are the only ones that could have caught what broke
+twice while the six were being fixed: a file that imports the entry point, calls it,
+compiles, and raises NameError on the first real run. For their duration the single send
+layer -- httpx in extract_apparatus -- is replaced by an object that raises on any
+attribute access, so a refusal that stopped working turns into a red check here instead
+of model traffic to a closed production endpoint.
 
 NO CHECK MAY VANISH SILENTLY. As in the guard's own born-test: each check appends its result,
 `main` asserts the recorded count equals the number registered, and prints UNRUN by name
@@ -63,10 +70,12 @@ SEVEN = (
     "two_model_flag.py",
 )
 
-# The remainder, from docs/audits/ENDPOINT_AUDIT_laneA_20260920.md class B1: six scripts in
-# this directory that default to endpoint E (192.168.1.179, closed production). Not fixed by
-# item 2 and not hidden by it.
-SIX_E_DEFAULTS = (
+# Class B1 of docs/audits/ENDPOINT_AUDIT_laneA_20260920.md: six scripts that defaulted to
+# endpoint E (192.168.1.179, closed production) -- a worse destination than item 2's .169.
+# Fixed under Chris's standing endpoint-safety ruling, after item 2 and in the same shape.
+# Still spelled out separately from SEVEN because the two sets have different histories and
+# a reader tracing either ruling needs to see which files it covered.
+SIX_FORMER_E_DEFAULTS = (
     "build_truthset.py",
     "extract_apparatus.py",
     "nikud_audit_run.py",
@@ -74,6 +83,47 @@ SIX_E_DEFAULTS = (
     "two_model_corpus.py",
     "vol7_run.py",
 )
+
+# Every consumer in this directory. The scanners iterate this; the two sets above record
+# which ruling reached which file.
+THIRTEEN = SEVEN + SIX_FORMER_E_DEFAULTS
+
+
+# Anything that can put bytes on a network to a model. Deliberately NOT the same set as the
+# `forbidden` local in t_no_network_call_and_no_model_call_in_this_file: that one includes
+# subprocess, because this suite must not shell out, while a pipeline script that calls
+# subprocess for `git rev-parse` is not a sender. Two questions, two populations.
+CLIENT_LIBRARIES = {"httpx", "requests", "urllib", "urllib3", "aiohttp", "socket",
+                    "openai", "ollama", "baml_client"}
+
+# The files in this directory that reach a client library but are NOT entry points in
+# THIRTEEN. Derived by ast over every .py here, not by hand: an import of httpx, requests,
+# urllib, socket, aiohttp, openai, ollama or baml_client.
+#
+# The first four take `host` as a function parameter and build `http://{host}:11434/...` from
+# it. Their caller is in THIRTEEN and has already been through the guard, so the property that
+# keeps them honest is negative: no address of their own and no environment read. The moment
+# one of them grows an `os.getenv("OLLAMA_HOST", ...)` it has become an entry point without
+# the refusals, and t_a_send_layer_obtains_no_address_of_its_own goes red.
+SEND_LAYERS = (
+    "column_probe.py",
+    "hebrew_recrop.py",
+    "per_note_extract.py",
+    "script_probe.py",
+)
+
+# escalation_tier.py also imports httpx, and is listed apart from the four above because it is
+# a different case, not a send layer with a host parameter: it POSTs to
+# https://openrouter.ai/api/v1/chat/completions directly. That is a hosted endpoint, and the
+# guard has a sanctioned hosted route for exactly this (refused by default; allowed only when
+# the caller names an approval record and a key-file path outside every repo; key read at call
+# time, never logged). This file does not go through it.
+#
+# Pinned, not fixed. Rerouting a hosted call is governed by Chris's ruling of 2026-11-30 and
+# is a change to make deliberately, with the approval record named, rather than as a line in a
+# commit about removing .179 defaults. It is here so the fact is recorded in executable form
+# and so a reader of this suite is not told the census is clean when it is not.
+HOSTED_UNROUTED = ("escalation_tier.py",)
 
 NEW_CD_HOST = "192.168.1.213"
 OLD_CD_HOST = "192.168.1.169"
@@ -446,20 +496,21 @@ def t_the_getenv_scanner_can_see_an_endpoint_default():
     return "endpoint defaults flagged, a model default not, a nested default seen"
 
 
-def t_all_seven_consumers_route_through_this_module():
-    """Each of the seven imports the entry point and calls it, by source, not by import.
+def t_all_thirteen_consumers_route_through_this_module():
+    """Each of the thirteen imports the entry point and calls it, by source, not by import.
 
     Counted per file so a file that imports it and never calls it -- the shape a half-applied
     patch leaves -- goes red rather than passing on the import alone.
     """
-    missing = [f for f in SEVEN if not os.path.isfile(os.path.join(HERE, f))]
+    missing = [f for f in THIRTEEN if not os.path.isfile(os.path.join(HERE, f))]
     assert not missing, "named consumers absent: %s" % missing
-    for f in SEVEN:
+    for f in THIRTEEN:
         code = code_only(read(f))
         assert "from ollama_endpoint import require_bare_host" in code, f
         calls = len(re.findall(r"require_bare_host\(", code))
         assert calls >= 1, "%s imports the entry point and never calls it" % f
-    return "%d/%d consumers import and call require_bare_host" % (len(SEVEN), len(SEVEN))
+    return "%d/%d consumers import and call require_bare_host" % (len(THIRTEEN),
+                                                                  len(THIRTEEN))
 
 
 def t_no_consumer_holds_an_address_or_a_getenv_default():
@@ -468,7 +519,7 @@ def t_no_consumer_holds_an_address_or_a_getenv_default():
     Both halves are needed. An address with no getenv is the model_bakeoff shape (an argparse
     default); a getenv with no address would be a default supplied some other way.
     """
-    for f in SEVEN:
+    for f in THIRTEEN:
         code = code_only(read(f))
         assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
         assert "OLLAMA_HOST" not in code, (
@@ -477,17 +528,22 @@ def t_no_consumer_holds_an_address_or_a_getenv_default():
             assert not names_an_endpoint(key), (
                 "%s: an endpoint default remains: getenv(%r, %r)" % (f, key, default))
     return "no address, no $OLLAMA_HOST read, no endpoint getenv default in any of the %d" % (
-        len(SEVEN),)
+        len(THIRTEEN),)
 
 
-def t_the_known_remainder_is_exactly_the_six_e_defaults():
-    """What item 2 does not fix, pinned by name and by count so it cannot drift silently.
+def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
+    """No script in this directory holds an address, and the consumer list is complete.
 
-    These six default to 192.168.1.179 -- endpoint E, closed production -- which is a worse
-    destination than the one item 2 removed. They are class B1 of
-    docs/audits/ENDPOINT_AUDIT_laneA_20260920.md and are not in item 2's scope. Gated in both
-    directions: if one is fixed, or a new one appears, this goes red and the set must be
-    re-derived rather than a fix landing unrecorded.
+    This check used to pin the remainder at exactly six by name, and it went red the moment
+    they were fixed -- which is what a gate in both directions is for, and the reason the
+    fix could not land unrecorded. It now pins the remainder at EMPTY.
+
+    The second half matters more than the first now. With the remainder empty, "no addresses
+    found" is also what a scan over nothing returns, so the check would pass if the
+    directory were emptied or if the scanner stopped finding files. So the census is pinned
+    too: every .py file here is either a consumer in THIRTEEN, this suite, the entry point,
+    or on a named list of files that do not send. A new script appears as a red check, and
+    somebody has to say which it is.
     """
     holders = {}
     for f in sorted(os.listdir(HERE)):
@@ -496,13 +552,62 @@ def t_the_known_remainder_is_exactly_the_six_e_defaults():
         found = addresses_in_code(f)
         if found:
             holders[f] = found
-    assert sorted(holders) == sorted(SIX_E_DEFAULTS), (
-        "the remainder changed: %s" % sorted(holders))
-    for f, found in holders.items():
-        assert found == ["192.168.1.179"], (f, found)
-    assert "192.168.1.179" in G.CLOSED_ENDPOINTS, "E is no longer closed; re-derive this check"
-    return "%d scripts still default to E (%s) -- out of item 2's scope, not hidden by it" % (
-        len(holders), G.CLOSED_ENDPOINTS["192.168.1.179"])
+    assert holders == {}, "an address is back in code: %s" % holders
+    assert "192.168.1.179" in G.CLOSED_ENDPOINTS, "E is no longer closed; re-derive this"
+    assert "192.168.1.169" in G.REFUSED_DESTINATIONS, "the .169 refusal is gone"
+    # An empty remainder is also what a scan over nothing returns, so the population is
+    # pinned as well -- by who can SEND, derived here rather than hand-listed. A new file that
+    # imports a client library turns this red and somebody has to say which class it is in.
+    present = sorted(f for f in os.listdir(HERE) if f.endswith(".py"))
+    assert len(present) > 20, "only %d .py found -- the scan is not looking at the directory"
+    senders = {f for f in present if imported_modules(read(f)) & CLIENT_LIBRARIES}
+    declared = (set(THIRTEEN) | set(SEND_LAYERS) | set(HOSTED_UNROUTED)
+                | {"ollama_endpoint.py", os.path.basename(__file__)})
+    undeclared = sorted(senders - declared)
+    assert not undeclared, (
+        "these reach a client library and are in no class: %s -- put each in THIRTEEN if it "
+        "obtains an address, SEND_LAYERS if its caller supplies one, or HOSTED_UNROUTED, and "
+        "say which in the commit" % undeclared)
+    gone = sorted((set(THIRTEEN) | set(SEND_LAYERS) | set(HOSTED_UNROUTED)) - set(present))
+    assert not gone, "listed but absent: %s" % gone
+    return ("no address in %d .py files; %d senders declared (%d entry points, %d send "
+            "layers, %d hosted-unrouted)" % (len(present), len(senders), len(THIRTEEN),
+                                             len(SEND_LAYERS), len(HOSTED_UNROUTED)))
+
+
+def t_a_send_layer_obtains_no_address_of_its_own():
+    """The four send layers take `host` from their caller: no literal, no environment read.
+
+    This is the property that keeps the entry-point boundary real. These files are where the
+    POST actually happens, so if one of them ever resolves its own address the guard stops
+    being on the path and every check above it is measuring a route nothing takes. A negative
+    assertion is the right shape here: there is nothing for them to do correctly, only
+    something they must not start doing.
+    """
+    for f in SEND_LAYERS:
+        code = code_only(read(f))
+        assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
+        assert "OLLAMA_HOST" not in code, "%s reads the environment; it is an entry point now" % f
+        # Only ENDPOINT defaults. getenv_defaults returns every default in the file, and
+        # hebrew_recrop.py legitimately defaults TESSERACT_CMD to a local binary path -- a
+        # local tool path is not an address, and the filter the consumer check next door
+        # already uses is names_an_endpoint.
+        for key, default in getenv_defaults(code):
+            assert not names_an_endpoint(key), (
+                "%s defaults the endpoint variable %s to %r" % (f, key, default))
+        # and it must still be reached with a host, i.e. it has not grown a default parameter
+        tree = ast.parse(read(f))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = [a.arg for a in node.args.args]
+                if "host" not in args:
+                    continue
+                i = args.index("host") - (len(args) - len(node.args.defaults))
+                if i >= 0:
+                    d = node.args.defaults[i]
+                    assert isinstance(d, ast.Constant) and d.value is None, (
+                        "%s:%s has a default host" % (f, node.name))
+    return "%d send layers hold no address, read no env, default no host" % len(SEND_LAYERS)
 
 
 def t_no_network_call_and_no_model_call_in_this_file():
@@ -523,6 +628,255 @@ def t_no_network_call_and_no_model_call_in_this_file():
     return "imports %d modules, none of %d client libraries" % (len(imported), len(forbidden))
 
 
+
+# ---------------------------------------------------------------------------
+# The behavioural checks: through main(), with the send layer replaced.
+# ---------------------------------------------------------------------------
+
+# Everything in this directory that sends does it through one call -- httpx.post in
+# extract_apparatus.transcribe. two_model_flag imports `transcribe` by name, so its globals
+# are extract_apparatus's module dict and replacing the attribute there covers it too.
+#
+# (argv, env-overrides) per consumer. argv is what argparse must see for parse_args to reach
+# the resolve line; the paths in it never exist, because a refusal must happen before anything
+# looks at them. A consumer whose refusal came AFTER a file read would fail on the missing
+# file instead, with a different exception, and that is also a finding.
+ENTRY_POINTS = (
+    ("build_truthset", ["build_truthset.py"], {}),
+    ("extract_apparatus", ["extract_apparatus.py", "no_such_page.png"], {}),
+    ("two_model_corpus", ["two_model_corpus.py", "--census", "no_such.jsonl",
+                          "--out", "no_such_out.jsonl"], {}),
+    ("vol7_run", ["vol7_run.py"], {}),
+    ("nikud_audit_run", ["nikud_audit_run.py"], {"AUDIT_DIR": None}),   # None -> the temp dir
+    ("run_vol1", ["run_vol1.py"], {"VOL1_OUT": None}),                  # None -> temp/out.jsonl
+)
+
+
+class SendAttempted(AssertionError):
+    """Raised instead of sending. A test that could reach the network is the damage."""
+
+
+class _NoSend(object):
+    """Stands in for httpx. Any attribute access that could send raises.
+
+    Not a mock that records the call: there is no legitimate send in this suite, so the only
+    useful behaviour is to fail loudly. If a refusal ever stops working, this turns a run that
+    would have addressed a closed production endpoint into a red check.
+    """
+
+    def __getattr__(self, name):
+        raise SendAttempted(
+            "a send was attempted through httpx.%s -- a refusal did not hold" % name)
+
+
+def _run_entry_point(mod_name, argv, overrides, tmp, host):
+    """Import the consumer, stub its send layer, call main() under `host`, return the raised.
+
+    The import is inside the call and not at the top of this file so that a consumer which
+    cannot be imported fails as one check rather than as a collection error, and so that the
+    import happens under the temporary environment rather than the operator's.
+    """
+    import importlib
+
+    ea = importlib.import_module("extract_apparatus")
+    saved_httpx = getattr(ea, "httpx", None)
+    saved_argv = list(sys.argv)
+    saved_stdout = sys.stdout
+    saved_env = {k: os.environ.get(k) for k in overrides}
+    ea.httpx = _NoSend()
+    # A throwaway stdout for the duration. build_truthset.py:49 and extract_apparatus.py:122
+    # do `sys.stdout = io.TextIOWrapper(sys.stdout.buffer, ...)`, which is harmless once per
+    # process and is what they do in real use. Called twice in one process it stacks a
+    # wrapper over the previous wrapper's buffer, and the collected intermediate closes that
+    # buffer -- so the suite's next print raised ValueError instead of showing a FAIL line.
+    # Pointing the consumers at a BytesIO keeps the real stdout out of their reach entirely.
+    sys.stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    try:
+        for k, v in overrides.items():
+            os.environ[k] = tmp if v is None and k == "AUDIT_DIR" else (
+                os.path.join(tmp, "out.jsonl") if v is None else v)
+        if "AUDIT_DIR" in overrides:
+            with io.open(os.path.join(tmp, "recrop_pages.json"), "w", encoding="utf-8") as fh:
+                fh.write(u"[]")
+        sys.argv = list(argv)
+        mod = importlib.import_module(mod_name)
+        with env(host=host):
+            return refusal(mod.main)
+    finally:
+        sys.argv = saved_argv
+        sys.stdout = saved_stdout
+        if saved_httpx is not None:
+            ea.httpx = saved_httpx
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def t_every_entry_point_refuses_an_unset_address_when_actually_called():
+    """main() with no address raises the guard's MissingEndpointError -- not NameError.
+
+    This is the check the source scanners cannot make. Twice while removing these defaults I
+    produced a file that imported the entry point, called it, compiled, satisfied every anchor
+    assertion in the patch, and raised NameError on the first real run: once from a value used
+    in its own definition, once from a use site left reading a constant that had been deleted.
+    A scanner that asks "does this file call require_bare_host" answers yes in both cases.
+
+    So the exception TYPE is the assertion, and NameError/AttributeError/TypeError are called
+    out by name: those are what a half-applied patch raises, and reading one of them as
+    "it refused" is how this would have shipped.
+    """
+    import tempfile
+
+    seen = []
+    for mod_name, argv, overrides in ENTRY_POINTS:
+        tmp = tempfile.mkdtemp(prefix="oe_entry_")
+        e = _run_entry_point(mod_name, argv, overrides, tmp, host=None)
+        assert not isinstance(e, (NameError, AttributeError, TypeError)), (
+            "%s: main() raised %s, not a refusal -- this is the shape a half-applied patch "
+            "leaves (a name used in its own definition, or a use site still reading a deleted "
+            "constant): %s" % (mod_name, type(e).__name__, e))
+        assert isinstance(e, G.MissingEndpointError), (
+            "%s: expected MissingEndpointError, got %s: %s" % (mod_name, type(e).__name__, e))
+        assert "OLLAMA_HOST" in str(e), (mod_name, str(e)[:200])
+        left = [f for f in os.listdir(tmp) if f != "recrop_pages.json"]
+        assert left == [], (
+            "%s: a refusal left files behind in %s: %s -- the resolve is not early enough"
+            % (mod_name, tmp, left))
+        seen.append(mod_name)
+    return "%d entry points refuse an unset address, nothing written" % len(seen)
+
+
+def t_every_entry_point_refuses_closed_endpoint_e_when_actually_called():
+    """main() with OLLAMA_HOST=192.168.1.179 raises ClosedEndpointError, citing the register.
+
+    .179 is endpoint E, closed. It is what all six of these scripts defaulted to before this
+    change, so this is the arm that says the removed default is now refused rather than merely
+    absent. The send layer is replaced for the duration: if a refusal did not hold, this check
+    goes red instead of a closed production endpoint receiving model traffic.
+    """
+    import tempfile
+
+    # The stub, proved before it is relied on. No mutation available here drives traffic
+    # through it: extract_apparatus reads its image before it posts, so a run with the guard
+    # removed dies on the missing file rather than reaching httpx. Making a mutation that DID
+    # reach the send would mean letting a real page through to a real address, which is the
+    # damage. So the instrument is checked directly.
+    try:
+        _NoSend().post("http://192.168.1.179:11434/api/generate")
+        raise AssertionError("the send stub did not raise -- a broken refusal could SEND and "
+                             "these checks would not notice")
+    except SendAttempted:
+        pass
+
+    for mod_name, argv, overrides in ENTRY_POINTS:
+        tmp = tempfile.mkdtemp(prefix="oe_entry_e_")
+        e = _run_entry_point(mod_name, argv, overrides, tmp, host="192.168.1.179")
+        assert not isinstance(e, SendAttempted), "%s SENT: %s" % (mod_name, e)
+        assert isinstance(e, G.ClosedEndpointError), (
+            "%s: expected ClosedEndpointError for E, got %s: %s"
+            % (mod_name, type(e).__name__, e))
+        assert "gpu-servers.md" in str(e), (
+            "%s: the refusal does not cite the register" % mod_name)
+    return ("%d entry points refuse .179 (E, closed) citing gpu-servers.md; send stub bites"
+            % len(ENTRY_POINTS))
+
+
+def resolves_at_import(src):
+    """Line numbers where importing `src` would call require_bare_host. Possibly empty.
+
+    The predicate is "executes on import", not "is a top-level statement". Those differ in
+    one place that matters here: `if __name__ == "__main__":` is a top-level statement whose
+    body does not run on import, and two of the thirteen resolve there. Reading the nesting
+    instead of the import-time behaviour reported both as defects.
+
+    Both exclusions are narrow on purpose. A function or class body is skipped because it is
+    not called here; a __main__ guard is skipped only when its test is literally that
+    comparison, so `if __name__ == "__main__" or DEBUG:` is NOT excluded -- a wider test
+    could be true on import and the exclusion must not cover it.
+    """
+    out = []
+    for node in ast.parse(src).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.If) and _is_main_guard(node.test):
+            continue
+        for sub in ast.walk(node):
+            if (isinstance(sub, ast.Call)
+                    and getattr(sub.func, "id", getattr(sub.func, "attr", None))
+                    == "require_bare_host"):
+                out.append(sub.lineno)
+    return out
+
+
+def _is_main_guard(test):
+    """True only for exactly `__name__ == "__main__"`, in either operand order."""
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1
+            and isinstance(test.ops[0], ast.Eq) and len(test.comparators) == 1):
+        return False
+    sides = (test.left, test.comparators[0])
+    names = {s.id for s in sides if isinstance(s, ast.Name)}
+    consts = {s.value for s in sides if isinstance(s, ast.Constant)}
+    return names == {"__name__"} and consts == {"__main__"}
+
+
+def t_no_consumer_resolves_an_address_at_module_scope():
+    """The address is resolved inside a function, never at import, in all thirteen.
+
+    Two of the six did resolve at module scope (`HOST = os.getenv(...)` at column zero). That
+    form is worse than it looks: a guard call added to such a file still passes a test that
+    patches the environment and then calls a helper, while a real run builds its URL at import
+    from the unpatched value. It also makes importing the module -- which summarize_vol1.py
+    does -- fail or send rather than refuse at the point of work.
+
+    By ast and not by indentation: a line's leading whitespace is not the question, the tree
+    is. A call anywhere in a module-level statement counts, including inside a comprehension
+    or a default argument, which is the shape that would otherwise slip through.
+    """
+    offenders = []
+    for f in THIRTEEN:
+        offenders += ["%s:%d" % (f, n) for n in resolves_at_import(read(f))]
+    assert not offenders, "resolved at import: %s" % offenders
+    # The instrument, both directions, because the __main__ exclusion is invisible: if it
+    # over-reached, this check would pass by looking at nothing.
+    caught = resolves_at_import("H = require_bare_host('x')")
+    assert caught == [1], "a bare module-scope resolve is no longer caught: %s" % caught
+    guarded = resolves_at_import(
+        "if __name__ == '__main__':\n    h = require_bare_host('x')\n")
+    assert guarded == [], "the __main__ exclusion does not apply: %s" % guarded
+    inside = resolves_at_import("def main():\n    h = require_bare_host('x')\n")
+    assert inside == [], "a call inside a function is being read as import-time"
+    return "nothing in the %d resolves at import; exclusion proved both ways" % len(THIRTEEN)
+
+
+def t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way():
+    """address -> letter is permitted and derived; letter -> address is not offered.
+
+    Chris's ruling of 2026-12-06: "every run record stores the real address it sent to, as well
+    as the endpoint letter. Never rebuild a past run's address from the letter." So this
+    function exists in one direction only, and the letter it returns is read out of the guard's
+    own ENDPOINTS_BY_ID rather than from a copy here.
+
+    The B4 case is what proves it reads the table: a hardcoded "C" would pass every .213 case
+    and fail this one.
+    """
+    assert OE.endpoint_label("192.168.1.213") == "C", OE.endpoint_label("192.168.1.213")
+    assert OE.endpoint_label("192.168.1.198") == "B4", OE.endpoint_label("192.168.1.198")
+    # D is :11435 and these call sites can only reach :11434, so D is not reachable from here
+    # and must not be claimed. The address alone does not name an endpoint; address+port does.
+    assert OE.PORT == 11434, OE.PORT
+    assert G.ENDPOINTS_BY_ID["D"].endswith(":11435"), G.ENDPOINTS_BY_ID["D"]
+    # An address with no entry returns None rather than a guess. .169 is the case that matters:
+    # it was C until 2026-12-06, so a function willing to guess would label it C.
+    assert OE.endpoint_label("192.168.1.169") is None
+    assert OE.endpoint_label("192.168.1.179") is None
+    assert OE.endpoint_label("not-an-address") is None
+    # No reverse direction is exported, which is the ruling's actual prohibition.
+    assert not any("label" in n and n != "endpoint_label" for n in OE.__all__), OE.__all__
+    assert not hasattr(OE, "address_for_label"), "a letter-to-address route exists"
+    return "C and B4 derived from the guard's table, unknown -> None, no reverse route"
+
 CHECKS = (
     t_an_unset_address_refuses,
     t_the_old_cd_host_refuses,
@@ -535,9 +889,14 @@ CHECKS = (
     t_this_module_is_not_a_second_guard,
     t_the_code_scanner_can_see_an_address_in_code,
     t_the_getenv_scanner_can_see_an_endpoint_default,
-    t_all_seven_consumers_route_through_this_module,
+    t_all_thirteen_consumers_route_through_this_module,
     t_no_consumer_holds_an_address_or_a_getenv_default,
-    t_the_known_remainder_is_exactly_the_six_e_defaults,
+    t_no_consumer_resolves_an_address_at_module_scope,
+    t_the_remainder_is_empty_and_the_directory_census_is_pinned,
+    t_a_send_layer_obtains_no_address_of_its_own,
+    t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way,
+    t_every_entry_point_refuses_an_unset_address_when_actually_called,
+    t_every_entry_point_refuses_closed_endpoint_e_when_actually_called,
     t_no_network_call_and_no_model_call_in_this_file,
 )
 

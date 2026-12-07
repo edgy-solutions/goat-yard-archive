@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
 import two_model_flag as TMF
+from ollama_endpoint import require_bare_host   # the one route to an address here
 
 IMGDIR = Path("c:/Users/cnogr/git/dr-voluminous/commentary/volume1")
 
@@ -18,9 +19,11 @@ def main():
     ap.add_argument("--census", required=True)     # vol1_run.jsonl (to pick apparatus pages)
     ap.add_argument("--half", type=int, default=0) # 0 or 1 (every-other-page split across hosts)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--host", default=os.getenv("OLLAMA_HOST", "192.168.1.179"))
+    ap.add_argument("--host", default=None,
+                    help="endpoint address; no default -- unset and absent means refuse")
     ap.add_argument("--second", default="gemma4:31b")
     a = ap.parse_args()
+    host = require_bare_host("two_model_corpus", a.host)   # before any work
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill.yaml"))
     profile["transcription"]["recrop_enabled"] = False   # compare BASE reads
     census = [json.loads(l) for l in Path(a.census).read_text(encoding="utf-8").splitlines()]
@@ -30,13 +33,13 @@ def main():
     if out.exists():
         done = {json.loads(l)["page"] for l in out.read_text(encoding="utf-8").splitlines() if l.strip()}
     todo = [p for p in mine if p not in done]
-    print(f"two-model half{a.half} on {a.host}: {len(mine)} pages, {len(todo)} to go", flush=True)
+    print(f"two-model half{a.half} on {host}: {len(mine)} pages, {len(todo)} to go", flush=True)
     with out.open("a", encoding="utf-8") as f:
         for i, pg in enumerate(todo):
             img = IMGDIR / f"page{pg}_image1.png"
             t0 = time.perf_counter()
             try:
-                r = TMF.compare_page(str(img), profile, a.host, second_model=a.second)
+                r = TMF.compare_page(str(img), profile, host, second_model=a.second)
                 rec = {"page": pg, "status": r["status"], "n_primary": r.get("n_primary"),
                        "n_second": r.get("n_second"), "n_flags": len(r.get("flags", [])),
                        "flags": r.get("flags", []), "secs": round(time.perf_counter() - t0, 1)}

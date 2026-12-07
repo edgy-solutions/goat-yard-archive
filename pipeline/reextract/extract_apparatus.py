@@ -13,6 +13,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import cv_footnote_presplit as presplit
 import assembler as A
+from ollama_endpoint import require_bare_host   # the one route to an address here
 
 TRANSCRIBE_PROMPT = (
     "This image is a strip of footnotes from an early Bible commentary, already cropped and placed "
@@ -113,9 +114,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("images", nargs="+", help="page image path(s)")
     ap.add_argument("--profile", default=str(Path(__file__).parent / "book_profile.gill.yaml"))
-    ap.add_argument("--host", default=os.getenv("OLLAMA_HOST", "192.168.1.179"))
+    ap.add_argument("--host", default=None,
+                    help="endpoint address; no default -- unset and absent means refuse")
     ap.add_argument("--body-dir", default="", help="dir of body .md files (for anchor matching)")
     a = ap.parse_args()
+    host = require_bare_host("extract_apparatus", a.host)   # before any work
     try: sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
     except Exception: pass
     profile = A.load_profile(a.profile)
@@ -123,7 +126,7 @@ def main():
         body_md = ""
         if a.body_dir:
             body_md = str(Path(a.body_dir) / (Path(img).stem + ".md"))
-        res = extract_page(img, profile, a.host, body_md=body_md or None)
+        res = extract_page(img, profile, host, body_md=body_md or None)
         print(f"\n{'='*66}\np{res['page']}: {res['status']}  notes={res.get('n_notes')} "
               f"done={res.get('done_reason')}  dropped_furniture={len(res.get('dropped_furniture',[]))}")
         if res.get("violations"): print("  !! STITCH VIOLATIONS:", res["violations"])
