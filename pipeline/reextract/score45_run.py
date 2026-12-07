@@ -50,6 +50,7 @@ import endpoint_guard as EG  # noqa: E402
 import hebrew_aperture_diag as diag  # noqa: E402
 import hebrew_frontier_or as H  # noqa: E402
 import send_refusal as SR  # noqa: E402
+import sig_corrections as SIGC  # noqa: E402
 import write_scope as WS  # noqa: E402
 from hebrew_frontier_or import (APERTURE, BACKOFF, KEY_ENV, MAX_TOKENS, OUT_TOKEN_FLAG,  # noqa: E402
                                 RETRIES, _ctx, _no_hebrew_outbound, _parse, _prompt_text,
@@ -153,7 +154,32 @@ HEB = re.compile("[\u0590-\u05ff]")
 # fired.
 # Proved live by mutation, not by a green run: six arms (lock edited, no record in a real run,
 # by=null, wrong attempt at the lock, wrong attempt at the licence, another sheet bytes sha).
-EXPECTED_CHECKS = 1611      # MEASURED 2026-11-12 on run b39dea2005246c6c (the null
+# ---- +3 ON EVERY TOTAL BELOW: GATE 0C, 2026-12-06.
+#
+# `gate_corrections` contributes exactly three chk() calls -- the sheet's bytes, the number of
+# corrections joined, and that no superseded string survived the join -- and it runs from
+# load_inputs(), which every mode calls once.  So the delta is the SAME 3 in all five pins, and
+# that is the only reason they can all be moved by arithmetic instead of each being re-measured:
+# a borrowed real-run-only term is exactly the mistake recorded above EXPECTED_CHECKS_PRECALL,
+# and this is not one.  The claim is checkable and was checked, not asserted:
+#
+#   EXPECTED_CHECKS_PRECALL  1170 -> 1173   MEASURED 2026-12-06, `--dry-run`: GATE 0P reported
+#                                           1173 against the old pin of 1170 and aborted BEFORE
+#                                           the first call, which is both the measurement and a
+#                                           demonstration that the pre-call pin does its job.
+#   EXPECTED_CHECKS_DRY      1171 -> 1174   MEASURED, same run, after re-pinning 0P.
+#   EXPECTED_CHECKS_BLANK_DRY  +3 each      MEASURED, `--dry-run --blank-crop`.
+#   EXPECTED_CHECKS_BLANK_PRECALL[True] 1241 -> 1244  MEASURED the same way.  The False arm stays
+#                                           None: it is unmeasured BY CHOICE, because measuring
+#                                           it means moving a human's approval record off disk.
+#                                           +3 of nothing is still nothing, so it does not move.
+#   EXPECTED_CHECKS          1611 -> 1614   DERIVED +3, and NOT measured: a real run costs money
+#   EXPECTED_CHECKS_BLANK    1685 -> 1688   DERIVED +3, and NOT measured, same reason.
+#
+# The two DERIVED ones are honest only because the three checks are unconditional: they cannot
+# run a different number of times on the paid path, since they run before the payload planner.
+# The next real run confirms them.  If either fires, the +3 is not what moved -- do not relax it.
+EXPECTED_CHECKS = 1614      # 1611 MEASURED 2026-11-12 on run b39dea2005246c6c (the null
                             # replicate): 1619 observed at attempt 3 with an approval record on
                             # disk, minus GATE 0S's measured 8.  GATE 0S does not run at attempt 1,
                             # so 1611 is also the base for an ordinary run.
@@ -208,7 +234,7 @@ EXPECTED_CHECKS = 1611      # MEASURED 2026-11-12 on run b39dea2005246c6c (the n
                             # count rather than running: that is correct, and the fix is to
                             # re-measure with --dry-run (free) and re-pin, never to relax it to
                             # None.  A pin nobody can explain is how a lost assertion hides.
-EXPECTED_CHECKS_DRY = 1171       # MEASURED 2026-11-08 in normal mode, after GATE 10 (+4: three
+EXPECTED_CHECKS_DRY = 1174       # 1171 MEASURED 2026-11-08 in normal mode, after GATE 10 (+4: three
                                  # forbidden hosts and key material, over the header).  Before it,
                                  # 1167, reached as follows.  356 (measured 2026-10-25
                                  # after the law-8 send gate) + 162 (build_payloads: the encoded
@@ -254,7 +280,7 @@ FLOORS_FOR = "6a2292bdb14d3c43"
 FLOORS_FILE = A / ("SCORE45_%s.json" % FLOORS_FOR)
 SCORED_PAYLOAD_DIGEST = "870bf99e65725534"
 
-EXPECTED_CHECKS_BLANK = 1685       # 1684 was MEASURED on run c957403401a9f865 (the clean one).
+EXPECTED_CHECKS_BLANK = 1688       # 1684 was MEASURED on run c957403401a9f865 (the clean one).
                                    # +1 for the section-6 RENDER CHECK added 2026-11-08, which
                                    # runs once per real run and not in dry mode (the blank dry
                                    # count is unchanged at 1242, re-measured after the change).
@@ -287,7 +313,7 @@ EXPECTED_CHECKS_BLANK = 1685       # 1684 was MEASURED on run c957403401a9f865 (
 # take -- as the unchecked one.  A pin with no state cannot answer which count it should have
 # been.  The enforcement reads the state off the approval the gate returned, never re-deciding
 # it, so the key and the gate cannot disagree.
-EXPECTED_CHECKS_BLANK_DRY = {False: 1239, True: 1242}  # both MEASURED, +4 each for GATE 10
+EXPECTED_CHECKS_BLANK_DRY = {False: 1242, True: 1245}  # 1239/1242 MEASURED, +4 each for GATE 10
 
 # ---- THE PRE-CALL PIN (GATE 0P).  2026-11-14.
 #
@@ -319,7 +345,7 @@ EXPECTED_CHECKS_BLANK_DRY = {False: 1239, True: 1242}  # both MEASURED, +4 each 
 # left exactly as they are, and the first real run under this instrumentation PRINTS the three
 # terms for pinning.  GATE 0P moves the part that can be known for free to before the spend and
 # stops the rest from pretending to be derivable.
-EXPECTED_CHECKS_PRECALL = 1170          # MEASURED 2026-11-14, `--dry-run`, attempt 1, exit 0.
+EXPECTED_CHECKS_PRECALL = 1173          # 1170 MEASURED 2026-11-14, `--dry-run`, attempt 1, exit 0.
                                         # The same dry run still reported 1171 against
                                         # EXPECTED_CHECKS_DRY, which is the evidence that GATE 0P
                                         # and GATE 0Q contribute nothing to CHECKS and that no
@@ -331,9 +357,10 @@ EXPECTED_CHECKS_PRECALL = 1170          # MEASURED 2026-11-14, `--dry-run`, atte
                                         # the defect being removed here.  The gap happens to be
                                         # 1; it is read off the run, not predicted.
 EXPECTED_CHECKS_BLANK_PRECALL = {
-    True: 1241,                         # MEASURED 2026-11-14, `--blank-crop --dry-run`, with
+    True: 1244,                         # 1241 MEASURED 2026-11-14, `--blank-crop --dry-run`, with
                                         # Chris's 2026-11-08 approval record on disk, exit 0,
-                                        # dry total still 1242.
+                                        # dry total then 1242.  +3 for GATE 0C, MEASURED the same
+                                        # way 2026-12-06: 1244 pre-call, 1245 dry total.
     False: None,                        # NOT MEASURED, and deliberately left so.  Measuring it
                                         # means running with the approval record absent, and that
                                         # record is a human's signature -- moving it to take a
@@ -507,8 +534,53 @@ def stream_sha16(path):
 
 
 # --------------------------------------------------------------------------------------------- plan
+def gate_corrections(sheet):
+    """GATE 0C: the sheet's bytes are the approved ones, and the five overturned strings are
+    corrected by a standoff join rather than by an edit to the sheet.
+
+    Chris, 2026-12-06, item 1.  Three of the five are his card answers of that date; two are his
+    rulings of 2026-10-25 that never reached the scorer.  `sig_corrections` carries each with its
+    provenance and keeps the superseded string in the record.
+
+    THE BYTES CHECK IS NEW AND WAS MISSING.  SHEET_BYTES_SHA has existed since this file was
+    written, but only to NAME the approval record -- nothing re-hashed the sheet at run time.  So
+    an in-place edit of a signature, which is the obvious way to "fix" an overturned string and
+    the thing this module exists to prevent, would have gone undetected here and silently changed
+    what every later run scored against.  A gate belongs at the earliest point its inputs exist,
+    and that point is this function.
+
+    WHY THE JOIN IS HERE AND NOT AT THE TWO classify() CALLS.  The sheet's rows flow to the
+    payload planner, the disclosure maps, the real-crop map and the tallies.  Correcting the
+    string where it is COMPARED would leave every other consumer holding the superseded one, and
+    the next consumer added would start from the superseded one by default.  One join at the load
+    point is the only shape where "which string is the standard" has a single answer.
+    """
+    got = stream_sha16(SHEET)
+    chk(got == SHEET_BYTES_SHA,
+        "GATE 0C: %s hashes to %s, but Chris's approval is filed under %s.  If a signature was "
+        "corrected by editing this file, that edit has destroyed the approval: the corrections "
+        "belong in sig_corrections.py, which joins them without touching these bytes."
+        % (SHEET.name, got, SHEET_BYTES_SHA))
+    rows = SIGC.apply_all(sheet["rows"])
+    n = sum(1 for r in rows if "signature_corrected" in r)
+    chk(n == len(SIGC.CORRECTIONS),
+        "GATE 0C: joined %d of %d corrections" % (n, len(SIGC.CORRECTIONS)))
+    stale = sorted(r["span_id"] for r in rows
+                   if r.get("signature") in
+                   set(c["was"] for c in SIGC.CORRECTIONS.values())
+                   or r.get("signature_full") in
+                   set(c["was"] for c in SIGC.CORRECTIONS.values()))
+    chk(not stale,
+        "GATE 0C: %s still carry a superseded signed string after the join.  A queued correction "
+        "that does not land leaves later runs scoring the overturned truth while the record says "
+        "it was applied." % stale)
+    sheet["rows"] = rows
+    sheet["sig_corrections"] = SIGC.record()
+    return sheet
+
+
 def load_inputs():
-    sheet = json.loads(SHEET.read_text(encoding="utf-8"))
+    sheet = gate_corrections(json.loads(SHEET.read_text(encoding="utf-8")))
     pred = json.loads(PRED.read_text(encoding="utf-8"))
     return sheet, pred
 

@@ -73,6 +73,7 @@ import localizer45_lock as LOCK  # noqa: E402
 import score45_run as S  # noqa: E402
 import sealed_boundary as SB  # noqa: E402
 import send_refusal as SR  # noqa: E402
+import sig_corrections as SIGC  # noqa: E402
 import write_scope as WS  # noqa: E402
 
 # ----------------------------------------------- which dr-voluminous checkout this run reads/writes
@@ -601,6 +602,11 @@ def _row_clean(r):
             "page_file": r["page_file"], "page_printed": r["page_printed"],
             "crop_file": r["crop_file"], "crop_sha16": r["crop_sha16"],
             "signature": r.get("signature"), "signature_full": r.get("signature_full"),
+            # Carried, not dropped: Chris asked for "the old string kept in the record", and the
+            # record is this row.  None on the 36 rows no correction touches, which is the honest
+            # value -- an absent key would make "not corrected" and "field not built yet"
+            # indistinguishable downstream.
+            "signature_corrected": r.get("signature_corrected"),
             "signer_fault_october": None, "candidate_shown_to_the_signer": None}
 
 
@@ -612,7 +618,7 @@ def _row_control(r):
             # NO SIGNED STRING, and the field says so rather than holding an empty string: pass 1
             # recorded `complete: false` for all four, so the secondary comparison is undefined for
             # them and must not quietly score as a miss against "".
-            "signature": None, "signature_full": None,
+            "signature": None, "signature_full": None, "signature_corrected": None,
             "signer_fault_october": om.get("fault") or om.get("note") or "marked 2026-10-04",
             "candidate_shown_to_the_signer": om.get("candidate_shown_to_the_signer")}
 
@@ -629,7 +635,22 @@ def population_rows():
     chk(sha16_bytes(CLEAN_SHEET.read_bytes()) == CLEAN_SHEET_BYTES_SHA,
         "the approved scoring sheet's bytes are %s, not the approved %s"
         % (sha16_bytes(CLEAN_SHEET.read_bytes()), CLEAN_SHEET_BYTES_SHA))
-    by_id = dict((r["span_id"], r) for r in sheet["rows"])
+    # THE FIVE OVERTURNED SIGNED STRINGS, joined here and not edited into the sheet above.
+    # Chris, 2026-12-06, item 1.  The bytes check immediately above is the reason the join has to
+    # be a join: those bytes are the name of his approval, so correcting a signature inside the
+    # file would fail that very check, and "fixing" the check to match would discard the approval.
+    # SIGC.apply_all refuses unless every one of its five spans is present AND still carries the
+    # exact string being superseded, so a sheet rebuild that changed a signature aborts here
+    # rather than scoring half-corrected.  All five are in the sendable clean 41.
+    _srows = SIGC.apply_all(sheet["rows"])
+    _ncorr = sum(1 for r in _srows if "signature_corrected" in r)
+    chk(_ncorr == len(SIGC.CORRECTIONS),
+        "the signature corrections joined %d of %d rows" % (_ncorr, len(SIGC.CORRECTIONS)))
+    _was = set(c["was"] for c in SIGC.CORRECTIONS.values())
+    chk(not [r for r in _srows if r.get("signature") in _was or r.get("signature_full") in _was],
+        "a superseded signed string survived the join: later runs would score the overturned "
+        "truth while this record says the correction was applied")
+    by_id = dict((r["span_id"], r) for r in _srows)
     chk(set(clean_ids) <= set(by_id), "law-8 sendable ids missing from the sheet: %r"
         % sorted(set(clean_ids) - set(by_id)))
     chk(CTRL_SHEET.exists(), "the controls sheet %s is not on disk" % CTRL_SHEET.name)

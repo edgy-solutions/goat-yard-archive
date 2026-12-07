@@ -15,12 +15,17 @@ GOLD = io.open(P, encoding="utf-8").read()
 
 # ---- arms that mutate the source and run a FREE dry-run
 SRC_ARMS = [
+    # THE PIN VALUES BELOW ARE ANCHORS INTO score45_run.py AND MOVE WHEN ITS PINS MOVE.
+    # 2026-12-06: GATE 0C (the signature-correction join) added 3 checks, so 1170 -> 1173 and
+    # 1241 -> 1244.  When the anchors went stale this file did NOT report a pass: it reported
+    # "anchor matched 0 times; arm NOT RUN", which is the only honest result for a mutation that
+    # was never applied.  A probe that misses passes on nothing.
     ("0P normal pin off by one",
-     "EXPECTED_CHECKS_PRECALL = 1170", "EXPECTED_CHECKS_PRECALL = 1169",
-     [], "GATE 0P: checks_at_precall 1170 != EXPECTED_CHECKS_PRECALL 1169"),
+     "EXPECTED_CHECKS_PRECALL = 1173", "EXPECTED_CHECKS_PRECALL = 1172",
+     [], "GATE 0P: checks_at_precall 1173 != EXPECTED_CHECKS_PRECALL 1172"),
     ("0P blank pin off by one",
-     "    True: 1241,", "    True: 1242,",
-     ["--blank-crop"], "GATE 0P: checks_at_precall 1241 != EXPECTED_CHECKS_BLANK_PRECALL[approved=True] 1242"),
+     "    True: 1244,", "    True: 1245,",
+     ["--blank-crop"], "GATE 0P: checks_at_precall 1244 != EXPECTED_CHECKS_BLANK_PRECALL[approved=True] 1245"),
     # A LOST CHECK IS A REMOVED CALL, not a condition made trivially true: chk() increments the
     # counter before it tests anything, so `chk(True or ...)` leaves the count untouched.  The
     # first build of this arm made that mistake and recorded a survival the gate was never shown.
@@ -28,7 +33,7 @@ SRC_ARMS = [
      '''    chk(bsheet["calls"] == len(ARMS) * (41 + 40) == 162,
         "GATE B0: the sheet was approved for %d calls" % bsheet["calls"])''',
      '    pass  # chk removed by the mutation harness',
-     ["--blank-crop"], "GATE 0P: checks_at_precall 1240 != EXPECTED_CHECKS_BLANK_PRECALL[approved=True] 1241"),
+     ["--blank-crop"], "GATE 0P: checks_at_precall 1243 != EXPECTED_CHECKS_BLANK_PRECALL[approved=True] 1244"),
 ]
 
 # ---- arms that call gate_call_loop_checks directly: GATE 0Q without a paid run
