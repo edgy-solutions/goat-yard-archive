@@ -134,7 +134,16 @@ def _git(args, cwd):
     p = subprocess.Popen(["git"] + args, cwd=cwd, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE)
     out, err = p.communicate()
-    return p.returncode, out.decode("utf-8", "replace").strip(), err.decode("utf-8", "replace").strip()
+    # rstrip, never strip. `git status --porcelain` puts the index status in column 1 and
+    # the worktree status in column 2, so a worktree-only change has a BLANK first column
+    # and its line BEGINS with a space. Stripping the whole output eats that space on the
+    # first line only; a caller then slicing the two status columns and their separator off
+    # takes one character too many, silently, from one path, and only when the first dirty
+    # entry happens to be worktree-only. For a sha or a path, which carry no leading
+    # whitespace, rstrip and strip are identical, so nothing else changes.
+    return (p.returncode,
+            out.decode("utf-8", "replace").rstrip(),
+            err.decode("utf-8", "replace").rstrip())
 
 
 def committed_self_check(path):
@@ -168,13 +177,26 @@ def _repo_root(cwd):
     return out
 
 
+def porcelain_paths(porcelain):
+    """The paths out of `git status --porcelain`: two status columns, a space, the path.
+
+    Its own function, with its own assertion, because the slice width is a deterministic
+    property of git's output format and not something to re-derive at a call site. The
+    defect this replaces corrupted ONE element -- the first -- by one byte, produced a
+    path that still looked like a path, and travelled into a run record as provenance.
+
+    Deliberately does not strip a line's left side: see the note in _git.
+    """
+    return [l[3:] for l in porcelain.splitlines() if l.strip()]
+
+
 def git_state(cwd):
     """git_head over a dirty tree is decoration; carry git_dirty inside the record."""
     rc, head, _ = _git(["rev-parse", "HEAD"], cwd)
     rc2, porcelain, _ = _git(["status", "--porcelain"], cwd)
     if rc != 0 or rc2 != 0:
         raise Refused("cannot read git state in %s" % cwd)
-    paths = [l[3:] for l in porcelain.splitlines() if l.strip()]
+    paths = porcelain_paths(porcelain)
     return {"git_head": head, "git_dirty": "dirty" if paths else "clean",
             "git_dirty_paths": paths}
 

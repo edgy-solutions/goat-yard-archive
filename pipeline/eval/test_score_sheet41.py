@@ -887,6 +887,98 @@ def t_git_state_refuses_outside_a_repository():
 
 
 @check
+def t_porcelain_paths_keeps_the_whole_first_path_of_a_worktree_only_change():
+    """The defect this exists for lost ONE byte from ONE path and stayed plausible.
+
+    `git status --porcelain` puts the index status in column 1 and the worktree status in
+    column 2, so a worktree-only change has a blank first column and its line begins with
+    a space. Reading the output through a whole-output strip() eats that space on the
+    first line only, and the two-column-plus-separator slice then cuts into the path --
+    'body_shadow_vol1/...' came back as 'ody_shadow_vol1/...' in a real run record.
+
+    Every status shape is asserted, not just the broken one: a fix aimed at the first line
+    could just as easily break the untracked and staged forms.
+    """
+    porcelain = (u" M body_shadow_vol1/driver/dr_q4.py\n"
+                 u" M body_shadow_vol1/driver/dr_rb.py\n"
+                 u"?? body_shadow_vol1/advisor_inbox/REPORT.md\n"
+                 u"M  pipeline/eval/score_sheet41.py\n"
+                 u"MM pipeline/eval/both.py\n"
+                 u"A  pipeline/eval/added.py\n")
+    eq(S.porcelain_paths(porcelain),
+       [u"body_shadow_vol1/driver/dr_q4.py",
+        u"body_shadow_vol1/driver/dr_rb.py",
+        u"body_shadow_vol1/advisor_inbox/REPORT.md",
+        u"pipeline/eval/score_sheet41.py",
+        u"pipeline/eval/both.py",
+        u"pipeline/eval/added.py"],
+       "every status shape yields its whole path, the first line included")
+    # the instrument, proved on the shape that broke: a leading space must survive
+    eq(S.porcelain_paths(u" M a/b.py\n"), [u"a/b.py"],
+       "a worktree-only change as the ONLY line keeps its whole path")
+    eq(S.porcelain_paths(u""), [], "a clean tree names no path")
+    eq(S.porcelain_paths(u"\n   \n"), [], "blank lines are not paths")
+
+
+@check
+def t_git_state_records_a_dirty_tree_s_paths_exactly():
+    """The direction the clean-tree check could not see.
+
+    t_the_result_record_carries_every_digest_and_the_dirty_flag asserts
+    git_dirty_paths == [] over a freshly committed repo. An empty list is the one value
+    that cannot exhibit a corrupted path, so that check passed for the whole life of the
+    defect. A gate has to be able to see the failure, which means exercising BOTH
+    directions: here the tree is dirty, and the first dirty entry is deliberately a
+    worktree-only modification -- the shape that was being truncated.
+
+    What binds, measured and not assumed: the eq() on the path list. A mutation arm that
+    reinstated the defect AND removed the existence loop below was still caught, so the
+    existence loop is NOT what catches this -- an earlier draft of this docstring claimed
+    it was, and the arm falsified that. The loop stays as a weaker invariant that does not
+    depend on the expected list being written out literally, and so survives a later
+    reader relaxing the eq() to a count or a set; it is belt-and-braces, not the gate.
+
+    This check and the synthetic one above are not redundant, also measured: reverting
+    _git to strip the whole output reddens THIS check only, because the synthetic one
+    hands porcelain_paths a string and never goes through _git. Deleting either leaves a
+    half of the fix unguarded.
+    """
+    tmp = tempfile.mkdtemp(prefix="score41_dirty_")
+    try:
+        _git_init(tmp)
+        os.makedirs(os.path.join(tmp, "body_shadow_vol1"))
+        tracked = os.path.join("body_shadow_vol1", "dr_q4.py")
+        io.open(os.path.join(tmp, tracked), "w", encoding="utf-8",
+                newline="\n").write(u"x = 1\n")
+        _git(["add", tracked.replace(os.sep, "/")], tmp)
+        _git(["commit", "-m", "c"], tmp)
+
+        clean = S.git_state(tmp)
+        eq(clean["git_dirty"], "clean", "the committed tree is clean")
+        eq(clean["git_dirty_paths"], [], "and names no path")
+
+        # Now dirty it: a worktree-only edit FIRST (alphabetically and in git's order),
+        # then an untracked file, so the record carries both shapes.
+        io.open(os.path.join(tmp, tracked), "w", encoding="utf-8",
+                newline="\n").write(u"x = 2\n")
+        io.open(os.path.join(tmp, "zz_untracked.md"), "w", encoding="utf-8",
+                newline="\n").write(u"note\n")
+
+        dirty = S.git_state(tmp)
+        eq(dirty["git_dirty"], "dirty", "an edited tree is recorded dirty")
+        eq(dirty["git_dirty_paths"],
+           [u"body_shadow_vol1/dr_q4.py", u"zz_untracked.md"],
+           "both dirty paths are recorded whole, the worktree-only one first")
+        eq(dirty["git_head"], clean["git_head"],
+           "dirtying the tree does not move the head")
+        for rel in dirty["git_dirty_paths"]:
+            truth(os.path.exists(os.path.join(tmp, rel.replace("/", os.sep))),
+                  "the recorded dirty path %r names a file that exists" % rel)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@check
 def t_the_two_arm_flag_guards_are_co_extensive_not_two_layers():
     """Measured, and it corrects something this file implied.
 
