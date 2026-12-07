@@ -37,9 +37,18 @@ FOUR REFUSALS, in this order, and the order is part of the contract:
    that fires on a default but waves through `--host 192.168.1.179` is a guard against
    typos, not against reaching closed hardware.
 
-3. **The production corpus.** 192.168.1.52, whole host. See REFUSED_DESTINATIONS for the
-   recorded basis -- it is cited there rather than asserted here, because this address is
-   absent from `gpu-servers.md` and its authority is a different record.
+3. **The refused destinations.** Whole hosts, every port: 192.168.1.52, the production
+   corpus, and 192.168.1.169, which since the power cut of 2026-12-06 belongs to a switch
+   and an unrelated gadget. See REFUSED_DESTINATIONS for each one's recorded basis -- cited
+   there rather than asserted here, because neither address draws its authority from
+   `gpu-servers.md`: one rests on an audit record, the other on a dated ruling.
+
+   The second entry is a host that USED to be assigned, and that is why it is named rather
+   than left to refusal 4. The allow-list's complement already refuses it, as "not an
+   assigned endpoint" -- true, and it would send an operator looking for a table row they
+   forgot to add. What they need to be told is that the address now answers for somebody
+   else's device. A machine that is decommissioned needs no entry here; an address that
+   changes hands does.
 
 4. **Anything not assigned.** The endpoint must be one of the machines named in
    ALLOWED_ENDPOINTS. This is an allow-list, and it is what replaced a growing list of
@@ -212,11 +221,36 @@ RESERVED = CLOSED_ENDPOINTS
 # the corpus. That does not weaken the refusal -- a destination no agent may address needs no
 # liveness check -- but it does mean this entry is grounded in the prohibition, not in a
 # measurement of the machine.
+# 192.168.1.169, ADDED 2026-12-06. Its authority is a ruling, recorded here in the words
+# it was given in, because there is no audit record behind it and no measurement of mine:
+#
+#   "After a power cut, endpoint C (the ollama host on ai2) is at 192.168.1.213 and is now
+#   reserved there in OPNsense. I confirmed it answers there as Ollama 0.40.21.
+#   192.168.1.169 belongs to other devices on my network (a switch and an unrelated gadget)
+#   and must never receive model traffic again."  -- Chris, 2026-12-06
+#
+# So this entry is grounded in an operator's statement about his own network, and what it
+# therefore does NOT rest on is any check by this module: nothing here has looked at .169,
+# .213, or the DHCP reservation. That is the right footing for a refusal -- a destination no
+# script may address needs no liveness check -- but it is the wrong footing for the pass, and
+# the pass is recorded the same way: the "answers as Ollama 0.40.21" half is his confirmation,
+# not a probe, and the id C is what survives the move. gpu-servers.md still records .169 for
+# C and D as of this edit; the divergence is reported to its owner rather than fixed here,
+# since that file is his and this table is the one scripts obey.
 REFUSED_DESTINATIONS: Dict[str, str] = {
     "192.168.1.52": (
         "the goatyardarchive PRODUCTION CORPUS (Weaviate). No agent traffic, including this "
         "client's. Basis: docs/audits/ENDPOINT_AUDIT_laneA_20260920.md:137 (class D-002) and "
         "pipeline/scripts/copy_test_to_prod.py's PROD_WEAVIATE_URL. Whole host, every port"
+    ),
+    "192.168.1.169": (
+        "NOT endpoint C or D any more. After a power cut on or before 2026-12-06 C and D "
+        "moved to 192.168.1.213, reserved there in OPNsense, and .169 now belongs to other "
+        "devices on this network (a switch and an unrelated gadget). Basis: Chris's ruling of "
+        "2026-12-06, quoted above this table. It must never receive model traffic again -- "
+        "whole host, every port, including the two ports C and D used to answer on. If you "
+        "reached this refusal from a config, an env var or a saved command line, the address "
+        "is stale: the ids C and D survived the move, the address did not"
     ),
 }
 
@@ -224,11 +258,17 @@ REFUSED_DESTINATIONS: Dict[str, str] = {
 # An allow-list, so that a decommissioned machine needs no entry: it stops being named, and
 # from that moment nothing here can offer it, suggest it, or reach it.
 #
-# Keyed by machine because C and D are two ports on ONE host (.169:11434 and .169:11435), so
+# Keyed by machine because C and D are two ports on ONE host (.213:11434 and .213:11435), so
 # a per-port key would have to choose between them, and because the refusals above are
 # whole-host. What this therefore does not do is pin a port -- see SCOPE in the docstring.
+#
+# C and D moved from .169 to .213 on 2026-12-06 (power cut; reserved in OPNsense). The move
+# is a one-line edit here because the id is the authority and the address is a detail, which
+# is the whole reason call sites are asked to name an id -- see ENDPOINTS_BY_ID below. The
+# old address is not merely absent from this table: it is refused by name above, because an
+# address that changed hands is a different fact from a machine that retired.
 ALLOWED_ENDPOINTS: Dict[str, Tuple[str, ...]] = {
-    "192.168.1.169": ("C", "D"),   # C = :11434 (R9700, shared); D = :11435 (Strix Halo iGPU)
+    "192.168.1.213": ("C", "D"),   # C = :11434 (R9700, shared); D = :11435 (Strix Halo iGPU)
     "192.168.1.198": ("B4",),      # B4 = :11434 (LXC 116 on landinator, RX 7900 XT, Vulkan)
 }
 
@@ -236,8 +276,8 @@ ALLOWED_ENDPOINTS: Dict[str, Tuple[str, ...]] = {
 # address. Naming an id is the preferred spelling: an id survives a machine move, an address
 # does not, and gpu-servers.md's own records key on the id.
 ENDPOINTS_BY_ID: Dict[str, str] = {
-    "C": "http://192.168.1.169:11434",
-    "D": "http://192.168.1.169:11435",
+    "C": "http://192.168.1.213:11434",   # was .169 until 2026-12-06
+    "D": "http://192.168.1.213:11435",   # was .169 until 2026-12-06
     "B4": "http://192.168.1.198:11434",
 }
 
@@ -1031,14 +1071,14 @@ def resolve_ollama_bare_host(
 ) -> str:
     """An endpoint for call sites that hardcode the port, e.g. "http://{host}:11434/...".
 
-    Those call sites cannot accept a host:port pair -- "192.168.1.169:11435" would build
-    "http://192.168.1.169:11435:11434", a malformed URL that fails confusingly at connect
+    Those call sites cannot accept a host:port pair -- "192.168.1.213:11435" would build
+    "http://192.168.1.213:11435:11434", a malformed URL that fails confusingly at connect
     time. So a port here is refused with an explanation rather than silently stripped:
     stripping it would send the run to :11434 on a machine where the operator asked for a
     different port, and the artifacts would record a host that was never chosen.
 
     Note this means such call sites can only reach port 11434, which excludes endpoint D
-    (192.168.1.169:11435) while still permitting C on the same machine. Widening them is a
+    (192.168.1.213:11435) while still permitting C on the same machine. Widening them is a
     change to the URL construction in the consumer tree and is deliberately not done here.
     """
     value = resolve_ollama_host(explicit, env_vars=env_vars, purpose=purpose)
@@ -1046,7 +1086,7 @@ def resolve_ollama_bare_host(
     if "://" in value or head.count(":") == 1:
         raise EndpointError(
             "%s builds its own URL as http://<host>:11434/..., so it needs a bare host, not "
-            "%r. Pass just the address (e.g. 192.168.1.169). A host:port or URL form cannot "
+            "%r. Pass just the address (e.g. 192.168.1.213). A host:port or URL form cannot "
             "be used here; note this also means this call site cannot reach endpoint D on "
             "port 11435." % (purpose, value))
     return value

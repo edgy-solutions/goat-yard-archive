@@ -71,6 +71,13 @@ CORPUS = "192.168.1.52"
 # is a probe that misses reporting green. t_the_hosted_table_is_populated asserts the two
 # agree, and it is the first hosted check to run.
 HOSTED_HOST = "openrouter.ai"
+# The two halves of the move of 2026-12-06, written down rather than read out of
+# ALLOWED_ENDPOINTS and REFUSED_DESTINATIONS, for the same reason SANCTIONED_HOSTS is: a
+# check that asks the tables what the tables should contain agrees with them by
+# construction. If .213 is dropped from the allow-list, or .169 from the refusals, these two
+# literals are what turns that into a red check instead of a smaller silent population.
+NEW_CD_HOST = "192.168.1.213"   # C = :11434, D = :11435, since 2026-12-06
+OLD_CD_HOST = "192.168.1.169"   # C and D until 2026-12-06; now a switch and a gadget
 # Both hosts Chris sanctioned, named here rather than derived. Every other hosted check
 # reads the table, so a table that lost a row would still be internally consistent and the
 # whole hosted suite would pass over the smaller population without saying so. These two
@@ -156,7 +163,7 @@ def t_a_hostname_resolving_to_a_closed_endpoint_is_refused():
 
 def t_a_round_robin_name_is_refused_on_any_closed_address():
     """One closed address anywhere in the set refuses the endpoint, every time."""
-    prev = G.set_resolver(lambda h: ["192.168.1.169", "192.168.1.198", CLOSED_F])
+    prev = G.set_resolver(lambda h: [NEW_CD_HOST, "192.168.1.198", CLOSED_F])
     try:
         e = _raises(lambda: G.assert_endpoint_allowed("http://pool.lan:11434"),
                     G.ClosedEndpointError, "round-robin")
@@ -164,7 +171,13 @@ def t_a_round_robin_name_is_refused_on_any_closed_address():
     finally:
         G.set_resolver(prev)
     # And the allow-list direction: all addresses must be assigned, not just one.
-    prev = G.set_resolver(lambda h: ["192.168.1.169", "192.168.1.77"])
+    #
+    # Both fixtures named .169 until 2026-12-06, when that address stopped being assigned and
+    # became a refused destination. This half then failed -- it asserted UnassignedEndpointError
+    # and got RefusedDestinationError, because .169 is now refused by name before the
+    # allow-list is consulted. The guard was right and the fixture was stale: an address used
+    # as a stand-in for "assigned" has to be one, so it is the assigned address now.
+    prev = G.set_resolver(lambda h: [NEW_CD_HOST, "192.168.1.77"])
     try:
         e = _raises(lambda: G.assert_endpoint_allowed("http://pool.lan:11434"),
                     G.UnassignedEndpointError, "partly-unassigned round-robin")
@@ -333,7 +346,7 @@ def t_the_phrase_names_exactly_the_addresses_the_resolver_returned():
     one function, and this is the check over that function's own output -- stating the
     population rather than loosening the assertion.
     """
-    returned = ["192.168.1.169", "192.168.1.198"]
+    returned = [NEW_CD_HOST, "192.168.1.198"]
     phrase = G._how_phrase("pool.lan", "resolved", tuple(returned))
     found = set(IPV4_IN_TEXT.findall(phrase))
     assert found == set(returned), "phrase named %s, resolver returned %s" % (found, returned)
@@ -399,6 +412,146 @@ def t_the_assigned_machines_pass():
     _raises(lambda: G.endpoint_for_id("Z9"), G.MissingEndpointError, "unknown id")
     return "%d machines and the 3 ids C/D/B4 pass; an unknown id is refused" % len(
         G.ALLOWED_ENDPOINTS)
+
+
+def t_the_old_cd_host_is_refused_as_a_destination():
+    """Item 2 of the ruling of 2026-12-06: a send to .169 is refused.
+
+    The assertion that carries the weight is the exception TYPE, not the fact of a refusal.
+    Removing .169 from the allow-list alone already refuses it -- as "not an assigned
+    endpoint", by the subnet complement -- so a check that only asked "is it refused?" would
+    have passed without the refusal the ruling asked for ever being added, and the two
+    refusals are different objects with different messages. An operator who sent to .169 from
+    a stale config needs to be told the address changed hands, not that someone forgot a
+    table row.
+
+    The last block proves the check can see that difference, by deleting the row and watching
+    the refusal degrade to the weaker one. A check whose failure mode is untested is a check
+    that might be agreeing with anything.
+    """
+    spellings = [
+        OLD_CD_HOST,
+        "%s:11434" % OLD_CD_HOST,
+        "%s:11435" % OLD_CD_HOST,
+        "http://%s:11434" % OLD_CD_HOST,
+        "http://%s:11435" % OLD_CD_HOST,
+        "HTTP://%s:11434/v1" % OLD_CD_HOST,
+        "http://%s:11434/api/chat" % OLD_CD_HOST,
+    ]
+    for s in spellings:
+        e = _raises(lambda s=s: G.assert_endpoint_allowed(s), G.RefusedDestinationError, s)
+        assert isinstance(e, G.ClosedEndpointError), (
+            "must be caught by handlers that already catch the closed pair: %s" % s)
+        assert not isinstance(e, G.UnassignedEndpointError), (
+            "%s was refused as unassigned, which is the refusal the ruling replaced" % s)
+
+    # Both ports C and D used to answer on, named in the ruling, and the whole-host claim.
+    assert ":11434" in "".join(spellings) and ":11435" in "".join(spellings)
+
+    # The entry's own text: the reason and the date the ruling asked to be recorded.
+    basis = G.REFUSED_DESTINATIONS[OLD_CD_HOST]
+    for cite in ("2026-12-06", "switch", "never receive model traffic", NEW_CD_HOST):
+        assert cite in basis, "the basis string does not carry %r" % cite
+
+    # By name, and through a name that resolves onto it.
+    prev = G.set_resolver(lambda h: [OLD_CD_HOST])
+    try:
+        e = _raises(lambda: G.assert_endpoint_allowed("http://ai2.lan:11434"),
+                    G.RefusedDestinationError, "name -> .169")
+        assert OLD_CD_HOST in str(e) and "ai2.lan" in str(e)
+    finally:
+        G.set_resolver(prev)
+
+    # And arriving by env var, which is how a stale address most plausibly arrives.
+    os.environ["__BORN_TEST_OLD_CD_HOST__"] = "http://%s:11435" % OLD_CD_HOST
+    try:
+        _raises(lambda: G.resolve_ollama_base_url(
+            None, env_vars=("__BORN_TEST_OLD_CD_HOST__",)),
+            G.RefusedDestinationError, "env var -> .169")
+    finally:
+        del os.environ["__BORN_TEST_OLD_CD_HOST__"]
+
+    # The discrimination, proved by mutation rather than asserted.
+    row = G.REFUSED_DESTINATIONS.pop(OLD_CD_HOST)
+    try:
+        weaker = _raises(lambda: G.assert_endpoint_allowed("http://%s:11434" % OLD_CD_HOST),
+                         G.UnassignedEndpointError, "row removed")
+        assert "2026-12-06" not in str(weaker), (
+            "with the row gone the message still carries the ruling, so the two refusals are "
+            "not actually distinct and this check proves nothing")
+    finally:
+        G.REFUSED_DESTINATIONS[OLD_CD_HOST] = row
+    _raises(lambda: G.assert_endpoint_allowed("http://%s:11434" % OLD_CD_HOST),
+            G.RefusedDestinationError, "row restored")
+
+    return ("%d spellings of %s refused as a destination (not as unassigned), by name, "
+            "through a resolver and through an env var; the row's removal degrades the "
+            "refusal, which is how this check knows it is reading the right one"
+            % (len(spellings), OLD_CD_HOST))
+
+
+def t_c_and_d_pass_on_their_new_host():
+    """Item 2 of the ruling of 2026-12-06: a send to .213 on the named ports passes.
+
+    The pass is the half of a move that a refusal cannot tell you about: a guard with every
+    address refused would satisfy every check above this one. So both ports are asserted, by
+    address and by id, and the two ids are asserted to be two ports on ONE machine, which is
+    the fact ALLOWED_ENDPOINTS is keyed on.
+    """
+    for port in ("11434", "11435"):
+        url = "http://%s:%s" % (NEW_CD_HOST, port)
+        assert G.assert_endpoint_allowed(url) == url, url
+        assert G.assert_endpoint_allowed(url + "/api/chat") == url + "/api/chat", url
+    assert G.assert_endpoint_allowed(NEW_CD_HOST) == NEW_CD_HOST, "bare address"
+
+    # By id, which is the spelling call sites are asked to use, since an id survives a move.
+    assert G.endpoint_for_id("C") == "http://%s:11434" % NEW_CD_HOST, G.endpoint_for_id("C")
+    assert G.endpoint_for_id("D") == "http://%s:11435" % NEW_CD_HOST, G.endpoint_for_id("D")
+
+    # Two ports on one machine, derived from the table rather than restated.
+    assert G.ALLOWED_ENDPOINTS.get(NEW_CD_HOST) == ("C", "D"), G.ALLOWED_ENDPOINTS
+    hosts = set()
+    ports = set()
+    for eid in ("C", "D"):
+        rest = G.endpoint_for_id(eid).split("//", 1)[1]
+        hosts.add(rest.split(":")[0])
+        ports.add(rest.split(":")[1])
+    assert hosts == {NEW_CD_HOST}, "C and D are no longer on one host: %s" % sorted(hosts)
+    assert ports == {"11434", "11435"}, sorted(ports)
+
+    # The 11434-only call family: a bare address passes, a host:port form is still refused
+    # with an explanation, and the example that explanation offers is not a refused address.
+    assert G.resolve_ollama_bare_host(NEW_CD_HOST, purpose="born-test") == NEW_CD_HOST
+    e = _raises(lambda: G.resolve_ollama_bare_host("%s:11435" % NEW_CD_HOST, purpose="born-test"),
+                G.EndpointError, "host:port into resolve_ollama_bare_host")
+    for ip in IPV4_IN_TEXT.findall(str(e)):
+        assert ip not in G.REFUSED_DESTINATIONS and ip not in G.CLOSED_ENDPOINTS, (
+            "the explanation offers %s, which is refused -- an operator following this "
+            "example lands on a refusal: %s" % (ip, e))
+
+    return ("C and D pass on %s:11434 and :11435, by address, bare address, path form and "
+            "id; the two ids are two ports on one machine; and resolve_ollama_bare_host's host:port "
+            "explanation names no refused address" % NEW_CD_HOST)
+
+
+def t_no_address_is_both_allowed_and_refused():
+    """A table invariant, so that the move's shape cannot be got wrong in one direction.
+
+    The edit of 2026-12-06 adds a host to REFUSED_DESTINATIONS and removes it from
+    ALLOWED_ENDPOINTS. Those are two edits, and the failure mode of doing one of them is
+    silent in opposite ways: left in the allow-list it would still be refused (the refusal
+    runs first) but the suggestion text would offer it, and left out of both it would be
+    refused with the wrong message. Asserted over the tables, so it holds for the next move
+    too.
+    """
+    allowed = set(G.ALLOWED_ENDPOINTS)
+    refused = set(G.CLOSED_ENDPOINTS) | set(G.REFUSED_DESTINATIONS)
+    both = allowed & refused
+    assert not both, "in both the allow-list and a refusal table: %s" % sorted(both)
+    for ip in sorted(allowed):
+        assert G.assert_endpoint_allowed("http://%s:11434" % ip) is not None, ip
+    return ("%d allowed and %d refused addresses, disjoint; every allowed address still "
+            "passes" % (len(allowed), len(refused)))
 
 
 def t_no_refused_address_is_ever_suggested():
@@ -779,7 +932,11 @@ def t_a_hosted_host_is_refused_through_the_lan_door():
     refusal must not call it, because a message that claims no lookup must make no lookup.
     """
     calls = []
-    prev = G.set_resolver(lambda h: calls.append(h) or ["192.168.1.169"])
+    # A REFUSED address on purpose, and left as .169 after the move of 2026-12-06: this check
+    # asserts the resolver is never called, so the answer it would have given should be one
+    # that could not pass. If the refusal ever stops happening before resolution, the address
+    # this resolver hands back is refused at the next branch rather than admitted.
+    prev = G.set_resolver(lambda h: calls.append(h) or [OLD_CD_HOST])
     try:
         # EVERY host in the table, not one of them. This check was written against a
         # one-row table, where "a hosted host is refused here" and "this host is refused
@@ -1393,6 +1550,9 @@ CHECKS = (
     t_the_production_corpus_is_refused_whole_host,
     t_the_whole_subnet_complement_is_refused,
     t_the_assigned_machines_pass,
+    t_the_old_cd_host_is_refused_as_a_destination,
+    t_c_and_d_pass_on_their_new_host,
+    t_no_address_is_both_allowed_and_refused,
     t_no_refused_address_is_ever_suggested,
     t_a_missing_or_unparseable_endpoint_is_refused,
     t_an_env_var_cannot_smuggle_a_closed_endpoint,
