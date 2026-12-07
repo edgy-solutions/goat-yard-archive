@@ -158,7 +158,8 @@ check("endpoint_id never returns blank", endpoint_id("10.0.0.9:11434").startswit
 # ---------------------------------------------------------------- the .169 retirement, 2026-12-06
 # THE BORN ASSERTION of this change.  Commit a817c76 refuses 192.168.1.169 by name and the lane
 # that wrote it reports that as Chris's ruling; see the .169 paragraph in run_header.py for why
-# that cannot be authenticated from inside this repo, and why the removal does not depend on it.
+# that cannot be authenticated from inside this repo -- specifically, that an agent wrote it is
+# establishable and whose words it reports is not -- and why the removal does not depend on it.
 # What this test pins is the consequence either way: until it existed, run_header would stamp the
 # authoritative letter "C" onto whatever answers at a disputed address, while an address with a
 # better claim to the letter got UNREGISTERED -- the two tables disagreeing in the dangerous

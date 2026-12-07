@@ -86,8 +86,27 @@ REF = "C:/Users/cnogr/git/gpu-servers.md"
 #           - every commit on this machine, this lane's included, is authored "Chris Nogradi
 #             <cnogradi@gmail.com>", because that is the machine's git identity.  The author
 #             field therefore identifies the machine and not the author, and a817c76 carries no
-#             signature (`%G?` is N; no signing is configured).  So the commit cannot be told
-#             apart from a relay of a ruling, and its own author has since said it IS one.
+#             signature (`%G?` is N; no signing is configured).
+#           - the commit body DOES carry one authorship channel, and an earlier version of this
+#             paragraph left it out: line 96 of a817c76 is `Co-Authored-By: Claude Opus 5`.
+#             That is positive evidence the commit is agent-written, so it CORROBORATES the
+#             conclusion here rather than weakening it -- it was the second refutation of
+#             "Chris's own artifact" and it was sitting in the body I had already read.  What it
+#             cannot do is discriminate WITHIN the current regime.  Measured on origin/main:
+#             168 of 615 commits carry the trailer, the newest one without it is 6f34c9d
+#             (2026-07-07), and in the 150 commits since then it is on 150 of 150 -- including
+#             this lane's own.  So it marks the ambient condition of every recent commit, not
+#             anything about this one, and its ABSENCE would be uninformative at best
+#             (0 instances to calibrate against) and misleading at worst, since an agent that
+#             omitted it would read as a human.  A one-directional signal.
+#             So, precisely: a lane can tell that an agent wrote a commit, and cannot tell whose
+#             words it reports.  The second half is the half this table needs, and a817c76's own
+#             author has since said it reports a ruling rather than being one.
+#             SIGNING WOULD NOT FIX THE SECOND HALF, and asking for it would make things worse:
+#             this machine's git identity is Chris's, so signing with its key would make
+#             agent-written commits MORE convincingly his, not less.  What the second half needs
+#             is a channel outside the commit stream -- the register, or Chris directly -- which
+#             is exactly what the .213 paragraph below requires.
 #           - gpu-servers.md -- the register cited as REF at the top of this file, and the thing
 #             ENDPOINT_IDS is transcribed FROM -- still lists C at .169:11434 and D at
 #             .169:11435, and was last modified 2026-11-22, which is BEFORE the claimed move.
