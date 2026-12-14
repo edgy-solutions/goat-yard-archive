@@ -448,6 +448,225 @@ def urls_by_arm(arms, mode, stub_url):
     base = stub_url.split("/v1/", 1)[0]
     return dict((a, base + ("/v1/messages" if route_of(a)["wire"] == "messages"
                             else "/v1/chat/completions")) for a in arms)
+
+
+# ------------------------------------------------------------------- the tier lock (--lock / --arms)
+#: Chris, answer to Lane B's second report, item 1 (2026-12-13): "Add --lock/--arms to the
+#: localizer; no separate driver.  The pre-call price check reads every arm's price from the lock and
+#: refuses an arm with no price.  No model call in this work."
+#:
+#: A TIER LOCK IS READ, NEVER TRANSCRIBED.  The arms, their prices, the cap, the call count, the
+#: ceiling and the 39 crop hashes all come out of the lock named on the command line, and `--arms`
+#: must repeat the lock's arms EXACTLY, in order: the command line is the operator's statement of
+#: what they think they are running, and the lock is what was approved, so a disagreement is a
+#: refusal and never a merge.  Arms reach the messages route ONLY through `admit_tier_arms`, which
+#: runs every gate first and rebinds the route set last, so a refused lock leaves the route table
+#: exactly as it was.
+TIER_LOCK_KIND = "tier_comparison_lock"
+TIER_SCHEMA = "tierlock/2"
+TIER_SUPERSEDES = "266c96b78e794675"
+TIER_N_ARMS = 3
+
+#: Per-token list price of every arm admitted so far.  The Messages API returns no cost, so the cost
+#: of a reply is computed from these (see ANTHROPIC_LIST_PRICE); an arm with no entry here has no
+#: computable cost and is refused at the parse, not priced at another arm's rate.
+ARM_PRICES = {ANTHROPIC_ARM: dict(ANTHROPIC_LIST_PRICE)}
+
+
+def price_of(arm):
+    if arm not in ARM_PRICES:
+        raise UnknownArmError("arm %r has no registered price.  Refused, not priced at another "
+                              "arm's rate." % (arm,))
+    return ARM_PRICES[arm]
+
+
+def load_tier_lock(path):
+    u"""GATE T0: the tier lock recomputes, under the standard hash rule, to the self_sha16 it carries
+    AND to the sha16 in its own file name; it is a tier lock of the schema this sender reads; and it
+    supersedes the signed 39-crop lock that still carried a key-file path."""
+    p = Path(path)
+    chk(p.is_file(), "GATE T0: the tier lock %s is not on disk" % p.name)
+    rec = json.loads(p.read_text(encoding="utf-8"))
+    claim = rec.get("self_sha16")
+    body = dict((k, v) for k, v in rec.items() if k != "self_sha16")
+    got = sha16(body)
+    chk(got == claim, "GATE T0: %s recomputes to %s and claims %r -- the lock has been edited"
+        % (p.name, got, claim))
+    chk(isinstance(claim, str) and claim in p.name,
+        "GATE T0: %s does not carry its own sha16 %r in its name" % (p.name, claim))
+    chk(rec.get("kind") == TIER_LOCK_KIND and rec.get("sender_schema") == TIER_SCHEMA,
+        "GATE T0: %s is kind %r schema %r; this sender reads %r schema %r"
+        % (p.name, rec.get("kind"), rec.get("sender_schema"), TIER_LOCK_KIND, TIER_SCHEMA))
+    chk((rec.get("supersedes") or {}).get("its_sha16") == TIER_SUPERSEDES,
+        "GATE T0: %s does not supersede %s" % (p.name, TIER_SUPERSEDES))
+    return rec
+
+
+def parse_arms_arg(text):
+    arms = [x.strip() for x in (text or "").split(",")]
+    chk(all(arms), "--arms %r has an empty name in it" % (text,))
+    return arms
+
+
+def gate_tier_arms(lock, cli_arms):
+    u"""GATE T1: `--arms` equals the lock's arms exactly; three distinct ids on the messages wire."""
+    r = lock["run"]
+    arms = list(r["arms"])
+    chk(list(cli_arms) == arms,
+        "GATE T1: --arms says %r and the lock registers %r.  Refused, not merged: the command line "
+        "is what the operator thinks is running and the lock is what was approved." % (list(cli_arms), arms))
+    chk(len(arms) == TIER_N_ARMS and len(set(arms)) == TIER_N_ARMS,
+        "GATE T1: a tier lock registers %d distinct arms; this one registers %r" % (TIER_N_ARMS, arms))
+    chk(all(isinstance(a, str) and ":batch" not in a for a in arms), "GATE T1: a :batch arm: %r" % arms)
+    chk(r.get("wire") == "messages", "GATE T1: the lock's wire is %r, not messages" % r.get("wire"))
+    chk(not (set(arms) & CHAT_ARMS), "GATE T1: %r is already registered on the chat route"
+        % sorted(set(arms) & CHAT_ARMS))
+    return arms
+
+
+def _usd(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0
+
+
+def gate_tier_prices(lock, arms):
+    u"""GATE T2, the pre-call price check: every arm's price is READ FROM THE LOCK, and an arm with no
+    price is refused.  A priced arm the run does not send is refused too -- a card that does not match
+    the arms is a lock written for another run.  The opus price must equal the module's, or there are
+    two numbers for one price and a reply would be costed by whichever was consulted."""
+    card = lock["cost"]["list_prices_usd_per_mtok"]
+    out = {}
+    for arm in arms:
+        e = card.get(arm)
+        chk(isinstance(e, dict) and _usd(e.get("in")) and _usd(e.get("out")),
+            "GATE T2: arm %r has no price in the lock (%r).  Refused before any call." % (arm, e))
+        out[arm] = {"prompt_usd_per_token": e["in"] / 1e6, "completion_usd_per_token": e["out"] / 1e6}
+    chk(sorted(card) == sorted(arms), "GATE T2: the lock prices %r and sends %r" % (sorted(card), arms))
+    if ANTHROPIC_ARM in out:
+        chk(all(abs(out[ANTHROPIC_ARM][k] - ANTHROPIC_LIST_PRICE[k]) < 1e-15 for k in ANTHROPIC_LIST_PRICE),
+            "GATE T2: the lock prices %s at %r and this module at %r" % (ANTHROPIC_ARM,
+                                                                        out[ANTHROPIC_ARM], ANTHROPIC_LIST_PRICE))
+    return out
+
+
+def tier_ceiling(lock, arms, prices):
+    u"""GATE T3: the ceiling is the ARITHMETIC of the registered parameters, recomputed here, and the
+    registered ceiling must not be below it.  The signed 39-crop lock registered $1.47 over a basis
+    that sums to $1.471681; this gate refuses that lock, which is the point of recomputing.
+
+    Per arm: calls_per_arm x cap x output price, plus the input tokens measured over the 39 x the
+    registered headroom x input price.  Then the budget: spend to date + this ceiling <= the total
+    allowed, and the remaining figure the lock states is that difference."""
+    r, c = lock["run"], lock["cost"]
+    n, cap = int(r["calls_per_arm"]), int(r["max_tokens"])
+    tin, head = int(c["input_tokens_measured"]), float(c["input_headroom"])
+    chk(n * len(arms) == int(r["calls"]), "GATE T3: %d calls per arm x %d arms is not the %r calls registered"
+        % (n, len(arms), r["calls"]))
+    per = dict((a, n * cap * prices[a]["completion_usd_per_token"]
+                + tin * head * prices[a]["prompt_usd_per_token"]) for a in arms)
+    total = sum(per.values())
+    reg = float(c["ceiling_usd"])
+    chk(total <= reg + 1e-9,
+        "GATE T3: the recomputed ceiling is $%.6f and the lock registers $%.4f.  A ceiling below its "
+        "own arithmetic bounds nothing." % (total, reg))
+    reg_per = c["per_arm_ceiling_usd"]
+    chk(sorted(reg_per) == sorted(arms) and all(abs(reg_per[a] - round(per[a], 6)) < 1e-6 for a in arms),
+        "GATE T3: per-arm ceilings registered %r, recomputed %r"
+        % (reg_per, dict((a, round(per[a], 6)) for a in arms)))
+    spent, allowed = float(c["spend_to_date_usd"]), float(c["allowed_total_usd"])
+    chk(abs(float(c["remaining_usd"]) - (allowed - spent)) < 1e-6,
+        "GATE T3: the lock says $%r remains; $%.6f allowed - $%.6f spent is $%.6f"
+        % (c["remaining_usd"], allowed, spent, allowed - spent))
+    chk(spent + reg <= allowed + 1e-9,
+        "GATE T3: $%.6f spent + a $%.4f ceiling exceeds the $%.2f allowed" % (spent, reg, allowed))
+    return {"per_arm_usd": dict((a, round(per[a], 6)) for a in arms), "recomputed_usd": round(total, 6),
+            "ceiling_usd_registered": reg, "spend_to_date_usd": spent, "allowed_total_usd": allowed,
+            "expected_usd": float(c["expected_usd"])}
+
+
+def gate_tier_held_fixed(lock):
+    u"""GATE T4: the terms held fixed across arms are the ones this module sends."""
+    r = lock["run"]
+    chk(int(r["max_tokens"]) == LOCK.MAX_TOKENS_PINNED,
+        "GATE T4: the lock's cap is %r and the module pins %d" % (r["max_tokens"], LOCK.MAX_TOKENS_PINNED))
+    chk(r.get("effort") == REQUESTED_EFFORT, "GATE T4: the lock's effort is %r and this module sends %r"
+        % (r.get("effort"), REQUESTED_EFFORT))
+    chk(list(r.get("channels") or []) == ["bare"] and int(r.get("draws_per_item", 0)) == 1,
+        "GATE T4: channels %r, draws %r" % (r.get("channels"), r.get("draws_per_item")))
+    got = sha16_bytes(PROMPT.encode("utf-8"))
+    chk(r.get("prompt_sha16") == got, "GATE T4: the lock's prompt is %r and this module's is %s"
+        % (r.get("prompt_sha16"), got))
+
+
+def admit_tier_arms(lock, cli_arms):
+    u"""Every gate first, then the route table and the price table are rebound, together.  A lock any
+    gate refuses leaves both tables untouched."""
+    global MESSAGES_ARMS, ARM_PRICES
+    arms = gate_tier_arms(lock, cli_arms)
+    prices = gate_tier_prices(lock, arms)
+    cost = tier_ceiling(lock, arms, prices)
+    gate_tier_held_fixed(lock)
+    new_msgs = MESSAGES_ARMS | frozenset(arms)
+    chk(not (new_msgs & CHAT_ARMS), "an arm is registered on two routes")
+    MESSAGES_ARMS = new_msgs
+    ARM_PRICES = dict(ARM_PRICES)
+    ARM_PRICES.update(prices)
+    return {"arms": arms, "cap": int(lock["run"]["max_tokens"]), "cost": cost}
+
+
+def gate_tier_population(lock, rows_all, crop_dir):
+    u"""GATE T5: the lock's crops are a strict subset of the approved population, the held spans are
+    not among them, sent + held is the whole approved population, and every crop's bytes on disk hash
+    to the sha16 the lock registers.  The signed lock: "abort the RUN -- not the call -- on any
+    mismatch", so this runs over all of them before the first payload is built."""
+    pop = lock["population"]
+    crops = pop["crops"]
+    ids = [c["span_id"] for c in crops]
+    chk(len(ids) == len(set(ids)) == int(pop["n_crops"]) == int(lock["run"]["calls_per_arm"]),
+        "GATE T5: %d crops, %d distinct, n_crops %r, calls per arm %r"
+        % (len(ids), len(set(ids)), pop["n_crops"], lock["run"]["calls_per_arm"]))
+    held = set(pop["held_and_therefore_NOT_sent"])
+    chk(not (held & set(ids)), "GATE T5: held spans in the sent list: %r" % sorted(held & set(ids)))
+    by = dict((r["span_id"], r) for r in rows_all)
+    chk(set(ids) <= set(by), "GATE T5: not in the approved population: %r" % sorted(set(ids) - set(by)))
+    chk(set(ids) | held == set(by), "GATE T5: sent + held is not the approved population (%r)"
+        % sorted(set(by) ^ (set(ids) | held)))
+    bad = []
+    for c in crops:
+        r = by[c["span_id"]]
+        src = Path(crop_dir) / r["crop_file"]
+        got = S.stream_sha16(src) if src.is_file() else None
+        if r["crop_file"] != c.get("crop_file") or got != c["crop_sha16_sent"]:
+            bad.append((c["span_id"], r["crop_file"], got, c["crop_sha16_sent"]))
+    chk(not bad, "GATE T5: %d crop(s) are not the bytes the lock registers -- the RUN aborts: %r"
+        % (len(bad), bad))
+    order = dict((i, k) for k, i in enumerate(ids))
+    return sorted((by[i] for i in ids), key=lambda r: order[r["span_id"]])
+
+
+def tier_dry_run(lock_path, arms_text):
+    u"""The tier path, dry only.  Nothing is sent and nothing is written."""
+    lock = load_tier_lock(lock_path)
+    adm = admit_tier_arms(lock, parse_arms_arg(arms_text))
+    leaks = shared_path_leaks()
+    chk(not leaks, "%d path constant(s) still point into the shared checkout" % len(leaks))
+    rows = gate_tier_population(lock, population_rows(), CROPS)
+    chk(not SB.intersects(r["page_file"] for r in rows), "GATE T6: a sealed page is in the tier population")
+    payloads = build_payloads(rows, adm["arms"], CROPS, None, adm["cap"], ())
+    chk(len(payloads) == int(lock["run"]["calls"]), "GATE T6: %d payloads, %r calls registered"
+        % (len(payloads), lock["run"]["calls"]))
+    pid = payload_identity(payloads)
+    print("Lane B / session 93be4b96 -- localizer tier comparison, DRY RUN")
+    print("  FILE pages throughout (printed = file - 88)")
+    print("  lock            %s (self_sha16 %s)" % (Path(lock_path).name, lock["self_sha16"]))
+    print("  arms            %s, messages wire, bare, cap %d" % (", ".join(adm["arms"]), adm["cap"]))
+    print("  population      %d crops, every hash equal to the lock's" % len(rows))
+    print("  ceiling         registered $%.4f, recomputed $%.6f; spent $%.6f of $%.2f"
+          % (adm["cost"]["ceiling_usd_registered"], adm["cost"]["recomputed_usd"],
+             adm["cost"]["spend_to_date_usd"], adm["cost"]["allowed_total_usd"]))
+    print("  calls           %d; payload identity %s" % (len(payloads), pid))
+    print("  pre-call checks %d" % CHECKS)
+    print("DRY RUN: nothing was sent and nothing was written.")
+    return 0
 FORBIDDEN_HOSTS = S.FORBIDDEN_HOSTS          # one list, and now ONE SOURCE: score45_run
 # derives it from pipeline/common/endpoint_guard.py (2026-11-29) instead of transcribing it.
 # Still the same three hosts -- the closed pair by the shared table, the local endpoint by its
@@ -1515,8 +1734,8 @@ def parse_api_response(arm, d):
                 "finish_reason": d.get("stop_reason"), "stop_reason": d.get("stop_reason"),
                 "usage": u, "reply_top_level_keys": sorted(d), "provider": None,
                 "model_returned": d.get("model"), "gen_id": d.get("id"),
-                "cost_usd": (n_in * ANTHROPIC_LIST_PRICE["prompt_usd_per_token"]
-                             + n_out * ANTHROPIC_LIST_PRICE["completion_usd_per_token"])
+                "cost_usd": (n_in * price_of(arm)["prompt_usd_per_token"]
+                             + n_out * price_of(arm)["completion_usd_per_token"])
                 if priced else None}
     u = d.get("usage") or {}
     return {"raw": (d["choices"][0]["message"].get("content") or "").strip(),
@@ -3222,11 +3441,26 @@ def main():
                     help="continue the attempt whose replies are in this run's journal: calls "
                          "already ANSWERED are not sent again.  Refused if the journal holds no "
                          "answer, and REQUIRED if it holds one.")
+    ap.add_argument("--lock", default=None,
+                    help="a tier lock (kind %s, schema %s); requires --arms; --dry-run only"
+                         % (TIER_LOCK_KIND, TIER_SCHEMA))
+    ap.add_argument("--arms", default=None,
+                    help="with --lock: the lock's arms, comma-separated, exactly and in order")
     a = ap.parse_args()
     modes = [m for m in ("self_test", "dry_run", "stub_run", "send") if getattr(a, m)]
     if len(modes) != 1:
         print("pick exactly one of --self-test / --dry-run / --stub-run / --send")
         return 2
+    if (a.lock is None) != (a.arms is None):
+        print("REFUSED: --lock and --arms go together.  The lock is what was approved; --arms is "
+              "the operator's statement of it, and one without the other checks nothing.")
+        return 2
+    if a.lock is not None:
+        if not a.dry_run:
+            print("REFUSED: --lock is wired through --dry-run only.  A tier send needs a dry run "
+                  "under the re-rooted data first, and Chris's approval of the lock by its digest.")
+            return 2
+        return tier_dry_run(a.lock, a.arms)
 
     if a.self_test:
         n = self_test()
