@@ -299,6 +299,26 @@ for _u in _gp.MUST_ALLOW:
 # pipeline/common/endpoint_guard.py (line 70) -- the copy the ruling retires.  So the retired
 # table is in the import graph of every Lane B run that writes a header.  The shim is in NEITHER
 # lane's write list, so Lane B does not repoint it unilaterally; the finding goes to Chris.
+# THE DETECTOR MUST BE ABLE TO SEE (added 2026-12-13, session 93be4b96).  On Linux the check
+# below passed while the retired copy WAS loaded, because RETIRED_COPY was a laptop literal that
+# named no file here: a probe that misses passes on nothing.  Two liveness checks now stand in
+# front of it, so a blind detector FAILS instead of passing:
+#   (a) the path it watches is a file that exists, in this tree;
+#   (b) a planted module whose __file__ is that path is refused (positive control).
+check("LIVENESS: RETIRED_COPY names a file that exists here",
+      os.path.isfile(_gp.RETIRED_COPY), _gp.RETIRED_COPY)
+_plant = type(sys)("_laneB_planted_retired_copy")
+_plant.__file__ = _gp.RETIRED_COPY
+sys.modules[_plant.__name__] = _plant
+try:
+    try:
+        _gp.assert_retired_copy_not_loaded()
+        check("LIVENESS: a planted module at RETIRED_COPY is refused", False, "not refused")
+    except _gp.GuardPinError as exc:
+        check("LIVENESS: a planted module at RETIRED_COPY is refused",
+              _plant.__name__ in str(exc), str(exc)[:200])
+finally:
+    del sys.modules[_plant.__name__]
 try:
     _gp.assert_retired_copy_not_loaded()
     check("the retired branch copy is not imported in this process", True)

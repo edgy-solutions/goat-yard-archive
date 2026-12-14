@@ -60,7 +60,13 @@ DEFAULT_CHECKOUT = "C:/Users/cnogr/git/gya-guard-a817c76"
 CHECKOUT_ENV = "LANEB_GUARD_CHECKOUT"
 
 # The copy this ruling retires.  Named so the refusal can say which file it is refusing.
-RETIRED_COPY = "C:/Users/cnogr/git/goatyard-laneB/pipeline/common/endpoint_guard.py"
+# DERIVED from this module's own location (roots candidate R2, 2026-12-13), never written as a
+# path: it is `pipeline/common/endpoint_guard.py` in the SAME tree as this file.  The laptop's
+# literal `C:/Users/.../goatyard-laneB/...` named that same file on the laptop, but on Linux
+# `os.path.abspath` of it became `<cwd>/C:/Users/...`, which equals no module's `__file__` -- so
+# assert_retired_copy_not_loaded() compared against nothing and passed while the copy WAS loaded.
+RETIRED_COPY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "common", "endpoint_guard.py")
 
 MODULE_NAME = "laneB_pinned_endpoint_guard"
 
