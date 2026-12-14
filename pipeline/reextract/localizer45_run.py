@@ -379,15 +379,38 @@ def _hostport(url):
     return "%s:%s" % (pu.hostname, pu.port or (443 if url.startswith("https") else 80))
 
 
+#: THE ROUTE TABLE IS A MEMBERSHIP TABLE, AND IT IS CLOSED (Lane B, 2026-12-13).  It was an equality
+#: test against one literal with a fall-through: any arm that was not `ANTHROPIC_ARM` was sent to
+#: OpenRouter.  Handed `claude-sonnet-5-5`, the sender would have re-routed it to another vendor and
+#: nothing in the output would have said so -- fatal to a tier comparison, whose whole content is
+#: that the arms differ only in the model id.  Each arm a lock has registered is now named here, by
+#: route, and an arm in neither set is REFUSED.  The sets hold exactly the arms of the lock in force
+#: (07f354144286024d); a new arm is added by a change that a reader can see, never by default.
+#: Not `chk`: a refusal here moves no pinned check count, and it is a distinct type so no handler
+#: written for a gate's AssertionError can swallow it.
+MESSAGES_ARMS = frozenset({ANTHROPIC_ARM})
+CHAT_ARMS = frozenset({"qwen/qwen3.7-plus"})
+assert not (MESSAGES_ARMS & CHAT_ARMS), "an arm is registered on two routes"
+
+
+class UnknownArmError(Exception):
+    u"""An arm no route registers.  Raised, never routed."""
+
+
 def route_of(arm):
     u"""Where an arm is SENT in a paid run, and in what wire format.  Never consulted for a stub run's
     URL (`urls_by_arm` does that) -- but the WIRE comes from here in every mode, because the stub
     must receive the same body shape the paid run will send or it rehearses nothing."""
-    if arm == ANTHROPIC_ARM:
+    if arm in MESSAGES_ARMS:
         return {"wire": "messages", "url": ANTHROPIC_URL, "host": ANTHROPIC_HOST,
                 "hostport": _hostport(ANTHROPIC_URL), "model": arm}
-    return {"wire": "chat", "url": H.URL, "host": urlparse(H.URL).hostname,
-            "hostport": _hostport(H.URL), "model": arm}
+    if arm in CHAT_ARMS:
+        return {"wire": "chat", "url": H.URL, "host": urlparse(H.URL).hostname,
+                "hostport": _hostport(H.URL), "model": arm}
+    raise UnknownArmError(
+        "arm %r is registered on no route (messages: %s; chat: %s).  Refused, not re-routed: an "
+        "arm sent to a route its lock did not name measures a different thing under the same name."
+        % (arm, sorted(MESSAGES_ARMS), sorted(CHAT_ARMS)))
 
 
 def urls_by_arm(arms, mode, stub_url):
