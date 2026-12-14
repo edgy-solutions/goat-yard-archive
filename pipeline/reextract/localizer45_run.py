@@ -362,8 +362,34 @@ ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_HOST = "api.anthropic.com"
 OPENROUTER_HOST = "openrouter.ai"
 ANTHROPIC_ARM = "claude-opus-5-5"
-ANTHROPIC_KEY_FILE_DEFAULT = r"C:\Users\cnogr\.gya\claud_gya.key"
-ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
+#: THE ANTHROPIC KEY FILE IS NAMED BY ONE ENVIRONMENT VARIABLE, AND BY NOTHING ELSE (Chris,
+#: 2026-12-13, item 2).  There is no default path, no command-line path, and no key-in-the-
+#: environment fallback: one source, which Chris sets himself.  Unset, or naming no file, or naming
+#: an empty file -> a --send run refuses before any call.  The PATH is never printed and never
+#: recorded; the run header says only that a key file was read and names this variable.
+ANTHROPIC_KEY_FILE_ENV = "GYA_ANTHROPIC_KEY_FILE"
+
+
+class KeyFileError(Exception):
+    u"""The Anthropic key file could not be read.  The message never carries the path."""
+
+
+def read_anthropic_key(environ=None):
+    u"""The key, read from the file the environment variable names.  Raises KeyFileError, whose
+    message names the VARIABLE and never its value, so a refusal cannot leak the path either."""
+    env = os.environ if environ is None else environ
+    p = env.get(ANTHROPIC_KEY_FILE_ENV)
+    if not p:
+        raise KeyFileError("no Anthropic key: %s is unset.  It names the key file; Chris sets it."
+                           % ANTHROPIC_KEY_FILE_ENV)
+    if not os.path.isfile(p):
+        raise KeyFileError("no Anthropic key: the file %s names does not exist (path withheld)"
+                           % ANTHROPIC_KEY_FILE_ENV)
+    k = Path(p).read_text(encoding="utf-8").strip()
+    if not k:
+        raise KeyFileError("no Anthropic key: the file %s names is empty (path withheld)"
+                           % ANTHROPIC_KEY_FILE_ENV)
+    return k
 # Read from the bundled claude-api skill, curl/examples.md (every example sends this header).
 ANTHROPIC_VERSION = "2026-10-21"
 # Anthropic list price for claude-opus-5-5 ($4 / $20 per MTok).  The Messages API returns NO cost
@@ -3188,9 +3214,6 @@ def main():
     ap.add_argument("--keep", action="store_true",
                     help="--stub-run: leave the artifacts on disk (default: verify, then remove, "
                          "so a wiring test does not leave data in the audits directory)")
-    ap.add_argument("--anthropic-key-file", default=ANTHROPIC_KEY_FILE_DEFAULT,
-                    help="--send: file holding the Anthropic key (env %s wins if set).  Read only "
-                         "in --send mode, so a dry run still reads no key." % ANTHROPIC_KEY_ENV)
     ap.add_argument("--send", action="store_true", help="the real paid run")
     ap.add_argument("--expect-checks", type=int, default=None,
                     help="required for --send: the pre-call check count a free --dry-run pinned")
@@ -3274,9 +3297,13 @@ def main():
                                                     a.expect_payload_digest))
         key = os.environ.get(H.KEY_ENV)
         chk(bool(key), "%s is not set" % H.KEY_ENV)
-        akey = os.environ.get(ANTHROPIC_KEY_ENV) or             Path(a.anthropic_key_file).read_text(encoding="utf-8").strip()
-        chk(bool(akey), "no Anthropic key: %s is unset and %s is empty"
-            % (ANTHROPIC_KEY_ENV, a.anthropic_key_file))
+        try:
+            akey = read_anthropic_key()
+        except KeyFileError as e:
+            akey, _kerr = "", str(e)
+        else:
+            _kerr = ""
+        chk(bool(akey), _kerr or "no Anthropic key")
         keys = {"messages": akey, "chat": key}
         # GATED HERE, not at the write.  The write is post-spend: a paid run would pay in
         # full and then be refused for an argument that was already wrong at parse time.
@@ -3433,6 +3460,12 @@ def main():
         "disclosure": facts["disclosure"], "sitting2": facts["sitting2"],
         "cost": facts["cost"],
         "cost_usd_total": round(sum(costs), 6) if costs else None,
+        # Chris, 2026-12-13: the record says a key file was read and names the variable, never the
+        # path.  A stub run reads no key file, and says so.
+        "anthropic_key": ({"read_from": "a key file", "named_by_env": ANTHROPIC_KEY_FILE_ENV,
+                           "path_recorded": False} if a.send else
+                          {"read_from": "nothing (stub key)", "named_by_env": None,
+                           "path_recorded": False}),
         "endpoint": endpoint,
         "wall_clock_s": round(wall, 1),
         "retries_total": sum(r["retries"] for r in recs),
