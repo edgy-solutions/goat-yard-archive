@@ -3155,7 +3155,7 @@ def self_test():
                                   "paths": list(paths)}}
     _s = _st([])
     _e = _st(["?? reextract_vol1/audits/%s" % _JN])
-    _v = gate_clean_run(_s, _e, "send", own_outputs=[Path("/x/audits") / _JN])
+    _v = gate_clean_run(_s, _e, "send", own_outputs=[Path("C:/x/audits") / _JN])
     chk(_v["identical"] and _v["clean_at_both_ends"] and not _v["provisional"],
         "a tree that moved ONLY by this run's own journal came out provisional, so a paid run "
         "could never be clean however still the tree was held")

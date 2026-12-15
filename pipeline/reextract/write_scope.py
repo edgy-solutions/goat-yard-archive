@@ -24,8 +24,8 @@ import os
 import subprocess
 import pathlib
 
-GIT = pathlib.Path("C:/Users/cnogr/git")
-LANE_B = GIT / "goatyard-laneB"
+LANE_B = pathlib.Path("C:/Users/cnogr/git/goatyard-laneB")
+GIT = LANE_B.parent  # the folder holding the lanes' trees (paths setting: this root has no key of its own)
 AUDITS = pathlib.Path("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits")
 ALLOWED = (LANE_B, AUDITS)
 
@@ -110,7 +110,7 @@ if __name__ == "__main__":
         ("a path reaching another tree through `..` is refused",
          lambda: assert_inside(LANE_B / "../goatyard-laneA2/x.html"), False),
         ("a path outside the git directory altogether is refused",
-         lambda: assert_inside(pathlib.Path("C:/tmp/x.html")), False),
+         lambda: assert_inside(pathlib.Path("/tmp/x.html")), False),
         # Liveness: a refusal that refused everything would pass every case above but the first two.
         ("the audits root itself is inside itself", lambda: assert_inside(AUDITS), True),
     ]
