@@ -20,8 +20,13 @@ a crash elsewhere cannot pass as a refusal):
       the route and price tables unchanged; an admitted haiku reply is costed at haiku's price.
   T5  the crops are a subset of the approved population, held spans are not sent, sent + held is
       the population, and every crop's bytes hash to the lock's sha16.
-  MAIN  through the entry point: --lock without --arms, and --lock with --send, are refused before
-      anything else; a mismatched --arms is refused by T1.
+  MAIN  through the entry point: --lock without --arms is refused before anything else; a
+      mismatched --arms is refused by T1.  --lock with --send now enters the tier path (it was
+      refused outright as "--dry-run only" before the send path was built) and is refused by
+      GATE T5, BY NAME.  PRECONDITION: the fixture lock (mk_lock) lists no crops while it registers
+      n_crops 39, so T5's count check refuses it.  That refusal comes before P1..P5 and
+      before any route is resolved; the full precondition order of a send, with a socket block,
+      is test_localizer45_tiersend.py part d, not this check.
 WHAT IS NOT ASSERTED: a whole tier dry run.  It reads the approved sheets through the data root,
 which cannot resolve on this machine until job 1 re-roots it.  No model call is made by anything here.
 
@@ -42,7 +47,7 @@ from pathlib import Path
 
 import localizer45_run as L
 
-EXPECTED = 37
+EXPECTED = 38
 N = 0
 FAILS = []
 
@@ -91,6 +96,9 @@ def mk_lock():
                 "calls_per_arm": 39, "calls": 117,
                 "prompt_sha16": sha16(L.PROMPT.encode("utf-8"))},
         "population": {"n_crops": 39, "crops": [], "held_and_therefore_NOT_sent": []},
+        "outputs": {"replies_dir_in_dv": "reextract_vol1/audits/TIER39_fixture",
+                    "large_files_dir": "@data/tier39_fixture", "segments": list(ARMS),
+                    "commit_rule": "commit the journal to the private repo by path after each segment"},
         "cost": {"list_prices_usd_per_mtok": {OPUS: {"in": 4.0, "out": 20.0},
                                               SONNET: {"in": 2.0, "out": 10.0},
                                               HAIKU: {"in": 0.1, "out": 0.5}},
@@ -142,6 +150,9 @@ check("T0 refuses a name without its sha16",
       refused("in its name", L.load_tier_lock, write_lock(D, good, name_sha=False)))
 check("T0 refuses another schema",
       refused("this sender reads", L.load_tier_lock, write_lock(D, with_(good, ["sender_schema"], "tierlock/1"))))
+
+check("T0 refuses a tierlock/2 lock (no outputs block): this sender reads /3",
+      refused("this sender reads", L.load_tier_lock, write_lock(D, with_(good, ["sender_schema"], "tierlock/2"))))
 
 # ---- T1
 check("ADMIT T1: --arms equal to the lock", L.gate_tier_arms(good, list(ARMS)) == ARMS)
@@ -280,8 +291,9 @@ def run_main(argv):
 _rc, _out = run_main(["--dry-run", "--lock", str(gp)])
 check("MAIN: --lock without --arms is refused", _rc == 2 and "go together" in _out, repr((_rc, _out[:120])))
 _rc, _out = run_main(["--send", "--lock", str(gp), "--arms", ",".join(ARMS)])
-check("MAIN: --lock with --send is refused before anything else",
-      _rc == 2 and "--dry-run only" in _out, repr((_rc, _out[:120])))
+check("MAIN: --send --lock on the fixture is refused inside the tier path by GATE T5 (the fixture "
+      "lists 0 crops and registers 39), before P1..P5 and any route",
+      isinstance(_rc, str) and _rc.startswith("AssertionError: GATE T5: 0 crops"), repr((_rc, _out[:120])))
 _rc, _out = run_main(["--dry-run", "--lock", str(gp), "--arms", ",".join([SONNET, OPUS, HAIKU])])
 check("MAIN: a reordered --arms is refused by T1 through the entry point",
       isinstance(_rc, str) and "GATE T1" in _rc, repr(_rc)[:200])

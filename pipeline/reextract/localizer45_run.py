@@ -50,6 +50,7 @@ _prs = _ilu.spec_from_file_location('paths_reader', next(d for d in _pl.Path(__f
 _prm = _ilu.module_from_spec(_prs); _prs.loader.exec_module(_prm); _R = _prm.for_file(__file__)
 import argparse
 import base64
+import hashlib
 import io
 import json
 import os
@@ -71,6 +72,7 @@ sys.path.insert(0, str(HERE))
 import httpx  # noqa: E402
 
 import hebrew_aperture_diag as diag  # noqa: E402
+import guard_pin  # noqa: E402
 import hebrew_frontier_or as H  # noqa: E402
 import localizer45_lock as LOCK  # noqa: E402
 import score45_run as S  # noqa: E402
@@ -466,7 +468,7 @@ def urls_by_arm(arms, mode, stub_url):
 #: runs every gate first and rebinds the route set last, so a refused lock leaves the route table
 #: exactly as it was.
 TIER_LOCK_KIND = "tier_comparison_lock"
-TIER_SCHEMA = "tierlock/2"
+TIER_SCHEMA = "tierlock/3"
 TIER_SUPERSEDES = "266c96b78e794675"
 TIER_N_ARMS = 3
 
@@ -646,10 +648,143 @@ def gate_tier_population(lock, rows_all, crop_dir):
     return sorted((by[i] for i in ids), key=lambda r: order[r["span_id"]])
 
 
-def tier_dry_run(lock_path, arms_text):
-    u"""The tier path, dry only.  Nothing is sent and nothing is written."""
+#: GATE T7 and the tier send path (Lane B / session 93be4b96, spec tier_send_spec_20261215).
+#: BUILT FOR REVIEW AND NEVER USED: no model call has been made through any line below.  A real
+#: `--send` refuses today: the signed tier lock is tierlock/2 and T0 refuses it, and under a
+#: tierlock/3 lock it refuses at P1, because score45_run loads the retired guard copy into this
+#: process (see `tier_precall`).
+TIER_SESSION = "93be4b96"
+TIER_RUN_KIND = "localizer_tier_run"
+TIER_APPROVAL_KIND = "tier_run_approval"
+TIER_APPROVES = ("lock_digest", "hosted_service_for_this_run")
+TIER_JOURNAL_PREFIX = "JOURNAL_tier39_"
+TIER_RECORD_PREFIX = "TIERRUN_keyless39_"
+TIER_SEGMENT_EXIT = 4
+TIER_ROUTE_APPROVAL = "docs/approvals/2026-11-30-anthropic-hosted-arms-laneA2-laneB.md"
+PUB_ROOT = next(d for d in HERE.parents if (d / ".git").exists())
+
+
+def _dv_rel_ok(rel):
+    u"""A dv-relative POSIX path: a string, no backslash, no leading slash, no drive letter, no `..`,
+    no empty or `.` component."""
+    return (isinstance(rel, str) and rel != "" and "\\" not in rel and not rel.startswith("/")
+            and not re.match(r"^[A-Za-z]:", rel)
+            and all(c not in ("", ".", "..") for c in rel.split("/")))
+
+
+def gate_tier_outputs(lock, arms):
+    u"""GATE T7, in EVERY mode: where the replies go is a statement the lock makes, and it is checked
+    before anything else about the run is believed.  Returns the resolved replies directory."""
+    o = lock.get("outputs")
+    chk(isinstance(o, dict), "GATE T7: the lock has no `outputs` object (a tierlock/3 lock carries one)")
+    rel = o.get("replies_dir_in_dv")
+    chk(_dv_rel_ok(rel), "GATE T7: replies_dir_in_dv %r is not a relative POSIX path without `..`, "
+                         "a leading `/` or a drive letter" % (rel,))
+    base = Path(os.path.realpath(str(_prm.REPO)))
+    resolved = Path(_prm.REPO) / rel
+    real = Path(os.path.realpath(str(resolved)))
+    chk(real == base or base in real.parents,
+        "GATE T7: replies_dir_in_dv %r resolves outside the private checkout" % (rel,))
+    # Not through chk: a refusal here is a write-scope refusal, and the scope is not widened to fit
+    # a lock.  If it refuses a dv path, that is a finding for Chris, not a thing to route around.
+    WS.assert_inside(resolved, why="GATE T7: the lock's replies_dir_in_dv")
+    chk(list(o.get("segments") or []) == list(arms),
+        "GATE T7: outputs.segments %r is not the lock's arms %r, in order" % (o.get("segments"), list(arms)))
+    big = o.get("large_files_dir")
+    chk(isinstance(big, str) and big.startswith("@data/"),
+        "GATE T7: large_files_dir %r is not a named @data/ location" % (big,))
+    chk(isinstance(o.get("commit_rule"), str) and o["commit_rule"].strip() != "",
+        "GATE T7: outputs.commit_rule is missing or empty")
+    return resolved
+
+
+def tier_journal_name(pid):
+    u"""The journal a SEND would open, named as the 45-draw names its own (journal_key) with this
+    path's prefix.  Computed from the payload identity and the send role, with no route and no
+    network, so every mode can look at the same file."""
+    key = journal_key("send", {"role": "send", "url_host": ANTHROPIC_HOST}, pid)
+    return "%s%s.jsonl" % (TIER_JOURNAL_PREFIX, key)
+
+
+def _git_show_head(rel):
+    u"""The bytes of `rel` at the private checkout's HEAD, or None if it is not in HEAD."""
+    try:
+        r = subprocess.run(["git", "-C", str(_prm.REPO), "show", "HEAD:" + rel],
+                           capture_output=True)
+    except OSError:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def tier_p2_approval(approval_rel, lock):
+    u"""P2: the run approval.  (ok, which-sub-condition-failed)."""
+    if not approval_rel:
+        return False, "P2 (named): no --approval was given"
+    if not _dv_rel_ok(approval_rel):
+        return False, "P2 (named): --approval is not a dv-relative POSIX path"
+    p = Path(_prm.REPO) / approval_rel
+    if not p.is_file():
+        return False, "P2 (exists): %s is not a file under the private checkout" % approval_rel
+    head = _git_show_head(approval_rel)
+    if head is None:
+        return False, "P2 (committed): %s is not tracked in the private checkout's HEAD" % approval_rel
+    if head != p.read_bytes():
+        return False, "P2 (committed): %s on disk is not the bytes committed at HEAD" % approval_rel
+    try:
+        rec = json.loads(head.decode("utf-8"))
+    except ValueError:
+        return False, "P2 (parses): %s is not JSON" % approval_rel
+    if not isinstance(rec, dict):
+        return False, "P2 (parses): %s is not a JSON object" % approval_rel
+    got = sha16(dict((k, v) for k, v in rec.items() if k != "self_sha16"))
+    if rec.get("self_sha16") != got:
+        return False, "P2 (sha16): the approval recomputes to %s and claims %r" % (got, rec.get("self_sha16"))
+    if rec.get("kind") != TIER_APPROVAL_KIND:
+        return False, "P2 (kind): the approval is kind %r, not %r" % (rec.get("kind"), TIER_APPROVAL_KIND)
+    lsha = lock["self_sha16"]
+    if rec.get("lock_sha16") != lsha:
+        return False, "P2 (lock): the approval names lock %r, this run's lock is %s" % (rec.get("lock_sha16"), lsha)
+    ap = rec.get("approves")
+    if not (isinstance(ap, list) and all(x in ap for x in TIER_APPROVES)):
+        return False, "P2 (approves): the approval does not approve both of %r" % (list(TIER_APPROVES),)
+    words = rec.get("words")
+    if not (isinstance(words, str) and lsha in words):
+        return False, "P2 (words): the approver's words do not carry the lock's sha16 %s" % lsha
+    if lsha not in p.name:
+        return False, "P2 (name): the approval's file name does not carry the lock's sha16 %s" % lsha
+    return True, "the approval is committed, recomputes, and names this lock"
+
+
+def tier_p4_committed(jpath):
+    u"""P4: every answer already in the journal is committed.  (ok, why)."""
+    if not jpath.exists():
+        return True, "no journal yet"
+    data = jpath.read_bytes()
+    rel = jpath.relative_to(Path(_prm.REPO)).as_posix()
+    head = _git_show_head(rel)
+    if head is None:
+        if data == b"":
+            return True, "an empty journal, untracked"
+        return False, ("P4 (segment rule): %s holds %d byte(s) and is not in HEAD.  Commit it to the "
+                       "private repo by path, and push under the saved-secrets procedure, first" % (rel, len(data)))
+    if head != data:
+        return False, ("P4 (segment rule): %s on disk is not the bytes committed at HEAD: answers are "
+                       "uncommitted.  Commit it by path, and push, first" % rel)
+    return True, "the journal on disk is the committed one"
+
+
+def tier_precall(lock_path, arms_text, mode, a):
+    u"""Every gate that can run before a call, for ALL THREE tier modes ("dry", "stub", "send"), so the
+    pre-call check COUNT IS MODE-INDEPENDENT (the 45-draw learnt this by losing a paid run to it).
+
+    The five preconditions only a send needs are CHECKED in every mode, each as exactly one chk
+    written `chk(mode != "send" or ok, msg)`, and their state is reported either way: in a dry or a
+    stub run they are "pending", never silently skipped.  Returns
+    (lock, adm, rows, payloads, pid, facts)."""
+    chk(mode in ("dry", "stub", "send"), "tier mode %r" % (mode,))
     lock = load_tier_lock(lock_path)
     adm = admit_tier_arms(lock, parse_arms_arg(arms_text))
+    replies_dir = gate_tier_outputs(lock, adm["arms"])
     leaks = shared_path_leaks()
     chk(not leaks, "%d path constant(s) still point into the shared checkout" % len(leaks))
     rows = gate_tier_population(lock, population_rows(), CROPS)
@@ -658,7 +793,45 @@ def tier_dry_run(lock_path, arms_text):
     chk(len(payloads) == int(lock["run"]["calls"]), "GATE T6: %d payloads, %r calls registered"
         % (len(payloads), lock["run"]["calls"]))
     pid = payload_identity(payloads)
-    print("Lane B / session 93be4b96 -- localizer tier comparison, DRY RUN")
+    pre = {}
+    # P1: the pinned guard loads in every mode (it pins bytes and behaviour; no network).  The
+    # retired copy must not be loaded in this process: a send refuses while it is.
+    G = guard_pin.load_pinned_guard()
+    try:
+        guard_pin.assert_retired_copy_not_loaded()
+        ok1, why1 = True, "the retired guard copy is not loaded"
+    except guard_pin.GuardPinError as e:
+        ok1, why1 = False, str(e)
+    chk(mode != "send" or ok1, "P1 (guard): %s" % why1)
+    pre["P1"] = (ok1, why1)
+    # P2: the committed run approval.
+    ok2, why2 = tier_p2_approval(getattr(a, "approval", None), lock)
+    chk(mode != "send" or ok2, why2)
+    pre["P2"] = (ok2, why2)
+    # P3: the payload pin.
+    pin = getattr(a, "expect_payload_digest", None)
+    ok3 = pin is not None and pin == pid
+    why3 = "payload identity %s %s" % (pid, "equals the pin" if ok3 else
+                                         ("is not the pin %r" % (pin,) if pin else "has no --expect-payload-digest"))
+    chk(mode != "send" or ok3, "P3 (payload pin): %s" % why3)
+    pre["P3"] = (ok3, why3)
+    # P4: the segment rule.
+    jpath = replies_dir / tier_journal_name(pid)
+    ok4, why4 = tier_p4_committed(jpath)
+    chk(mode != "send" or ok4, why4)
+    pre["P4"] = (ok4, why4)
+    # P5: the key variable (its NAME only is ever printed).
+    ok5 = bool(os.environ.get(ANTHROPIC_KEY_FILE_ENV))
+    why5 = "%s is %s" % (ANTHROPIC_KEY_FILE_ENV, "set" if ok5 else "not set")
+    chk(mode != "send" or ok5, "P5 (key variable): %s" % why5)
+    pre["P5"] = (ok5, why5)
+    facts = {"checks_precall": CHECKS, "pre": pre, "guard": G, "replies_dir": replies_dir,
+             "journal_in_dv": jpath, "payload_identity": pid, "arms": adm["arms"], "cap": adm["cap"]}
+    return lock, adm, rows, payloads, pid, facts
+
+
+def tier_print_header(title, lock_path, lock, adm, rows, payloads, pid, facts, mode):
+    print("Lane B / session %s -- localizer tier comparison, %s" % (TIER_SESSION, title))
     print("  FILE pages throughout (printed = file - 88)")
     print("  lock            %s (self_sha16 %s)" % (Path(lock_path).name, lock["self_sha16"]))
     print("  arms            %s, messages wire, bare, cap %d" % (", ".join(adm["arms"]), adm["cap"]))
@@ -667,9 +840,23 @@ def tier_dry_run(lock_path, arms_text):
           % (adm["cost"]["ceiling_usd_registered"], adm["cost"]["recomputed_usd"],
              adm["cost"]["spend_to_date_usd"], adm["cost"]["allowed_total_usd"]))
     print("  calls           %d; payload identity %s" % (len(payloads), pid))
-    print("  pre-call checks %d" % CHECKS)
+    for k in ("P1", "P2", "P3", "P4", "P5"):
+        ok, why = facts["pre"][k]
+        state = "ok" if ok else ("REFUSES a send" if mode == "send" else "pending (a send would refuse)")
+        print("  %s              %s%s" % (k, state, "" if ok else ": " + why.splitlines()[0][:160]))
+    print("  pre-call checks %d" % facts["checks_precall"])
+
+
+def tier_dry_run(lock_path, arms_text, a=None):
+    u"""The tier path, dry only.  Nothing is sent and nothing is written."""
+    lock, adm, rows, payloads, pid, facts = tier_precall(lock_path, arms_text, "dry", a)
+    tier_print_header("DRY RUN", lock_path, lock, adm, rows, payloads, pid, facts, "dry")
     print("DRY RUN: nothing was sent and nothing was written.")
+    print("  pin this for the paid pass:  --send --expect-checks %d" % facts["checks_precall"])
+    print("  payload identity to compare: --expect-payload-digest %s" % pid)
     return 0
+
+
 FORBIDDEN_HOSTS = S.FORBIDDEN_HOSTS          # one list, and now ONE SOURCE: score45_run
 # derives it from pipeline/common/endpoint_guard.py (2026-11-29) instead of transcribing it.
 # Still the same three hosts -- the closed pair by the shared table, the local endpoint by its
@@ -3377,6 +3564,249 @@ def self_test():
     return CHECKS - before
 
 
+# ------------------------------------------------------------ the tier run (--stub-run / --send --lock)
+def sender_identity():
+    u"""What actually sends: the sha16 of this file's bytes and of every loaded module whose file is
+    under the public worktree (the import closure), as {worktree-relative path: sha16}.  Taken
+    immediately before the first call and again after the last, and asserted equal: a sender edited
+    or swapped while it ran is not the sender the record names."""
+    clo = {}
+    for mod in list(sys.modules.values()):
+        f = getattr(mod, "__file__", None)
+        if not f:
+            continue
+        try:
+            rp = Path(os.path.realpath(f))
+            if (rp.is_file() and (PUB_ROOT in rp.parents)
+                    and not ({".venv", "site-packages"} & set(rp.relative_to(PUB_ROOT).parts))):
+                clo[rp.relative_to(PUB_ROOT).as_posix()] = S.stream_sha16(rp)
+        except (OSError, ValueError):
+            continue
+    return {"file_sha16": S.stream_sha16(Path(__file__)), "closure_sha16": dict(sorted(clo.items()))}
+
+
+def _journal_answers(jpath):
+    u"""(lines, {request_sha16: record}) for the ANSWERED calls in a journal, read back from disk."""
+    n, out = 0, {}
+    for ln in io.open(str(jpath), encoding="utf-8"):
+        if ln.strip():
+            n += 1
+            rec = json.loads(ln)["record"]
+            if not rec.get("error"):
+                out[rec["request_sha16"]] = rec
+    return n, out
+
+
+def tier_write_record(path_dir, body):
+    u"""The run record: content-addressed, mode "x", re-read and re-hashed after writing."""
+    claim = sha16(body)
+    p = Path(WS.assert_inside(Path(path_dir) / ("%s%s.json" % (TIER_RECORD_PREFIX, claim)),
+                              why="the tier run record"))
+    full = dict(body, self_sha16=claim)
+    text = json.dumps(full, ensure_ascii=False, sort_keys=True, indent=1)
+    scan_for_leaks(text, "the tier run record")
+    with io.open(str(p), "x", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    back = json.loads(p.read_text(encoding="utf-8"))
+    again = sha16(dict((k, v) for k, v in back.items() if k != "self_sha16"))
+    chk(again == claim == back.get("self_sha16") and claim in p.name,
+        "the tier run record %s re-hashes to %s, not to the %s it claims" % (p.name, again, claim))
+    return p, claim
+
+
+def tier_run(a, mode):
+    u"""`--stub-run --lock` and `--send --lock`: one SEGMENT (one arm) per invocation in a send.
+
+    Exit codes: 0 the run is complete and its record written; 2 refused before any call; 3 a
+    run-level fault or an incomplete segment (a HOLD: the journal is on disk, resume it); 4 a
+    segment is complete and must be committed before the next one."""
+    git_start = git_state_both()
+    lock, adm, rows, payloads, pid, facts = tier_precall(a.lock, a.arms, mode, a)
+    precall_checks = facts["checks_precall"]
+    arms = adm["arms"]
+    segments = list(lock["outputs"]["segments"])
+    tier_print_header("STUB RUN" if mode == "stub" else "SEND", a.lock, lock, adm, rows, payloads,
+                      pid, facts, mode)
+    srv = None
+    route = None
+    try:
+        if mode == "send":
+            # Pins first, then the route LAST: nothing is resolved, approved or read off disk for
+            # a run that was going to be refused anyway.
+            chk(a.expect_checks is not None,
+                "--send needs --expect-checks N, the count a free --dry-run pinned.")
+            chk(a.expect_checks == precall_checks,
+                "the pre-call check count is %d and the pin says %d.  Either a gate was added or one "
+                "stopped running; find out which before spending." % (precall_checks, a.expect_checks))
+            G = facts["guard"]
+            try:
+                route = G.hosted_route("ANTHROPIC", approval=TIER_ROUTE_APPROVAL,
+                                       key_file=os.environ[ANTHROPIC_KEY_FILE_ENV],
+                                       purpose="localizer tier run")
+                key = route.read_key()
+            except Exception as e:
+                print("REFUSED: the hosted route was not granted (%s): %s" % (type(e).__name__, e))
+                return 2
+            urls = urls_by_arm(arms, "send", None)
+            chk(all(urls[x] == route_of(x)["url"] and urlparse(urls[x]).hostname == route.host
+                    for x in arms),
+                "an arm's URL is not its route's, or its host is not the sanctioned route's host")
+            keys = {"messages": key, "chat": ""}
+            out_dir = facts["replies_dir"]
+            endpoint = gate_endpoint("send", urls[arms[0]], payloads, arms, urls)
+        else:
+            chk(a.out_dir is not None,
+                "--stub-run needs --out-dir: the one argument a stub run must state")
+            out_dir = Path(WS.assert_inside(Path(a.out_dir), why="--out-dir, before the stub server starts"))
+            srv, stub_url = start_stub("normal", {}, payloads)
+            keys = {"messages": "stub-not-a-key", "chat": "stub-not-a-key"}
+            urls = urls_by_arm(arms, "stub", stub_url)
+            endpoint = gate_endpoint("stub", urls[arms[0]], payloads, arms, urls)
+            print("  stub            %s, every reply the stub default (no scripted branches)" % stub_url)
+        out_dir, created_dir = ensure_out_dir(out_dir, "the tier run's output directory")
+        jkey = journal_key(mode, endpoint, pid)
+        jpath = out_dir / ("%s%s.jsonl" % (TIER_JOURNAL_PREFIX, jkey))
+        if mode == "send":
+            chk(jpath == facts["journal_in_dv"],
+                "the journal this send opens is not the one P4 looked at")
+        done = load_journal(jpath, mode, payloads, lock["self_sha16"], pid, a.resume)
+        jdisp = jpath.relative_to(Path(_prm.REPO)).as_posix() if mode == "send" else jpath.name
+        print("  journal         %s (%d answered call%s already paid for)"
+              % (jdisp, len(done), "" if len(done) == 1 else "s"))
+        start_id = sender_identity()
+        jfh = open_journal(jpath)
+        journal = {"path": jpath, "key": jkey, "fh": jfh, "done": done, "mode": mode,
+                   "payload_identity": pid, "lock_sha": lock["self_sha16"], "made": None, "reused": None}
+        t0 = time.time()
+        while True:
+            seg_arm = next((x for x in segments
+                            if any(p["arm"] == x and p["request_sha16"] not in done for p in payloads)), None)
+            chk(seg_arm is not None, "no incomplete segment, and the journal loader let the run in")
+            k = segments.index(seg_arm) + 1
+            seg = [p for p in payloads if p["arm"] == seg_arm]
+            print("  segment         %d of %d (%s): %d call%s, %d already answered"
+                  % (k, len(segments), seg_arm, len(seg), "" if len(seg) == 1 else "s",
+                     sum(1 for p in seg if p["request_sha16"] in done)))
+            try:
+                recs = send_all(seg, keys, urls, endpoint, journal)
+            except S.RunFault as e:
+                jfh.close()
+                print("")
+                print("RUN-LEVEL FAULT: %s" % e)
+                print("  HOLD: the replies already paid for are in %s; nothing is scored.  Resume "
+                      "with the same pins plus --resume." % jdisp)
+                return 3
+            done.update((r["request_sha16"], r) for r in recs if not r["error"])
+            n_ok = sum(1 for r in recs if not r["error"])
+            if n_ok != len(seg):
+                jfh.close()
+                print("")
+                print("SEGMENT %d of %d (%s) is INCOMPLETE: %d of %d answered.  Commit %s by path, "
+                      "then rerun with the same pins plus --resume to retry the rest."
+                      % (k, len(segments), seg_arm, n_ok, len(seg), jdisp))
+                return 3
+            if k == len(segments):
+                break
+            if mode == "send" or a.stub_segments:
+                jfh.close()
+                print("")
+                print("SEGMENT %d of %d complete (%s): commit %s to the private repo by path and push "
+                      "under the saved-secrets procedure, then rerun with the same pins plus --resume"
+                      % (k, len(segments), seg_arm, jdisp))
+                return TIER_SEGMENT_EXIT
+        jfh.close()
+        wall = time.time() - t0
+        end_id = sender_identity()
+        _diff = sorted(set(start_id["closure_sha16"]) ^ set(end_id["closure_sha16"])
+                       | set(k for k in start_id["closure_sha16"]
+                             if start_id["closure_sha16"][k] != end_id["closure_sha16"].get(k)))
+        chk(start_id == end_id,
+            "the sender changed while the run was in flight: the file or a loaded module of the "
+            "public worktree hashes differently after the last call than before the first (%s)"
+            % (", ".join(_diff) or "localizer45_run.py"))
+        git_end = git_state_both()
+        n_lines, answers = _journal_answers(jpath)
+        chk(len(answers) == len(payloads), "%d answered calls in the journal for %d payloads"
+            % (len(answers), len(payloads)))
+        by_req = dict((p["request_sha16"], p) for p in payloads)
+        per_arm, usage, models = {}, {}, {}
+        for rs, r in answers.items():
+            x = by_req[rs]["arm"]
+            per_arm[x] = per_arm.get(x, 0) + 1
+            u = usage.setdefault(x, {"input_tokens": 0, "output_tokens": 0, "cost_usd_at_list": 0.0})
+            n_in, n_out = r.get("usage_in") or 0, r.get("out_tokens") or 0
+            u["input_tokens"] += n_in
+            u["output_tokens"] += n_out
+            u["cost_usd_at_list"] += (n_in * price_of(x)["prompt_usd_per_token"]
+                                      + n_out * price_of(x)["completion_usd_per_token"])
+            models.setdefault(x, set()).add(r.get("model_returned"))
+        for u in usage.values():
+            u["cost_usd_at_list"] = round(u["cost_usd_at_list"], 6)
+        jbytes = jpath.read_bytes()
+        body = {
+            "kind": TIER_RUN_KIND, "mode": mode, "lane": "Lane B", "session": TIER_SESSION,
+            "page_convention": "FILE pages (printed = file - 88)", "hash_rule": HASH_RULE,
+            "lock": {"name": Path(a.lock).name, "self_sha16": lock["self_sha16"]},
+            "arms": arms, "cap": adm["cap"], "effort": lock["run"]["effort"],
+            "payload_identity": pid, "n_calls": len(payloads),
+            "checks_precall": precall_checks, "checks_before_record": CHECKS,
+            "sender": {"file": "localizer45_run.py", "start": start_id, "end": end_id,
+                       "taken": "start: immediately before the first call of the final invocation, "
+                                "after every precondition; end: after its last call"},
+            "guard": guard_pin.pin_record(),
+            "route": ({"endpoint_id": route.endpoint_id, "approval": route.approval}
+                      if route is not None else {"endpoint_id": None, "approval": None,
+                                                 "note": "stub: a local server, no hosted route"}),
+            "git_state_start": git_start, "git_state_end": git_end,
+            "journal": {"path": jdisp, "sha256": hashlib.sha256(jbytes).hexdigest(),
+                        "bytes": len(jbytes), "lines": n_lines},
+            "answered_per_arm": dict((x, per_arm.get(x, 0)) for x in arms),
+            "model_returned_per_arm": dict((x, sorted(str(m) for m in models.get(x, ()))) for x in arms),
+            "usage_per_arm": dict((x, usage.get(x)) for x in arms),
+            "usage_total": {"input_tokens": sum(u["input_tokens"] for u in usage.values()),
+                            "output_tokens": sum(u["output_tokens"] for u in usage.values()),
+                            "cost_usd_at_list": round(sum(u["cost_usd_at_list"] for u in usage.values()), 6),
+                            "priced_by": "the lock's list prices, per token; not what the provider billed"},
+            "wall_clock_s_final_invocation": round(wall, 1),
+            "scoreable": False,
+            "scoreable_reason": "scoring is a separate step over the committed journal",
+            "server_version": "not applicable: hosted Messages API; the realized model id per reply is "
+                              "recorded instead",
+            "what_this_does_NOT_do": [
+                "it applies no decision rule and scores nothing",
+                "it cannot verify that a committed journal was pushed: push is not verifiable offline; "
+                "P4 checks only that the bytes on disk are the committed ones",
+                "it does not commit the final segment's journal or this record: both are committed by path "
+                "afterwards",
+                "it prices at the lock's list prices, which is not the provider's bill",
+                "a stub-mode record is evidence about the wiring only",
+            ],
+        }
+        rec_path, claim = tier_write_record(out_dir, body)
+        print("")
+        print("  record          %s (self_sha16 %s)" % (rec_path.name, claim))
+        print("  answered        %s" % ", ".join("%s %d" % (x, per_arm.get(x, 0)) for x in arms))
+        print("  checks          %d pre-call, %d now" % (precall_checks, CHECKS))
+        if mode == "send":
+            print("SEGMENT %d of %d complete (%s): commit %s and %s to the private repo by path and push "
+                  "under the saved-secrets procedure" % (k, len(segments), seg_arm, jdisp,
+                                                         rec_path.relative_to(Path(_prm.REPO)).as_posix()))
+        elif not a.keep:
+            rec_path.unlink()
+            jpath.unlink()
+            if created_dir is not None:
+                try:
+                    created_dir.rmdir()
+                except OSError:
+                    pass
+            print("  removed         the stub record, its journal and the directory this run created "
+                  "(pass --keep to leave them)")
+        return 0
+    finally:
+        if srv is not None:
+            srv.shutdown()
+
+
 # ------------------------------------------------------------------------------------------- the run
 def precall(mode, dry, lock):
     u"""Every gate that can run before a call, in one place, so `--dry-run` and `--send` cannot
@@ -3445,8 +3875,13 @@ def main():
                          "already ANSWERED are not sent again.  Refused if the journal holds no "
                          "answer, and REQUIRED if it holds one.")
     ap.add_argument("--lock", default=None,
-                    help="a tier lock (kind %s, schema %s); requires --arms; --dry-run only"
-                         % (TIER_LOCK_KIND, TIER_SCHEMA))
+                    help="a tier lock (kind %s, schema %s); requires --arms; with --dry-run, "
+                         "--stub-run or --send" % (TIER_LOCK_KIND, TIER_SCHEMA))
+    ap.add_argument("--approval", default=None,
+                    help="--send --lock: the dv-relative path of the committed run approval")
+    ap.add_argument("--stub-segments", action="store_true",
+                    help="--stub-run --lock: stop at each segment boundary like a send (exit 4) "
+                         "and need --resume")
     ap.add_argument("--arms", default=None,
                     help="with --lock: the lock's arms, comma-separated, exactly and in order")
     a = ap.parse_args()
@@ -3459,11 +3894,19 @@ def main():
               "the operator's statement of it, and one without the other checks nothing.")
         return 2
     if a.lock is not None:
-        if not a.dry_run:
-            print("REFUSED: --lock is wired through --dry-run only.  A tier send needs a dry run "
-                  "under the re-rooted data first, and Chris's approval of the lock by its digest.")
+        if a.self_test:
+            print("REFUSED: --self-test takes no --lock.")
             return 2
-        return tier_dry_run(a.lock, a.arms)
+        if a.send and a.out_dir:
+            print("REFUSED: a tier --send writes where the lock says (outputs.replies_dir_in_dv); "
+                  "--out-dir is for --stub-run only.")
+            return 2
+        if a.dry_run:
+            return tier_dry_run(a.lock, a.arms, a)
+        return tier_run(a, "send" if a.send else "stub")
+    if a.approval or a.stub_segments:
+        print("REFUSED: --approval and --stub-segments belong to the tier path (--lock).")
+        return 2
 
     if a.self_test:
         n = self_test()
