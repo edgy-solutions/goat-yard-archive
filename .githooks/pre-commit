@@ -1,32 +1,100 @@
 #!/bin/sh
 # Code-only guard for goat-yard-archive (a PUBLIC repo). Scans, extraction outputs, verdicts, consoles,
-# and data-bearing docs live in the PRIVATE dr-voluminous repo (reextract_vol1/) — never here.
+# and data-bearing docs live in the PRIVATE dr-voluminous repo — never here.
 # This hook is a WALL, not a warning: it fails the commit. It sees staged files regardless of
 # .gitignore, so it also catches `git add -f`. Install: git config core.hooksPath .githooks
 #
-# Two rules:
-#  1) no *.png/*.json/*.jsonl/*.html/*.md staged under the code-only pipeline/reextract/ tree
-#  2) no new BINARY file staged anywhere outside frontend/ (scan images must never land here)
+# Three rules:
+#  1) no *.png/*.json/*.jsonl/*.html/*.md/*.csv/*.txt staged under ANY code-only pipeline tree
+#     (CODE_ONLY_RE below — extend it when a lane adds a directory, do NOT add an exception)
+#  2) no path staged that names a private DATA directory, anywhere in the repo (DATA_DIR_RE)
+#  3) no new BINARY file staged anywhere outside frontend/ (scan images must never land here)
+#
+# Note on rule 1: *.yaml/*.yml are deliberately NOT data-shaped — book_profile.gill.yaml is
+# code-adjacent config and belongs in the tree.
 
-d=$(git diff --cached --name-only --diff-filter=AM \
-     | grep -E '^pipeline/reextract/.*\.(png|json|jsonl|html|md)$')
-b=$(git diff --cached --numstat | awk '$1=="-" && $2=="-" {print $3}' | grep -vE '^frontend/')
+# Code-only trees. Lane A (body path) and Lane B (apparatus) both live under these.
+CODE_ONLY_RE='^pipeline/(reextract|body|geometry)/'
+DATA_EXT_RE='\.(png|jpg|jpeg|json|jsonl|html|csv|txt|md)$'
 
-if [ -n "$d" ] || [ -n "$b" ]; then
+# Private data directory NAMES. A path containing one of these is data by construction,
+# whatever its extension — this catches `body_shadow_vol1/notes.py` as well as `.jsonl`.
+DATA_DIR_RE='(^|/)(body_shadow[^/]*|reextract_vol[0-9]+|truthset_review|audits/cards|commentary|dr-voluminous)(/|$)'
+
+# --no-renames: with rename detection on (git's default), a `git mv` is one R entry. The old
+# filter (AM) skipped it, so a data file renamed into a guarded tree went through. Without
+# rename detection a rename is a D plus an A, and every rule sees the new path as added.
+staged=$(git diff --cached --name-only --no-renames --diff-filter=ACMRT)
+
+d=$(printf '%s\n' "$staged" | grep -E "$CODE_ONLY_RE" | grep -E "$DATA_EXT_RE")
+p=$(printf '%s\n' "$staged" | grep -E "$DATA_DIR_RE")
+b=$(git diff --cached --numstat --no-renames | awk '$1=="-" && $2=="-" {print $3}' | grep -vE '^frontend/')
+
+if [ -n "$d" ] || [ -n "$p" ] || [ -n "$b" ]; then
   echo "########################################################################"
   echo "# COMMIT REFUSED — goat-yard-archive is code-only (PUBLIC repo)."
   if [ -n "$d" ]; then
-    echo "# data-shaped files under pipeline/reextract/:"
+    echo "# data-shaped files under a code-only tree:"
     echo "$d" | sed 's/^/#   /'
+  fi
+  if [ -n "$p" ]; then
+    echo "# paths naming a private DATA directory:"
+    echo "$p" | sed 's/^/#   /'
   fi
   if [ -n "$b" ]; then
     echo "# new binary files outside frontend/:"
     echo "$b" | sed 's/^/#   /'
   fi
-  echo "# Data belongs in the PRIVATE dr-voluminous repo (reextract_vol1/)."
+  echo "# Data belongs in the PRIVATE dr-voluminous repo."
   echo "# See pipeline/reextract/data_config.py for the data root."
   echo "# Deliberate override (know why): git commit --no-verify"
   echo "########################################################################"
   exit 1
 fi
+
+# --- Python steps run in the project's uv environment, never python3 from PATH -------------
+# On the Linux server, python3 on PATH is the system Python, not the project's. Every Python
+# step in this hook runs as `uv run --frozen --no-sync python ...` against this worktree's
+# .venv. The commit is REFUSED if that environment is missing or is not REQUIRED_PY.
+# The .venv is checked BEFORE uv is called: with no .venv, `uv run --no-sync` silently
+# creates one from whatever interpreter uv picks (measured on the server: 3.11.18).
+# --frozen: uv must never rewrite uv.lock. --no-sync: a commit never installs anything.
+REQUIRED_PY=3.11.1
+top=$(git rev-parse --show-toplevel)
+refuse_env() {
+  echo "########################################################################"
+  echo "# COMMIT REFUSED — this hook's Python step cannot run in the project's uv environment."
+  echo "# $1"
+  echo "# python3 from PATH is not used as a substitute."
+  echo "# Fix, in $top:"
+  echo "#   uv sync --frozen --python $REQUIRED_PY --extra pipeline"
+  echo "########################################################################"
+  exit 1
+}
+uv_python() { # run the project's interpreter, or refuse the commit
+  command -v uv >/dev/null 2>&1 || refuse_env "uv is not on PATH."
+  [ -x "$top/.venv/bin/python" ] || [ -f "$top/.venv/Scripts/python.exe" ] \
+    || refuse_env "this worktree has no .venv."
+  v=$(uv run --project "$top" --frozen --no-sync python -c \
+        'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>&1) \
+    || refuse_env "the .venv did not start: $v"
+  [ "$v" = "$REQUIRED_PY" ] || refuse_env "the .venv runs Python $v, not $REQUIRED_PY."
+  uv run --project "$top" --frozen --no-sync python "$@"
+}
+
+# --- BEGIN Lane B: Hebrew span ratchet (Law 1, Chris 2026-11-16; wired 2026-11-22) ---
+# Carried from the hook on apparatus-next (blob e4965d7f). Only the interpreter changed, to
+# uv_python above. Lane B owns pipeline/reextract/hebrew_span_ceiling.py: the number, the
+# pinned membership and the refusal text. This block only invokes it, with NO argument:
+# `ratchet` is that module's default command.
+if [ ! -f pipeline/reextract/hebrew_span_ceiling.py ]; then
+  # Loud, not fatal: branches that predate the module must stay committable, and a guard
+  # that is silently absent is a guard nobody notices is gone.
+  echo "# NOTE: pipeline/reextract/hebrew_span_ceiling.py is absent, so the Hebrew span" >&2
+  echo "#       ratchet did NOT run for this commit. The whole tree is measured again on" >&2
+  echo "#       the dr-voluminous side before every push." >&2
+else
+  uv_python -X utf8 pipeline/reextract/hebrew_span_ceiling.py || exit 1
+fi
+# --- END Lane B: Hebrew span ratchet ---
 exit 0
