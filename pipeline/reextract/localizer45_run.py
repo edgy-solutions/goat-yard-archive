@@ -45,6 +45,9 @@ announces that it is one.
 Interpreter: C:/Users/cnogr/git/goat-yard-archive/.venv/Scripts/python.exe, PYTHONIOENCODING=utf-8,
 cwd = this directory.
 """
+import importlib.util as _ilu, pathlib as _pl  # the paths setting: pipeline/common/paths_reader.py reads the dv roots file through GYA_DV_WORKTREE
+_prs = _ilu.spec_from_file_location('paths_reader', next(d for d in _pl.Path(__file__).resolve().parents if (d / '.git').exists()) / 'pipeline/common/paths_reader.py')
+_prm = _ilu.module_from_spec(_prs); _prs.loader.exec_module(_prm); _R = _prm.for_file(__file__)
 import argparse
 import base64
 import io
@@ -95,7 +98,7 @@ import write_scope as WS  # noqa: E402
 # is checked against the approved contact sheet before it is sent.  That is a CONTENT pin, which is
 # strictly more than tree-cleanliness could witness for a file git never held.
 DV_ROOT_ENV = "LANEB_DV_ROOT"
-SHARED_DV = Path("C:/Users/cnogr/git/dr-voluminous")
+SHARED_DV = Path(_R("C:/Users/cnogr/git/dr-voluminous"))
 
 
 def _git_common_dir(root):

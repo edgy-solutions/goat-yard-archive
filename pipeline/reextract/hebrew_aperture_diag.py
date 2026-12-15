@@ -16,6 +16,9 @@ Usage:  python hebrew_aperture_diag.py crops          # build + save crops, no m
         python hebrew_aperture_diag.py run            # RETIRED 2026-10-25: refuses, makes no call
         python hebrew_aperture_diag.py score          # score the frozen record in OUT
 """
+import importlib.util as _ilu, pathlib as _pl  # the paths setting: pipeline/common/paths_reader.py reads the dv roots file through GYA_DV_WORKTREE
+_prs = _ilu.spec_from_file_location('paths_reader', next(d for d in _pl.Path(__file__).resolve().parents if (d / '.git').exists()) / 'pipeline/common/paths_reader.py')
+_prm = _ilu.module_from_spec(_prs); _prs.loader.exec_module(_prm); _R = _prm.for_file(__file__)
 import base64, io, json, os, re, sys, time, unicodedata
 from pathlib import Path
 
@@ -25,8 +28,8 @@ from PIL import Image
 import cv_footnote_presplit as ps
 import note_region, nikud_gate, script_gate, crop_quality
 
-DATA = Path("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits")
-IMG = Path("C:/Users/cnogr/git/dr-voluminous/commentary/volume1")
+DATA = Path(_R("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits"))
+IMG = Path(_R("C:/Users/cnogr/git/dr-voluminous/commentary/volume1"))
 # The signed human sittings moved out of Downloads into the repo on 2026-09-20 (Chris's ruling 0):
 # irreproducible human work must not live in a downloads folder. Same directory as DATA now.
 DOWN = DATA

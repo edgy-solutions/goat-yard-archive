@@ -47,13 +47,16 @@ left as it is: page-level off `SEALED`, which still answers "102 is not sealed".
 and the signing surface disagree about exactly one page, on purpose, in the open, until Chris rules
 on the row rather than on the page.
 """
+import importlib.util as _ilu, pathlib as _pl  # the paths setting: pipeline/common/paths_reader.py reads the dv roots file through GYA_DV_WORKTREE
+_prs = _ilu.spec_from_file_location('paths_reader', next(d for d in _pl.Path(__file__).resolve().parents if (d / '.git').exists()) / 'pipeline/common/paths_reader.py')
+_prm = _ilu.module_from_spec(_prs); _prs.loader.exec_module(_prm); _R = _prm.for_file(__file__)
 import io
 import json
 import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-POOL = ("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits/draw_pool_20261004.json")
+POOL = (_R("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits/draw_pool_20261004.json"))
 
 # The union, pinned.  MEASURED 2026-11-25 over the three records below; it is a snapshot of a
 # SAFETY boundary, so it is pinned rather than trusted, and a change in any record has to come

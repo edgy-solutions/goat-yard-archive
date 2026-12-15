@@ -58,6 +58,9 @@ the defect being fixed, reappearing one field over.
 FILE pages throughout (printed = file - 88).  This module sends nothing, spends nothing, opens no
 sealed page and writes no file.
 """
+import importlib.util as _ilu, pathlib as _pl  # the paths setting: pipeline/common/paths_reader.py reads the dv roots file through GYA_DV_WORKTREE
+_prs = _ilu.spec_from_file_location('paths_reader', next(d for d in _pl.Path(__file__).resolve().parents if (d / '.git').exists()) / 'pipeline/common/paths_reader.py')
+_prm = _ilu.module_from_spec(_prs); _prs.loader.exec_module(_prm); _R = _prm.for_file(__file__)
 import hashlib
 import io
 import json
@@ -78,8 +81,8 @@ SITTING_SPANS = ("p442:n0", "p798:n0")
 assert tuple(sorted(CARD_SPANS + SITTING_SPANS)) == CORRECTED_SPANS
 
 # ---- the private table
-DATA_DIRS = ("C:/Users/cnogr/git/dv-laneB-item4/reextract_vol1/audits",
-             "C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits")
+DATA_DIRS = (_R("C:/Users/cnogr/git/dv-laneB-item4/reextract_vol1/audits"),
+             _R("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits"))
 DATA_FILE = "SIGCORR_DATA_8d42cb938a276d27.json"
 DATA_SHA256 = "71c8545cf582b6dc966112c1b6d8cef82720552e4165a9676d5fdebce4a7abc0"
 

@@ -26,6 +26,9 @@ Modes:
 Interpreter: C:/Users/cnogr/git/goat-yard-archive/.venv/Scripts/python.exe, PYTHONIOENCODING=utf-8,
 cwd = this directory.  Never `python -I`.
 """
+import importlib.util as _ilu, pathlib as _pl  # the paths setting: pipeline/common/paths_reader.py reads the dv roots file through GYA_DV_WORKTREE
+_prs = _ilu.spec_from_file_location('paths_reader', next(d for d in _pl.Path(__file__).resolve().parents if (d / '.git').exists()) / 'pipeline/common/paths_reader.py')
+_prm = _ilu.module_from_spec(_prs); _prs.loader.exec_module(_prm); _R = _prm.for_file(__file__)
 import argparse
 import base64
 import hashlib
@@ -56,12 +59,12 @@ from hebrew_frontier_or import (APERTURE, BACKOFF, KEY_ENV, MAX_TOKENS, OUT_TOKE
                                 RETRIES, _ctx, _no_hebrew_outbound, _parse, _prompt_text,
                                 REASONING_LADDER)
 
-A = Path("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits")
+A = Path(_R("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits"))
 SHEET = A / "CONTACT_SHEET_scoring45_adb9a26835533dbc_c26745f4be489471bd.json"
 PRED = A / "PREDICTIONS_scoring45_36122ad8eb06a9c2.json"
 CROPDIR = A / "truthset74_crops_0401b636ffa7bf1a"      # the sheet's own cut (truthset74_cut_0401b636...)
-REPO_B = Path("C:/Users/cnogr/git/goatyard-laneB")
-REPO_DR = Path("C:/Users/cnogr/git/dr-voluminous")
+REPO_B = Path(_R("C:/Users/cnogr/git/goatyard-laneB"))
+REPO_DR = Path(_R("C:/Users/cnogr/git/dr-voluminous"))
 
 ARMS = ["anthropic/claude-opus-5.5", "qwen/qwen3.7-plus"]
 CHANNELS = {"bare": "A2 span crop alone",

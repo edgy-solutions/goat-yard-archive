@@ -30,6 +30,9 @@ Four things are proven here, and the last one is what makes the rest worth anyth
    against an apply() whose checks were all deleted, and the checks are the entire point: this
    module's job is to refuse, not to substitute.
 """
+import importlib.util as _ilu, pathlib as _pl  # the paths setting: pipeline/common/paths_reader.py reads the dv roots file through GYA_DV_WORKTREE
+_prs = _ilu.spec_from_file_location('paths_reader', next(d for d in _pl.Path(__file__).resolve().parents if (d / '.git').exists()) / 'pipeline/common/paths_reader.py')
+_prm = _ilu.module_from_spec(_prs); _prs.loader.exec_module(_prm); _R = _prm.for_file(__file__)
 import hashlib
 import io
 import json
@@ -42,7 +45,7 @@ import unicodedata
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sig_corrections as SC  # noqa: E402
 
-A = "C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits"
+A = _R("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits")
 SHEET = os.path.join(A, "CONTACT_SHEET_scoring45_adb9a26835533dbc_c26745f4be489471bd.json")
 
 OK = []
