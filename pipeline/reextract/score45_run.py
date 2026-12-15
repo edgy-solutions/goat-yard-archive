@@ -62,7 +62,11 @@ from hebrew_frontier_or import (APERTURE, BACKOFF, KEY_ENV, MAX_TOKENS, OUT_TOKE
 A = Path(_R("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits"))
 SHEET = A / "CONTACT_SHEET_scoring45_adb9a26835533dbc_c26745f4be489471bd.json"
 PRED = A / "PREDICTIONS_scoring45_36122ad8eb06a9c2.json"
-CROPDIR = A / "truthset74_crops_0401b636ffa7bf1a"      # the sheet's own cut (truthset74_cut_0401b636...)
+# Crop pictures are not in git (*.png is ignored in dv): they live under the data root of the paths
+# setting, beside the other picture sets (Chris, 2026-12-13, item 2: "copied from the laptop to
+# ~/data/gya/truthset_crops").  Every pin over them is over bytes, keyed by span, never by path.
+CROP_ROOT = _prm.DATA / "truthset_crops"
+CROPDIR = CROP_ROOT / "truthset74_crops_0401b636ffa7bf1a"      # the sheet's own cut (truthset74_cut_0401b636...)
 REPO_B = Path(_R("C:/Users/cnogr/git/goatyard-laneB"))
 REPO_DR = Path(_R("C:/Users/cnogr/git/dr-voluminous"))
 
@@ -261,7 +265,7 @@ EXPECTED_CHECKS_DRY = 1174       # 1171 MEASURED 2026-11-08 in normal mode, afte
 # The cut, the lock and the contact sheet are built by blank45.py and only CONSUMED here: this
 # file derives none of them, and refuses to run if any of the three fails to recompute its own
 # content address.
-BLANKDIR = A / ("blank45_crops_%s" % SET_DIGEST)
+BLANKDIR = CROP_ROOT / ("blank45_crops_%s" % SET_DIGEST)
 BLANK_FAULT = "blank:uniform=255"
 BLANK_CUT = A / "BLANK45_CUT_45c4cd25300f0989.json"
 BLANK_PRED = A / "PREDICTIONS_blank45_302fb832585bba42.json"

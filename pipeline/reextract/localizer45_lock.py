@@ -47,7 +47,7 @@ OUT_DIR = S.A
 CUT = "0401b636ffa7bf1a"
 SHEET41 = "CONTACT_SHEET_scoring45_adb9a26835533dbc_c26745f4be489471bd.json"
 SHEET41_SHA = "ad1ccbe4e7bbbc8b"           # the bytes Chris approved on 2026-11-08
-CROPS = Path(str(OUT_DIR)) / ("truthset74_crops_%s" % CUT)
+CROPS = Path(str(S.CROP_ROOT)) / ("truthset74_crops_%s" % CUT)   # the data root, not the audits folder
 CONTROL = ("p257:n3", "p399:n5", "p426:n1", "p677:n13")
 
 # Pinned 2026-11-22 by `population_digest()` over the 45 realized crop files.  A crop that is
