@@ -152,7 +152,7 @@ def main():
            "a plan that refuses nothing, checked against the 162 gated payloads")
 
     # ---- "none sent", net 3: the REAL builder, end to end over the real crops
-    payloads = S.build_payloads(calls)
+    payloads = S.build_payloads(calls, S.CROPDIR, None)
     built = {p["row"]["span_id"] for p in payloads}
     ok(len(payloads) == 162, "build_payloads built 162 real payloads")
     ok(not (built & set(plan.refused)),
