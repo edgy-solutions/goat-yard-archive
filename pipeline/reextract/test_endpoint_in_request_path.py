@@ -32,6 +32,18 @@ THIS TEST DOES NOT WIDEN THE REFUSED SET and is not a step toward widening it: w
 hosts should be refused reverses a recorded Lane B design decision and is Chris's to rule.  It
 asserts the law over whatever set the module currently holds.
 
+A STOP WITH THE GUARD'S OWN ERROR IS A REFUSAL (Chris, 2026-12-17, RULING 6e51da245f1cd6ec item 2:
+"the request-path test, so that a stop with an error counts as a refusal").  With main's guard, two
+entry points do not catch the refusal: they stop with an uncaught `ClosedEndpointError` whose message
+says REFUSED.  A real process prints that on stderr and exits 1, and no byte left, so it is the law
+holding.  It is NOT the same as an import or argparse failure before the guard, which would make
+"zero bytes" true and meaningless.  So `guard_stop()` admits an exception only when all three hold:
+the class descends from a `ClosedEndpointError` DEFINED IN the guard file; the innermost frame of
+the traceback is IN the guard file (the guard raised it, not a caller holding the class); and the
+message starts with REFUSED.  Anything else stays UNMEASURED.  Six controls, run before the law,
+show that the classifier admits a real guard refusal and refuses five imitations; the last two are
+raised from code compiled under the guard's file name, so each is refused by one clause alone.
+
 NO NETWORK.  Every egress primitive is replaced before a script is driven.  `connect` records and
 RAISES, so even a permitted host gets no further than the attempt -- which is what makes the
 positive control safe to run.
@@ -144,6 +156,32 @@ def load_guard():
 GUARD = load_guard()
 REFUSED = sorted(GUARD.RESERVED)
 
+# The file the entry points' guard is loaded from (ollama_endpoint.GUARD_PATH, derived the same way).
+GUARD_FILE = os.path.normcase(os.path.abspath(str(HERE.parent / "common" / "endpoint_guard.py")))
+
+
+def _defined_in_guard(cls):
+    mod = sys.modules.get(getattr(cls, "__module__", None) or "")
+    f = getattr(mod, "__file__", None)
+    return bool(f) and os.path.normcase(os.path.abspath(f)) == GUARD_FILE
+
+
+def guard_stop(e):
+    """(True, why) only if `e` is the guard's own refusal, raised by the guard.  Fail closed."""
+    if e is None:
+        return False, "no exception object"
+    if not any(c.__name__ == "ClosedEndpointError" and _defined_in_guard(c) for c in type(e).__mro__):
+        return False, "%s is not a ClosedEndpointError defined in %s" % (type(e).__name__, GUARD_FILE)
+    tb, last = e.__traceback__, None
+    while tb is not None:
+        last, tb = tb, tb.tb_next
+    where = os.path.normcase(os.path.abspath(last.tb_frame.f_code.co_filename)) if last else ""
+    if where != GUARD_FILE:
+        return False, "raised in %s, not inside the guard" % (where or "<no traceback>")
+    if not str(e).startswith("REFUSED"):
+        return False, "the message does not start with REFUSED"
+    return True, "%s raised inside the guard: %s" % (type(e).__name__, str(e).splitlines()[0][:100])
+
 # ---------------------------------------------------------------- the entry points
 # How each script RECEIVES its host is a property of that script, so it is named here rather than
 # guessed.  Call sites on this ref: build_truthset.py:56, hebrew_local_arms.py:416,
@@ -158,14 +196,14 @@ ENTRIES = (
 
 
 def drive(script, argv, env):
-    """Run one script's real __main__ with egress blocked. Returns (code, out, err, exc)."""
+    """Run one script's real __main__ with egress blocked. Returns (code, out, err, exc, exc_obj)."""
     old_argv, old_env = sys.argv[:], {}
     for k, v in env.items():
         old_env[k] = os.environ.get(k)
         os.environ[k] = v
     old_out, old_err = sys.stdout, sys.stderr
     cap_out, cap_err = io.StringIO(), io.StringIO()
-    code, exc = None, None
+    code, exc, exc_obj = None, None, None
     try:
         sys.argv = argv
         sys.stdout, sys.stderr = cap_out, cap_err
@@ -173,8 +211,8 @@ def drive(script, argv, env):
         code = 0
     except SystemExit as e:
         code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-    except BaseException:
-        exc = traceback.format_exc()
+    except BaseException as e:
+        exc, exc_obj = traceback.format_exc(), e
     finally:
         sys.stdout, sys.stderr = old_out, old_err
         sys.argv = old_argv
@@ -183,7 +221,7 @@ def drive(script, argv, env):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-    return code, cap_out.getvalue(), cap_err.getvalue(), exc
+    return code, cap_out.getvalue(), cap_err.getvalue(), exc, exc_obj
 
 
 def main():
@@ -225,6 +263,54 @@ def main():
         return 2
     print("")
 
+    # --- THE CLASSIFIER MUST BE ABLE TO SEE: one real guard refusal admitted, three imitations not ---
+    import ollama_endpoint as _oe
+    _g = _oe._load_guard()
+    _real = None
+    eg.install()
+    try:
+        eg.clear()
+        try:
+            _g.assert_endpoint_allowed("http://%s:11434" % REFUSED[0], source="request-path control")
+        except Exception as e:
+            _real = e
+        _ctl_bytes = eg.total()
+    finally:
+        eg.restore()
+    ok, why = guard_stop(_real)
+    check("CONTROL: a real refusal raised by the guard is a guard stop", ok and _ctl_bytes == 0,
+          "%s; egress=%d" % (why, _ctl_bytes))
+
+    def _raised_here(e):
+        try:
+            raise e
+        except Exception as x:
+            return x
+    ok, why = guard_stop(_raised_here(RuntimeError("REFUSED: a message alone is not a guard stop")))
+    check("CONTROL: a RuntimeError that says REFUSED is NOT a guard stop", not ok, why)
+
+    class ClosedEndpointError(RuntimeError):  # same name, defined in this file
+        pass
+    ok, why = guard_stop(_raised_here(ClosedEndpointError("REFUSED: same name, wrong file")))
+    check("CONTROL: a same-named class from another file is NOT a guard stop", not ok, why)
+    ok, why = guard_stop(_raised_here(_g.ClosedEndpointError("REFUSED: the guard's class, raised here")))
+    check("CONTROL: the guard's own class raised outside the guard is NOT a guard stop", not ok, why)
+
+    # The two above are also caught by the frame clause, so neither isolates a clause by itself.
+    # These two raise from code COMPILED UNDER THE GUARD'S FILE NAME, so the frame clause admits them
+    # and exactly one other clause must refuse: the class clause, then the message clause.
+    def _raised_in_guard_file(src, ns):
+        try:
+            exec(compile(src, GUARD_FILE, "exec"), ns)
+        except Exception as x:
+            return x
+    ok, why = guard_stop(_raised_in_guard_file("raise RuntimeError('REFUSED: wrong class')", {}))
+    check("CONTROL: a non-guard class raised in the guard's file is NOT a guard stop", not ok, why)
+    ok, why = guard_stop(_raised_in_guard_file("raise C('no refusal word')", {"C": _g.ClosedEndpointError}))
+    check("CONTROL: the guard's class raised in the guard's file without REFUSED is NOT a guard stop",
+          not ok, why)
+    print("")
+
     # --- THE LAW, per refused host, per real entry point ------------------------------------
     for host in REFUSED:
         print("refused host %s (endpoint %s):" % (host, GUARD.RESERVED[host]))
@@ -233,18 +319,28 @@ def main():
             eg.install()
             try:
                 eg.clear()
-                code, out, err, exc = drive(script, argv, env)
+                code, out, err, exc, exc_obj = drive(script, argv, env)
                 n_conn, n_send, n_look = len(eg.connects), len(eg.sends), len(eg.lookups)
                 detail = eg.connects[:2] + eg.sends[:2] + eg.lookups[:2]
             finally:
                 eg.restore()
 
             if exc is not None:
-                # An import or argparse failure BEFORE the guard would make "zero bytes" true and
-                # meaningless. Report it as a failure to measure, never as a pass.
-                check("%s @ %s -- reached the guard" % (label, host), False,
-                      "unexpected exception, law UNMEASURED: %s" % exc.strip().splitlines()[-1])
-                continue
+                is_stop, why = guard_stop(exc_obj)
+                if not is_stop:
+                    # An import or argparse failure BEFORE the guard would make "zero bytes" true
+                    # and meaningless. Report it as a failure to measure, never as a pass.
+                    check("%s @ %s -- measured: an exit or the guard's own refusal, not an unexplained exception" % (label, host), False,
+                          "unexpected exception, law UNMEASURED (%s): %s"
+                          % (why, exc.strip().splitlines()[-1]))
+                    continue
+                # The guard's own refusal, uncaught: a real process prints it on stderr and exits 1.
+                # Counted as a refusal by ruling 6e51da24; the byte law below is asserted unchanged.
+                check("%s @ %s -- measured: an exit or the guard's own refusal, not an unexplained exception" % (label, host), True,
+                      "stopped by the guard's own refusal (exit 1 in a process): %s" % why)
+                code, err = 1, err + exc
+            else:
+                check("%s @ %s -- measured: an exit or the guard's own refusal, not an unexplained exception" % (label, host), True, "exit=%r" % code)
 
             check("%s @ %s -- refused (nonzero exit)" % (label, host), code != 0, "exit=%r" % code)
             check("%s @ %s -- said REFUSED on stderr" % (label, host), "REFUSED" in err,
@@ -272,6 +368,10 @@ def main():
     print("    endpoint_guard zero times, so it is not an entry point this file can reach; and IPv6")
     print("    is outside the module entirely (the real resolver is gethostbyname_ex, IPv4).")
     print("")
+    # A case that stops UNMEASURED skips its three law checks; the count makes that visible too.
+    expected = 2 + 6 + 4 * len(REFUSED) * len(ENTRIES)
+    check("the suite ran every check it registers (%d)" % expected,
+          len(PASSED) + len(FAILED) == expected, "ran %d" % (len(PASSED) + len(FAILED)))
     print("%d passed, %d failed" % (len(PASSED), len(FAILED)))
     if FAILED:
         print("")
