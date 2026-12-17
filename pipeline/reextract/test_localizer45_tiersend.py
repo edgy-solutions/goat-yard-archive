@@ -49,6 +49,7 @@ import contextlib
 import copy
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import shutil
@@ -61,6 +62,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # ---------------------------------------------------------------- the socket block (first)
+# Part e's stub server runs in this process on loopback; it IS the stub.  Computed, not written
+# (RULING c414ef89, 2026-12-17: no address literal outside the guard and its tests).
+LOOPBACK = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
 SOCK_CALLS = [0]
 ATTEMPTS = []
 
@@ -72,7 +76,7 @@ def _dest_host(addr):
 def _screen(addr, how):
     SOCK_CALLS[0] += 1
     host = _dest_host(addr)
-    if host != "127.0.0.1":
+    if host != LOOPBACK:
         ATTEMPTS.append((how, host))
         raise OSError("socket block: %s to %r refused" % (how, host))
 
@@ -98,7 +102,7 @@ def _create(address, *a, **k):
 
 def _gai(host, *a, **k):
     SOCK_CALLS[0] += 1
-    if host not in (None, "127.0.0.1"):
+    if host not in (None, LOOPBACK):
         ATTEMPTS.append(("getaddrinfo", host))
         raise OSError("socket block: getaddrinfo for %r refused" % (host,))
     return _o_gai(host, *a, **k)
@@ -121,7 +125,6 @@ class ConnectionStubbed(Exception):
     pass
 
 
-LOOPBACK = "127.0.0.1"      # part e's stub server runs in this process on loopback; it IS the stub
 LOOPBACK_PASSED = [0]
 
 
@@ -530,7 +533,7 @@ shutil.rmtree(SDIR, ignore_errors=True)
 
 # ============================================================ close
 check("the connection stub: nothing but its own control ever reached it", not STUB_REACHED, repr(STUB_REACHED))
-check("the socket block: no destination but 127.0.0.1 was ever attempted", not ATTEMPTS, repr(ATTEMPTS))
+check("the socket block: no destination but loopback was ever attempted", not ATTEMPTS, repr(ATTEMPTS))
 check("sys.stdout and sys.argv are restored, route tables untouched",
       sys.stdout is ORIG_STDOUT and sys.argv == ORIG_ARGV and L.MESSAGES_ARMS == ORIG_MSGS)
 for d in STUB_DIRS:

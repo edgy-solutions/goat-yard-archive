@@ -1,8 +1,9 @@
 """Run provenance header: every run records WHICH MACHINE produced it (Chris's ruling, 2026-09-20).
 
     from run_header import build_header, require_endpoint
-    hdr = build_header(host="192.168.1.126", model="qwen3.6-16k:35b", extra={"seam": "baml"})
-    # -> endpoint_id "A", endpoint_host "192.168.1.126:11434", model_digest16, config_sha16
+    from endpoint_guard import endpoint_for_id
+    hdr = build_header(host=endpoint_for_id("C"), model="qwen3.6-16k:35b", extra={"seam": "baml"})
+    # -> endpoint_id "C", endpoint_host "<C's address>:11434", model_digest16, config_sha16
 
 WHY THIS EXISTS. The frozen vol1 run is a **signed artifact and is not regenerable**: Chris adjudicated its
 strings on 2026-09-06, and those signatures are the truth this lane scores against. Its `config_header`
@@ -114,13 +115,18 @@ REF = "C:/Users/cnogr/git/gpu-servers.md"
 # port, on whichever address carries them, and 192.168.1.213 is now that address and
 # carries both.  It is the only address in this table that maps to two letters, which
 # is why `normalize_hostport` keeping the port is load-bearing and not tidiness.
-ENDPOINT_IDS = {
-    "192.168.1.126:11434": "A",
-    "192.168.1.213:11434": "C",
-    "192.168.1.213:11435": "D",
-    "192.168.1.179:11434": "E",
-    "192.168.1.188:11434": "F",
-}
+#
+# DERIVED FROM THE GUARD SINCE 2026-12-17 (RULING c414ef89ec667300, item 1, word for word in
+# dr-voluminous/reextract_vol1/audits/RULING_laneB_ten_files_one_rule_20261217_c414ef89ec667300.json):
+# "Code gets its endpoint from the guard by endpoint ID.  No address literal outside the guard
+# and its tests."  The table is built below `normalize_hostport` from the guard's
+# ENDPOINTS_BY_ID (C, D) and CLOSED_ENDPOINTS (E, F), so this module holds no address of its
+# own.  Two consequences, both deliberate and both reported:
+#   - A (ai1) is no longer here: the guard does not know it, so a header for it is stamped
+#     UNREGISTERED:<host:port>, which this table's own rule calls the honest answer.
+#   - B4 is in the guard's ENDPOINTS_BY_ID but is skipped (_UNWITNESSED), for the .198 reason
+#     above: its address does not determine its machine without a device witness.
+_UNWITNESSED = ("B4",)
 
 
 class HeaderMissingEndpoint(RuntimeError):
@@ -136,6 +142,23 @@ def normalize_hostport(host, port=None):
     if stripped.count(":") == 1 and stripped.rsplit(":", 1)[1].isdigit():
         return f"{ip}:{stripped.rsplit(':', 1)[1]}"
     return f"{ip}:{port or DEFAULT_PORT}"
+
+
+def _derive_endpoint_ids():
+    """address:port -> letter, from the guard.  The import is local so that no letter -> address
+    map is ever bound in this module (the no-inverse rule at ENDPOINT_IDS)."""
+    from endpoint_guard import CLOSED_ENDPOINTS, ENDPOINTS_BY_ID
+    table = {}
+    for letter, url in ENDPOINTS_BY_ID.items():
+        if letter in _UNWITNESSED:
+            continue
+        table[normalize_hostport(url)] = letter
+    for ip, letter in CLOSED_ENDPOINTS.items():
+        table["%s:%d" % (ip, DEFAULT_PORT)] = letter
+    return table
+
+
+ENDPOINT_IDS = _derive_endpoint_ids()
 
 
 def endpoint_id(hostport):

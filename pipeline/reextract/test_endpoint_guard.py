@@ -44,7 +44,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from endpoint_guard import resolve_host, host_ip, EndpointMissing, EndpointRefused, RESERVED
+from endpoint_guard import resolve_host, host_ip, EndpointMissing, EndpointRefused, RESERVED, ENDPOINTS_BY_ID
 
 # Lane B owns these two; the guard must be wired into both.
 OWNED = ["build_truthset.py", "nikud_audit_run.py"]
@@ -134,8 +134,12 @@ for ip, eid in RESERVED.items():
         os.environ.pop("_EG_TEST_HOST", None)
 
 # --- the refusal must not be defeatable by a permitted host that merely CONTAINS a reserved string ---
-check("host_ip('192.168.1.169') == 192.168.1.169", host_ip("192.168.1.169") == "192.168.1.169")
-check("permitted host passes", resolve_host("192.168.1.169") == "192.168.1.169")
+# Until 2026-12-17 the permitted fixture was .169, which the guard has refused since 2026-12-06 (a
+# network switch): this suite was red on its own fixture.  Since RULING c414ef89 the permitted host
+# is read from the guard -- C's address -- so it cannot go stale the way .100 and .169 did.
+_C = host_ip(ENDPOINTS_BY_ID["C"])
+check("host_ip(C's address) is the bare address", host_ip(_C) == _C and ":" not in _C, _C)
+check("permitted host passes", resolve_host(_C) == _C)
 # This fixture was `192.168.1.100:11434` from 2026-09-20 until 2026-11-28.  It was correct when
 # written -- .100 was B2, open and in service -- and became wrong on 2026-11-14, when the
 # register retired the host with the words "Send nothing to it".  Nothing noticed for fourteen
@@ -150,10 +154,12 @@ check("permitted host passes", resolve_host("192.168.1.169") == "192.168.1.169")
 # registered non-reserved host serves.  .169:11435 is D, registered and assigned, and differs
 # from the line above only by port -- the C/D distinction the port handling exists for.  A
 # REGISTERED host was chosen so this pre-empts nothing in the open allow-list question.
-check("permitted host with port passes", resolve_host("192.168.1.169:11435") == "192.168.1.169:11435")
+_D_HP = ENDPOINTS_BY_ID["D"].split("//", 1)[1].split("/", 1)[0]
+check("permitted host with port passes", resolve_host(_D_HP) == _D_HP)
 
 # A path or userinfo must not be able to smuggle a reserved address past the check.
-for sneaky in ("http://192.168.1.179:11434/../v1", "http://user@192.168.1.188:11434"):
+_R0, _R1 = sorted(RESERVED)[0], sorted(RESERVED)[-1]
+for sneaky in ("http://%s:11434/../v1" % _R0, "http://user@%s:11434" % _R1):
     try:
         got = resolve_host(sneaky)
         check(f"refuse {sneaky!r}", False, f"RETURNED {got!r}")
@@ -169,7 +175,7 @@ for script in OWNED:
         continue
 
     # Reserved endpoint via env -> must exit non-zero, must say REFUSED, must cite gpu-servers.md.
-    env = dict(os.environ, OLLAMA_HOST="192.168.1.179", PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, OLLAMA_HOST=sorted(RESERVED)[0], PYTHONIOENCODING="utf-8")
     r = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=120,
                        cwd=str(HERE), env=env)
     out = (r.stdout or "") + (r.stderr or "")

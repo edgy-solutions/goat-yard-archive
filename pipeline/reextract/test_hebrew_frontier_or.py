@@ -41,6 +41,106 @@ import nikud_gate                                                            # n
 import hebrew_frontier_or as F
 from run_header import require_endpoint, HeaderMissingEndpoint
 
+# THE WORK FOLDER. Chris, 2026-12-17 (ruling c414ef89, item 3): "use the paths setting the reading lanes
+# already agreed (data root and private worktree). No new setting. A test must not write into the private
+# repo's data folder; give it a work folder."
+# The three crop folders are split across the two roots of that setting. Their JSON indexes are tracked
+# in the private worktree (diag.DATA, the @repo root); their pictures are not in git and live under the
+# data root, in truthset_crops/ (Chris, 2026-12-13, item 2 -- the place score45_run.CROP_ROOT reads).
+# This test assembles one copy of each folder in a fresh temp folder, points diag at the copies, and
+# checks at the end that neither root changed. The manifests' `path` fields name laptop locations; in
+# the copies each names the copied picture, by file name, in the folder its manifest sits in. Nothing
+# else in a copied index is changed. The folder is removed when the test exits.
+import atexit as _ax, hashlib as _hl, shutil as _shw, tempfile as _tfw         # noqa: E402
+from pathlib import PureWindowsPath as _PW                                     # noqa: E402
+
+_CROP_ROOT = diag._prm.DATA / "truthset_crops"
+_WORK = Path(_tfw.mkdtemp(prefix="frontier_or_work_"))
+_ax.register(_shw.rmtree, str(_WORK), True)
+_WATCHED = [diag.DATA] + [_CROP_ROOT / _d.name for _d in (diag.CROPDIR, diag.AS_SENT, diag.SENT_SHA)]
+
+
+def _tree(roots):
+    out = {}
+    for r in roots:
+        for p in sorted(r.rglob("*")):
+            if p.is_file():
+                out[str(p)] = _hl.sha256(p.read_bytes()).hexdigest()
+    return out
+
+
+def _assemble(d):
+    w = _WORK / d.name
+    w.mkdir()
+    n = 0
+    for src_dir in (d, _CROP_ROOT / d.name):
+        for p in sorted(src_dir.iterdir()):
+            if p.is_file():
+                if (w / p.name).exists():
+                    # In both roots: one file only if the copies are the same (bytes, or for JSON the
+                    # same parsed value -- the laptop copy has CRLF line ends); else refuse to choose.
+                    # The private worktree's copy, copied first, is the one kept.
+                    a, b = (w / p.name).read_bytes(), p.read_bytes()
+                    if a != b and not (p.suffix == ".json" and json.loads(a) == json.loads(b)):
+                        raise RuntimeError("work folder: %s differs between the two roots" % p.name)
+                    continue
+                _shw.copy2(p, w / p.name)
+                n += 1
+    mf = w / "manifest.json"
+    if mf.exists():
+        man = json.loads(mf.read_text(encoding="utf-8"))
+        for m in man:
+            for v in m.values():
+                if isinstance(v, dict) and isinstance(v.get("path"), str):
+                    v["path"] = str(w / _PW(v["path"]).name)
+        mf.write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
+    for sc in sorted(w.glob("*.parent.json")):
+        # A band-clip's record names its parent crop by laptop path: point it at the work copy of that
+        # crop, in the work copy of the parent's folder, which must already be assembled.
+        rec = json.loads(sc.read_text(encoding="utf-8"))
+        par = _WORK / _PW(rec["parent"]).parent.name / _PW(rec["parent"]).name
+        if not par.exists():
+            raise RuntimeError("work folder: %s names a parent with no work copy: %s" % (sc.name, par))
+        rec["parent"] = str(par)
+        sc.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    if n == 0:
+        raise RuntimeError("work folder: nothing to copy for %s" % d.name)
+    return w
+
+
+import hebrew_pad_probe as _PPw                                               # noqa: E402
+# hebrew_pad_probe writes its folders as laptop paths, outside the setting; the test translates them
+# with the setting's own reader (the same translation every wrapped file does) and copies the folder.
+_TR = diag._prm.for_file(__file__)
+_PPw_DIR = Path(_TR(str(_PPw.PROBE)))
+_WATCHED.append(_CROP_ROOT / _PPw_DIR.name)
+
+_BEFORE = _tree(_WATCHED)
+diag.CROPDIR = _assemble(diag.CROPDIR)
+diag.AS_SENT = _assemble(diag.AS_SENT)
+diag.SENT_SHA = _assemble(diag.SENT_SHA)
+diag.SENT_INDEX = diag.SENT_SHA / "index.jsonl"
+_PPw.PROBE = _assemble(_PPw_DIR)
+_PPw.CLIP = _PPw.PROBE / _PPw.CLIP.name
+_PPw.SHEET_JSON = Path(_TR(str(_PPw.SHEET_JSON)))       # read only: an approval record, tracked in dv
+
+
+def _in_scratch(tag, fn):
+    """Run fn with diag.CROPDIR on a throwaway copy of the work crop folder; return (result, copy).
+
+    diag.crops(save=True) re-cuts every PNG it builds. On this machine a re-cut is pixel-identical to
+    the laptop's crop but not byte-identical (the PNG encoding differs; measured 2026-12-17, 41 of 61
+    files, 0 with a pixel difference), and every gate hashes bytes. A cut into the work copy would move
+    the hashes the later sections check against Chris's approvals, so a call that cuts gets a copy."""
+    live = diag.CROPDIR
+    scr = _WORK / ("scratch_" + tag) / live.name
+    _shw.copytree(live, scr)
+    diag.CROPDIR = scr
+    try:
+        return fn(), scr
+    finally:
+        diag.CROPDIR = live
+
 fails = []
 ran = []            # every check that actually EXECUTED -- see CHECK_FLOOR at the bottom of this file
 
@@ -661,15 +761,29 @@ check("the manifest on disk holds the whole build set, sealed spans included",
 check("the send scope is IN the manifest -- the exact spans the narrowing dropped",
       all(s in MAN for s in SH.scope()[0]), sorted(set(SH.scope()[0]) - set(MAN)))
 _narrowed = None
+# crops() cuts every PNG BEFORE its index guard refuses, so this call writes pictures. It gets its own
+# copy of the crop folder: the cuts land there, and every later section still reads the pixels that were
+# approved and sent (see _in_scratch at the top for why the bytes would move).
+_live_cropdir = diag.CROPDIR
+_scr = _WORK / "narrowing_scratch" / _live_cropdir.name
+_shw.copytree(_live_cropdir, _scr)
+diag.CROPDIR = _scr
 try:
-    diag.crops(save=True, include_sealed=False)          # the call that did the damage
-except RuntimeError as e:
-    _narrowed = str(e)
-check("and a narrowing write REFUSES, naming the spans it would have lost",
-      _narrowed and "would DROP" in _narrowed and "p726:n3" in _narrowed, _narrowed)
-check("the refusal left the index alone: it still holds every span",
-      set({m["span_id"] for m in json.loads((diag.CROPDIR / "manifest.json").read_text("utf-8"))})
-      == set(MAN))
+    try:
+        diag.crops(save=True, include_sealed=False)          # the call that did the damage
+    except RuntimeError as e:
+        _narrowed = str(e)
+    check("and a narrowing write REFUSES, naming the spans it would have lost",
+          _narrowed and "would DROP" in _narrowed and "p726:n3" in _narrowed, _narrowed)
+    check("the refusal left the index alone: it still holds every span",
+          set({m["span_id"] for m in json.loads((diag.CROPDIR / "manifest.json").read_text("utf-8"))})
+          == set(MAN))
+finally:
+    diag.CROPDIR = _live_cropdir
+_recut = sorted(p.name for p in _scr.glob("*.png")
+                if diag._sha(p) != diag._sha(_live_cropdir / p.name))
+print("  note  after the refused call, %d of the %d PNGs in its copy differ from the data root's: %s"
+      % (len(_recut), len(list(_scr.glob("*.png"))), " ".join(_recut)))
 
 print("\n(13) the clip flag is acted on, not merely recorded")
 # Lane A's point, and the real remaining gap: a clipped crop is a valid PNG, so until something acts on
@@ -839,7 +953,8 @@ check("and the bare prompt never refers to a second image",
       "image 2" not in AX.prompt_for(False, True, "x").lower())
 
 # The send population: 19, not L._built's 20. This is the defect fixed in support(), not repeated here.
-_pop = AX.built()
+# AX.built() goes through hebrew_local_arms._built, which calls diag.crops(save=True): it cuts.
+_pop, _ = _in_scratch("context_axes", AX.built)
 _un = {s["span_id"] for s in diag.build_set(include_sealed=True) if s["unscorable"]}
 check("the axes population excludes unscorable spans (L._built returns 20 where score() tallies 19)",
       _pop and not ({s["span_id"] for s in _pop} & _un),
@@ -851,24 +966,35 @@ check("every span in it has a context strip, or the strip axis would be silently
       all(s.get("context_strip") for s in _pop))
 
 # Guards that must fire before the wire, not after it.
-# Since 2026-12-17 the refusal is the shared guard's, not a pair hand-rolled in AX: the closed address is
-# read from the guard, and the refusal must be the guard's ClosedEndpointError saying REFUSED.
+# Since 2026-12-17 the refusal is the shared guard's, not a pair hand-rolled in AX.  Since RULING
+# c414ef89 (same day) AX takes an endpoint ID, so the closed ID is read from the guard and the refusal
+# must be the guard's EndpointError saying REFUSED and naming that ID.
 _E = sorted(AX.OE.guard.CLOSED_ENDPOINTS)[0]
+_E_ID = AX.OE.guard.CLOSED_ENDPOINTS[_E]
 try:
-    AX.run(_E + ":11435", ["x"])
+    AX.run(_E_ID, ["x"])
     _res = "NO RAISE"
-except AX.OE.guard.ClosedEndpointError as e:
-    _res = "RESERVED" if str(e).startswith("REFUSED") and _E in str(e) else str(e)[:60]
+except AX.OE.guard.EndpointError as e:
+    _res = "RESERVED" if str(e).startswith("REFUSED") and repr(_E_ID) in str(e) else str(e)[:60]
 except Exception as e:
     _res = type(e).__name__
 check("a run at the RESERVED production pair raises before any request is built", _res == "RESERVED",
       _res)
+# An ADDRESS where an ID belongs is refused too: the entry point accepts no address of any kind.
+try:
+    AX.run(_E, ["x"])
+    _res = "NO RAISE"
+except AX.OE.guard.EndpointError as e:
+    _res = "REFUSED" if str(e).startswith("REFUSED") else str(e)[:60]
+except Exception as e:
+    _res = type(e).__name__
+check("an address in place of an endpoint ID is refused by the guard", _res == "REFUSED", _res)
 try:
     AX.run(None, ["x"])
     _res = "NO RAISE"
 except RuntimeError as e:
     _res = "NO DEFAULT" if "no default endpoint" in str(e) else str(e)[:60]
-check("a run with no --host raises: there is no default endpoint", _res == "NO DEFAULT", _res)
+check("a run with no --endpoint raises: there is no default endpoint", _res == "NO DEFAULT", _res)
 _axsrc = (HERE / "hebrew_context_axes.py").read_text(encoding="utf-8")
 check("both channels route their base64 through the gated encoder, so neither can skip the input guard",
       _axsrc.count("L._b64(") == 2 and "base64.b64encode" not in _axsrc)
@@ -972,7 +1098,14 @@ finally:
     SHEET.F.crop_sha = _orig
 check("one crop re-cut after approval moves the name, so it lands on a NEW file", _moved)
 
-# And the assertion that watches the naming.
+# And the assertion that watches the naming. derived_out() puts TODAY's date in the name, so a real
+# sidecar is found at _n19 only on the day it was written (2026-10-04): on any other day nothing is there,
+# refuse_to_clobber returns, and this check failed on the calendar rather than on the code. The check
+# now builds its own sidecar -- an approval over other pixels -- at the derived name, in the work folder.
+if _n19.parent != _WORK:
+    raise RuntimeError("derived_out left the work folder: %s" % _n19)
+_n19.with_suffix(".json").write_text(json.dumps({"crop_sha16": {"aaa:n0": "0123456789abcdef"}}),
+                                     encoding="utf-8")
 try:
     SHEET.refuse_to_clobber(str(_n19), {"zzz:n9": "deadbeefdeadbeef"})
     _r = "NO RAISE"
@@ -1064,8 +1197,8 @@ if _src:
           "parent-is-not-an-A2-span-box-crop" in (diag.gate_outbound(_p, offnet=True)[1] or ""))
 
 # The live item 6(b) pixel, as it sits on disk: it is the thing the contact sheet shows.
-_LIVE = ("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits/hebrew_pad_probe_20261004/"
-         "p912_n2_A2_bandclip.png")
+_LIVE = str(_PPw.CLIP)          # its work copy -- see THE WORK FOLDER at the top of this file
+check("the item 6(b) clip is on disk to test (a skipped check watches nothing)", os.path.exists(_LIVE), _LIVE)
 if os.path.exists(_LIVE):
     check("the item 6(b) clip on disk passes the gate",
           diag.gate_outbound(_LIVE, offnet=True)[1] is None, str(diag.gate_outbound(_LIVE, offnet=True)[1]))
@@ -1584,8 +1717,20 @@ check("importing the helper does not RUN a generator (it is not defined in draw_
                                               "draw_pool.py"), encoding="utf-8").read(),
       "`from draw_pool import _git` would execute the whole draw at import time")
 
+print("\n(work folder) the test read through the paths setting and wrote only into its own folder")
+check("every crop this test read was a work copy, not a file in either root",
+      diag.CROPDIR.parent == _WORK and all(Path(c).parent == diag.CROPDIR for _s, c, _x in CS),
+      str(diag.CROPDIR))
+_AFTER = _tree(_WATCHED)
+check("nothing in the private repo's audits folder or the data root's crop folders changed",
+      _AFTER == _BEFORE,
+      sorted(set(_AFTER) ^ set(_BEFORE)) + sorted(k for k in _AFTER if _BEFORE.get(k, _AFTER[k]) != _AFTER[k]))
+check("and the watch was not over nothing", len(_BEFORE) > 100, str(len(_BEFORE)))
+
 # pin it to the exact number, or the suite starts failing on its own growth.
-CHECK_FLOOR = 307
+# 312 on 2026-12-17: the first run on this machine that reached the end of the file (the work folder).
+# 313 the same day: RULING c414ef89 added "an address in place of an endpoint ID is refused".
+CHECK_FLOOR = 313
 if len(ran) < CHECK_FLOOR:
     fails.append(f"only {len(ran)} checks executed, floor is {CHECK_FLOOR} -- a section was dropped or "
                  f"something raised mid-file. Last check to run: {ran[-1] if ran else '(none)'}")

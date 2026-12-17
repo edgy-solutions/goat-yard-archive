@@ -1,12 +1,13 @@
 """Local vision arms for the Hebrew span diagnostic, on endpoint D. Chris's amendment, 2026-09-20.
 
     python hebrew_local_arms.py crops
-    python hebrew_local_arms.py run --host 192.168.1.169:11435 --model glm-ocr:bf16
+    python hebrew_local_arms.py run --endpoint D --model glm-ocr:bf16
     python hebrew_local_arms.py score
     python hebrew_local_arms.py matrix
 
 WHAT THIS ADDS. `hebrew_aperture_diag.py` ran two models on endpoint C over the 10 non-sealed signed spans.
-This runs four more LOCAL models on endpoint D (`192.168.1.169:11435`, the Strix Halo iGPU) over **n=19** --
+This runs four more LOCAL models on endpoint D (the Strix Halo iGPU; then on `.169`, which has been a
+network switch since 2026-12-06 -- D is now named by ID and its address comes from the guard) over **n=19** --
 the same signed sitting with its sealed half restored under ruling 2's carve-out. Same crops, same two
 apertures, scored against SIGNED verdicts only. **No data leaves the network.** Page numbers are FILE pages
 (printed = file - 88).
@@ -60,7 +61,7 @@ from PIL import Image
 import hebrew_aperture_diag as D
 import nikud_gate
 import script_gate
-from endpoint_guard import resolve_host, EndpointMissing, EndpointRefused
+from endpoint_guard import endpoint_for_id, EndpointError
 from endpoint_canary import Canary, CanaryFailed, suspect_from_log
 from run_header import build_header, endpoint_id, model_digest, normalize_hostport
 from hebrew_recrop import _RECROP_PROMPT
@@ -392,8 +393,11 @@ if __name__ == "__main__":
         pass
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["crops", "run", "score", "matrix"])
-    ap.add_argument("--host", default=None,
-                    help="REQUIRED for run: endpoint host:PORT, e.g. 192.168.1.169:11435 (D). No default.")
+    # RULING c414ef89 (2026-12-17): "Code gets its endpoint from the guard by endpoint ID."  The
+    # address comes from the guard's endpoint_for_id; an address in place of an ID is refused by it.
+    ap.add_argument("--endpoint", default=None,
+                    help="REQUIRED for run: endpoint ID, e.g. D; its address comes from the shared guard. "
+                         "No default.")
     ap.add_argument("--model", action="append", default=None, help="one arm; repeatable. Default: all four.")
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--no-sealed", action="store_true")
@@ -412,11 +416,15 @@ if __name__ == "__main__":
             n += 1
         print(f"{n} spans")
     elif a.cmd == "run":
+        if not a.endpoint:
+            print("REFUSED: hebrew_local_arms run needs --endpoint <ID>; there is no default endpoint "
+                  "(gpu-servers.md names the IDs).", file=sys.stderr)
+            sys.exit(2)
         try:
-            host = resolve_host(a.host, who="hebrew_local_arms")
-        except (EndpointMissing, EndpointRefused) as e:
+            url = endpoint_for_id(a.endpoint)
+        except EndpointError as e:
             print("", file=sys.stderr); print(e, file=sys.stderr); print("", file=sys.stderr); sys.exit(2)
-        hostport = normalize_hostport(host)
+        hostport = normalize_hostport(url)
         models = a.model or ARMS
         if not out.exists():
             io.open(out, "w", encoding="utf-8").write(json.dumps(build_header(

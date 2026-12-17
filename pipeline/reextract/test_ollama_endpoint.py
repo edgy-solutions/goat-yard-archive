@@ -105,12 +105,41 @@ CLIENT_LIBRARIES = {"httpx", "requests", "urllib", "urllib3", "aiohttp", "socket
 # keeps them honest is negative: no address of their own and no environment read. The moment
 # one of them grows an `os.getenv("OLLAMA_HOST", ...)` it has become an entry point without
 # the refusals, and t_a_send_layer_obtains_no_address_of_its_own goes red.
+#
+# endpoint_canary.py and run_header.py joined on 2026-12-17 (Lane B, RULING c414ef89ec667300:
+# "Code gets its endpoint from the guard by endpoint ID.  No address literal outside the guard
+# and its tests."): both take the hostport from their caller -- the canary reads through it, the
+# header reads /api/tags from it -- and since that ruling neither holds an address (run_header's
+# letter table is derived from the guard).
 SEND_LAYERS = (
     "column_probe.py",
     "hebrew_recrop.py",
     "per_note_extract.py",
     "script_probe.py",
+    "endpoint_canary.py",
+    "run_header.py",
 )
+
+# The classes below were added by Lane B on 2026-12-17 under RULING c414ef89ec667300, item 1
+# (recorded word for word in dr-voluminous reextract_vol1/audits/
+# RULING_laneB_ten_files_one_rule_20261217_c414ef89ec667300.json): "Code gets its endpoint from the
+# guard by endpoint ID.  No address literal outside the guard and its tests.  A file that is dead or
+# laptop-only is marked so it refuses loudly."  Each class has a positive property, asserted in
+# t_every_declared_class_has_its_property, so a file cannot be parked in one to get out of a check.
+#
+# GUARD_SIDE: the guard's own pin and the guard's tests.  The ruling allows these literals: the pin
+# states the ruling's addresses INDEPENDENTLY of the guard (deriving them from the guard would make
+# it check itself), and the tests name the addresses they assert refusals over.  Skipped by the
+# holders scan; must name endpoint_guard and import no client library.
+GUARD_SIDE = ("guard_pin.py", "test_endpoint_guard.py")
+# ENTRY_BY_ID: entry points that take an endpoint ID and ask the guard (endpoint_for_id).  Unlike
+# THIRTEEN they accept no address at all, so they are not driven through ollama_endpoint.
+ENTRY_BY_ID = ("hebrew_context_axes.py", "hebrew_local_arms.py")
+# HOSTED_ROUTED: hosted calls that go through the guard's sanctioned hosted_route.
+HOSTED_ROUTED = ("localizer45_run.py",)
+# SOCKET_BLOCKING_TESTS: tests that import socket only to REPLACE its egress primitives, so that a
+# send is recorded and refused.  Asserted by the assignment to socket.socket.connect.
+SOCKET_BLOCKING_TESTS = ("test_endpoint_in_request_path.py", "test_localizer45_tiersend.py")
 
 # escalation_tier.py also imports httpx, and is listed apart from the four above because it is
 # a different case, not a send layer with a host parameter: it POSTs to
@@ -124,6 +153,11 @@ SEND_LAYERS = (
 # commit about removing .179 defaults. It is here so the fact is recorded in executable form
 # and so a reader of this suite is not told the census is clean when it is not.
 HOSTED_UNROUTED = ("escalation_tier.py",)
+# Four more, recorded 2026-12-17 by Lane B (RULING c414ef89): hosted callers that hold no address
+# and do not go through hosted_route either.  Same reason as above: routing them is a deliberate
+# change under the 2026-11-30 ruling, put to Chris, not a line in this commit.
+HOSTED_UNROUTED += ("cost_recompute.py", "hebrew_aperture_frontier.py", "hebrew_frontier_or.py",
+                    "score45_run.py")
 
 NEW_CD_HOST = "192.168.1.213"
 OLD_CD_HOST = "192.168.1.169"
@@ -549,6 +583,8 @@ def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
     for f in sorted(os.listdir(HERE)):
         if not f.endswith(".py") or f == os.path.basename(__file__):
             continue
+        if f in GUARD_SIDE:     # RULING c414ef89: "outside the guard and its tests"
+            continue
         found = addresses_in_code(f)
         if found:
             holders[f] = found
@@ -561,22 +597,72 @@ def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
     present = sorted(f for f in os.listdir(HERE) if f.endswith(".py"))
     assert len(present) > 20, "only %d .py found -- the scan is not looking at the directory"
     senders = {f for f in present if imported_modules(read(f)) & CLIENT_LIBRARIES}
-    declared = (set(THIRTEEN) | set(SEND_LAYERS) | set(HOSTED_UNROUTED)
-                | {"ollama_endpoint.py", os.path.basename(__file__)})
+    classes = (set(THIRTEEN) | set(SEND_LAYERS) | set(HOSTED_UNROUTED) | set(ENTRY_BY_ID)
+               | set(HOSTED_ROUTED) | set(SOCKET_BLOCKING_TESTS))
+    declared = classes | {"ollama_endpoint.py", os.path.basename(__file__)}
     undeclared = sorted(senders - declared)
     assert not undeclared, (
         "these reach a client library and are in no class: %s -- put each in THIRTEEN if it "
-        "obtains an address, SEND_LAYERS if its caller supplies one, or HOSTED_UNROUTED, and "
-        "say which in the commit" % undeclared)
-    gone = sorted((set(THIRTEEN) | set(SEND_LAYERS) | set(HOSTED_UNROUTED)) - set(present))
+        "obtains an address, SEND_LAYERS if its caller supplies one, ENTRY_BY_ID if it takes an "
+        "endpoint ID, HOSTED_ROUTED or HOSTED_UNROUTED, or SOCKET_BLOCKING_TESTS, and say which "
+        "in the commit" % undeclared)
+    gone = sorted((classes | set(GUARD_SIDE)) - set(present))
     assert not gone, "listed but absent: %s" % gone
-    return ("no address in %d .py files; %d senders declared (%d entry points, %d send "
-            "layers, %d hosted-unrouted)" % (len(present), len(senders), len(THIRTEEN),
-                                             len(SEND_LAYERS), len(HOSTED_UNROUTED)))
+    return ("no address in %d .py files outside %d guard-side; %d senders declared (%d entry "
+            "points, %d by id, %d send layers, %d hosted-routed, %d hosted-unrouted, %d "
+            "socket-blocking tests)" % (len(present), len(GUARD_SIDE), len(senders), len(THIRTEEN),
+                                        len(ENTRY_BY_ID), len(SEND_LAYERS), len(HOSTED_ROUTED),
+                                        len(HOSTED_UNROUTED), len(SOCKET_BLOCKING_TESTS)))
+
+
+def _assigns_to(src, dotted):
+    """True if any assignment target (tuple targets unpacked) unparses to `dotted`."""
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                for e in (t.elts if isinstance(t, ast.Tuple) else [t]):
+                    if ast.unparse(e) == dotted:
+                        return True
+    return False
+
+
+def t_every_declared_class_has_its_property():
+    """A class is a claim about the file, so each one is checked for the property that earns it.
+
+    Added 2026-12-17 under RULING c414ef89ec667300.  Without this, a list is a way out of the
+    holders scan or the sender census: a file parked in GUARD_SIDE or SOCKET_BLOCKING_TESTS would
+    pass for no reason.  Each property is positive, so a mutant that removes it turns this red.
+    """
+    for f in GUARD_SIDE:
+        code = code_only(read(f))
+        assert "endpoint_guard" in code, "%s is GUARD_SIDE but names no endpoint_guard" % f
+        assert not (imported_modules(read(f)) & CLIENT_LIBRARIES), (
+            "%s is GUARD_SIDE but imports a client library" % f)
+    for f in ENTRY_BY_ID:
+        code = code_only(read(f))
+        assert "endpoint_for_id(" in code, "%s is ENTRY_BY_ID but never calls endpoint_for_id" % f
+        assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
+        assert "OLLAMA_HOST" not in code, "%s reads the environment" % f
+        assert '"--host"' not in code, "%s still accepts --host" % f
+    for f in HOSTED_ROUTED:
+        code = code_only(read(f))
+        assert "hosted_route(" in code, "%s is HOSTED_ROUTED but never calls hosted_route" % f
+        assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
+    for f in SOCKET_BLOCKING_TESTS:
+        assert f.startswith("test_"), "%s is not a test" % f
+        assert _assigns_to(read(f), "socket.socket.connect"), (
+            "%s is SOCKET_BLOCKING_TESTS but never replaces socket.socket.connect" % f)
+    for f in HOSTED_UNROUTED:
+        code = code_only(read(f))
+        assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
+        assert "OLLAMA_HOST" not in code, "%s reads the environment" % f
+    return ("%d guard-side, %d by id, %d hosted-routed, %d socket-blocking, %d hosted-unrouted: "
+            "each has its property" % (len(GUARD_SIDE), len(ENTRY_BY_ID), len(HOSTED_ROUTED),
+                                       len(SOCKET_BLOCKING_TESTS), len(HOSTED_UNROUTED)))
 
 
 def t_a_send_layer_obtains_no_address_of_its_own():
-    """The four send layers take `host` from their caller: no literal, no environment read.
+    """The send layers take `host` from their caller: no literal, no environment read.
 
     This is the property that keeps the entry-point boundary real. These files are where the
     POST actually happens, so if one of them ever resolves its own address the guard stops
@@ -894,6 +980,7 @@ CHECKS = (
     t_no_consumer_resolves_an_address_at_module_scope,
     t_the_remainder_is_empty_and_the_directory_census_is_pinned,
     t_a_send_layer_obtains_no_address_of_its_own,
+    t_every_declared_class_has_its_property,
     t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way,
     t_every_entry_point_refuses_an_unset_address_when_actually_called,
     t_every_entry_point_refuses_closed_endpoint_e_when_actually_called,

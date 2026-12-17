@@ -147,7 +147,9 @@ if __name__ == "__main__":
     def _good(hostport, model, opts=None):
         return NONCE
 
-    c = Canary("127.0.0.1:0", "m", every=2, reader=_good)
+    # The born test never sends (the reader is stubbed), so the hostport is a label, not an address
+    # (RULING c414ef89, 2026-12-17: no address literal outside the guard and its tests).
+    c = Canary("born-test-not-an-address:0", "m", every=2, reader=_good)
     c.check("start")
     assert c.tick(("a", "A2")) is None and c.tick(("b", "A2"))["ok"]
     c.reader = _bad

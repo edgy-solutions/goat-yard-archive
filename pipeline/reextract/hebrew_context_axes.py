@@ -1,7 +1,7 @@
 """Item 6(a): the context axes, strip on/off x text on/off, on the LOCAL D arms. 2026-10-04.
 
     python hebrew_context_axes.py plan
-    python hebrew_context_axes.py run  --host 192.168.1.213:11435
+    python hebrew_context_axes.py run  --endpoint D
     python hebrew_context_axes.py score
 
 WHAT THIS MEASURES. Every Hebrew read in this lane has been given context in one of two channels: an
@@ -148,16 +148,18 @@ def ink_state(im):
     return "BLANK" if lo == hi else "INK"
 
 
-def run(hostport, models, out=OUT, cells=None):
+def run(endpoint, models, out=OUT, cells=None):
     cells = cells or CELLS
     # The endpoint is decided by the shared guard, first, before anything is read (2026-12-17). This
     # file used to hand-roll the E/F pair here and default --host to 192.168.1.169:11435, which since
     # 2026-12-06 is a network switch; the guard refuses E and F, the refused destinations and anything
     # unassigned. Its refusal is a ClosedEndpointError, a RuntimeError, raised before any request.
-    if not hostport:
-        raise RuntimeError("--host is required for run: there is no default endpoint")
-    hp = normalize_hostport(hostport)
-    OE.guard.assert_endpoint_allowed("http://" + hp, source="hebrew_context_axes --host")
+    # RULING c414ef89 (2026-12-17): "Code gets its endpoint from the guard by endpoint ID."  So the
+    # argument is an ID and the address is the guard's; an address in place of an ID, or a closed
+    # ID, is refused by endpoint_for_id with REFUSED (an EndpointError, also a RuntimeError).
+    if not endpoint:
+        raise RuntimeError("--endpoint is required for run: there is no default endpoint")
+    hp = normalize_hostport(OE.guard.endpoint_for_id(endpoint))
     pop = built()
     if not pop:
         raise RuntimeError("empty send population -- refusing to report a clean run over zero spans")
@@ -396,8 +398,9 @@ def plan():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["plan", "run", "score"])
-    ap.add_argument("--host", default=None,
-                    help="REQUIRED for run: endpoint host:PORT, checked by the shared guard. No default.")
+    ap.add_argument("--endpoint", default=None,
+                    help="REQUIRED for run: endpoint ID (e.g. D); the shared guard supplies its address. "
+                         "No default.")
     ap.add_argument("--model", action="append", default=None)
     ap.add_argument("--cell", action="append", default=None)
     ap.add_argument("--out", default=str(OUT))
@@ -409,7 +412,7 @@ def main():
         plan()
     elif a.cmd == "run":
         cells = [c for c in CELLS if c[0] in set(a.cell)] if a.cell else CELLS
-        run(a.host, a.model or L.ARMS, out=out, cells=cells)
+        run(a.endpoint, a.model or L.ARMS, out=out, cells=cells)
     else:
         report(out, allow_provisional=a.allow_provisional)
 

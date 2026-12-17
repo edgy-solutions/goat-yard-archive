@@ -52,10 +52,12 @@ import argparse
 import base64
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -355,7 +357,9 @@ RIDE_DOC = "REPLICATE45_sheet_and_lock_20261108.md"
 # the layer manifest that `sitting2_signed_layer.py` writes when accepted rows become a signed layer.
 SITTING2_MANIFEST_PREFIX = "SITTING2LAYER_"
 
-STUB_HOST = "127.0.0.1"
+# Loopback, computed rather than written (RULING c414ef89, 2026-12-17: no address literal outside
+# the guard and its tests).  The stub server binds here; it is this process, not an endpoint.
+STUB_HOST = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
 
 # THE ROUTE TABLE.  The run used to have one endpoint, `H.URL`, and one key, and every call site
 # assumed both.  It now has two send hosts: arm A goes to Anthropic first-party (Messages API) and

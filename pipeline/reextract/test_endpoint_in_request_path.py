@@ -186,11 +186,14 @@ def guard_stop(e):
 # How each script RECEIVES its host is a property of that script, so it is named here rather than
 # guessed.  Call sites on this ref: build_truthset.py:56, hebrew_local_arms.py:416,
 # nikud_audit_run.py:34 -- and a citation is (ref, path, line), so: apparatus-next @ 1756c39.
+# Since RULING c414ef89 (2026-12-17) hebrew_local_arms takes an endpoint ID (--endpoint) and gets the
+# address from the guard's endpoint_for_id, so it is driven with the refused host's LETTER.
 # `hebrew_local_arms` is driven ONLY with cmd="run".  Its "crops" branch reads A1_notebox, which is
 # unreachable by standing rule, and driving it here would be a way to reach it by accident.
 ENTRIES = (
     ("build_truthset",   "build_truthset.py",   lambda h: (["build_truthset.py", "--host", h], {})),
-    ("hebrew_local_arms", "hebrew_local_arms.py", lambda h: (["hebrew_local_arms.py", "run", "--host", h], {})),
+    ("hebrew_local_arms", "hebrew_local_arms.py",
+     lambda h: (["hebrew_local_arms.py", "run", "--endpoint", GUARD.RESERVED[h]], {})),
     ("nikud_audit_run",  "nikud_audit_run.py",  lambda h: (["nikud_audit_run.py"], {"OLLAMA_HOST": h})),
 )
 
@@ -250,7 +253,7 @@ def main():
         eg.clear()
         try:
             s = socket.socket()
-            s.connect(("192.168.1.169", 11434))
+            s.connect((REFUSED[0], 11434))
         except Exception:
             pass
         seen = eg.total()
@@ -351,22 +354,16 @@ def main():
         print("")
 
     # --- the remainder, printed rather than left to be inferred ----------------------------
-    print("NOT ASSERTED BY THIS FILE, and measured to be FALSE if anyone assumed it:")
-    print("    RESERVED is a DENYLIST OF %d and the module has no allow-list construct, so" % len(REFUSED))
-    print("    acceptance is TOTAL outside it. These all resolve and WOULD receive bytes:")
-    print("      192.168.1.52    Weaviate PRODUCTION on port 80 -- guarded in another lane's client,")
-    print("                      and nowhere in this one")
-    print("      192.168.1.100   B2, RETIRED 2026-11-14, register's words \"Send nothing to it\"")
-    print("      192.0.2.1       RFC 5737 TEST-NET-1")
-    print("      10.0.0.1        arbitrary, unassigned")
-    print("    Measured in handoff addendum 30; reproduce with dr-voluminous")
-    print("    reextract_vol1/tools/probe_endpoint_acceptance.py (0 lookups attempted).")
-    print("    This file asserts the law over the set the module HOLDS. Widening that set reverses a")
-    print("    recorded Lane B decision (unregistered hosts pass on purpose) and is Chris's to rule.")
-    print("")
-    print("    Also unasserted: hebrew_context_axes.py:156 hand-rolls the pair check and imports")
-    print("    endpoint_guard zero times, so it is not an entry point this file can reach; and IPv6")
-    print("    is outside the module entirely (the real resolver is gethostbyname_ex, IPv4).")
+    # Rewritten 2026-12-17: the block it replaced described a denylist-only guard and a hand-rolled
+    # pair in hebrew_context_axes; both stopped being true when main's guard was merged.
+    print("NOT ASSERTED BY THIS FILE (asserted elsewhere, or out of scope):")
+    print("    The law here is over the CLOSED set the guard holds (%d hosts)." % len(REFUSED))
+    print("    The guard is now an allow-list: refused destinations, unassigned addresses and")
+    print("    documentation ranges are refused there, and that is asserted in")
+    print("    pipeline/common/test_endpoint_guard.py, not here.")
+    print("    hebrew_context_axes takes an endpoint ID and asks the guard (endpoint_for_id); its")
+    print("    refusals are asserted in test_hebrew_frontier_or.py.  IPv6 is outside the guard's")
+    print("    resolver (gethostbyname_ex, IPv4).")
     print("")
     # A case that stops UNMEASURED skips its three law checks; the count makes that visible too.
     expected = 2 + 6 + 4 * len(REFUSED) * len(ENTRIES)
