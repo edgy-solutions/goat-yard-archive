@@ -59,15 +59,6 @@ GUARD_BYTES = 59603
 DEFAULT_CHECKOUT = "C:/Users/cnogr/git/gya-guard-a817c76"
 CHECKOUT_ENV = "LANEB_GUARD_CHECKOUT"
 
-# The copy this ruling retires.  Named so the refusal can say which file it is refusing.
-# DERIVED from this module's own location (roots candidate R2, 2026-12-13), never written as a
-# path: it is `pipeline/common/endpoint_guard.py` in the SAME tree as this file.  The laptop's
-# literal `C:/Users/.../goatyard-laneB/...` named that same file on the laptop, but on Linux
-# `os.path.abspath` of it became `<cwd>/C:/Users/...`, which equals no module's `__file__` -- so
-# assert_retired_copy_not_loaded() compared against nothing and passed while the copy WAS loaded.
-RETIRED_COPY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "common", "endpoint_guard.py")
-
 MODULE_NAME = "laneB_pinned_endpoint_guard"
 
 # What the guard must DO, not what it must contain.  Checked by calling it.
@@ -172,7 +163,7 @@ def load_pinned_guard(force: bool = False):
 
 
 def _assert_provenance(mod) -> None:
-    """The module that answers must be the pinned file, not the retired branch copy."""
+    """The module that answers must be the pinned file: a module from any other path is refused."""
     f = os.path.abspath(getattr(mod, "__file__", "") or "")
     want = os.path.abspath(guard_path())
     if f != want:
@@ -180,29 +171,6 @@ def _assert_provenance(mod) -> None:
             "the module registered as %r is loaded from %s, not from the pinned %s. A correct "
             "hash of the pinned file says nothing about which module answers a call."
             % (MODULE_NAME, f or "<unknown>", want))
-    if os.path.abspath(RETIRED_COPY) == f:
-        raise GuardPinError("the retired branch copy is loaded: %s" % f)
-
-
-def assert_retired_copy_not_loaded() -> None:
-    """Refuse if anything in this process imported the branch guard under any name.
-
-    The ruling retires that copy from USE, which is a statement about the process, not about
-    the file on disk -- the file stays where it is because that path is Lane A's to change.
-    """
-    bad = []
-    retired = os.path.abspath(RETIRED_COPY)
-    for name, mod in list(sys.modules.items()):
-        if mod is None or name == MODULE_NAME:
-            continue
-        f = getattr(mod, "__file__", None)
-        if f and os.path.abspath(f) == retired:
-            bad.append(name)
-    if bad:
-        raise GuardPinError(
-            "the retired guard copy is imported in this process as %s. The ruling of "
-            "2026-12-06 retires it from use; a run must load the pinned bytes from %s instead."
-            % (", ".join(sorted(bad)), guard_path()))
 
 
 def pin_record() -> dict:
@@ -220,7 +188,6 @@ def pin_record() -> dict:
 
 if __name__ == "__main__":
     g = load_pinned_guard()
-    assert_retired_copy_not_loaded()
     print("pinned guard loaded from %s" % g.__file__)
     print("  sha256 %s (%d bytes) at %s" % (GUARD_SHA256, GUARD_BYTES, GUARD_TREE[:7]))
     for letter in sorted(MUST_RESOLVE):

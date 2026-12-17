@@ -20,11 +20,12 @@ A refused send is also asserted to have made NO socket call of any kind (SOCK_CA
 to have reached the stub.  The only key is a fake string in a temp file under ~/data/gya/lane_b/mut/.
 The route-last case gives the guard a fake resolver; no other case reaches the route.
 
-EVERY REFUSAL CASE SETS UP ITS OWN REFUSAL.  The P1 case plants a stand-in module whose __file__ is the
-retired guard copy, under a name only this test uses, and asserts the refusal names THAT module.  It
-does not rely on what the process happens to have loaded: until 2026-12-16 it did, and on a tree where
-the retired copy was no longer imported the case drove a fixture send to the socket block.  What the
-process really has loaded is printed as an info line, not checked, because it depends on the tree.
+EVERY REFUSAL CASE SETS UP ITS OWN REFUSAL.  The P1 case registers a stand-in module under the pinned
+guard's own module name, with a __file__ that is not the pinned file, and asserts the refusal names
+THAT file; the real guard module is put back after.  It does not rely on what the process happens to
+have loaded: until 2026-12-16 it did, and on a tree where the retired copy was no longer imported the
+case drove a fixture send to the socket block.  (The retired-copy check itself was removed on
+2026-12-17, by Chris's ruling: with the guard taken from main whole, nothing loads a retired copy.)
 
 THE SUBJECT'S PATH comes from the environment variable TIERSEND_MODDIR when set (the mutation proof
 points it at a mutant copy of the reextract directory); otherwise it is this file's own directory.
@@ -291,17 +292,6 @@ L._prm.REPO = str(REPO)
 L.WS.ALLOWED = tuple(REAL_ALLOWED) + (AUD,)
 REPLIES = REPO / RDIR_REL
 os.environ[ENV] = str(KEYF)
-GOOD_REAL_ASSERT = L.guard_pin.assert_retired_copy_not_loaded
-
-
-def no_retired():
-    L.guard_pin.assert_retired_copy_not_loaded = lambda: None
-
-
-def real_retired():
-    L.guard_pin.assert_retired_copy_not_loaded = GOOD_REAL_ASSERT
-
-
 def ns(**k):
     d = dict(approval=None, expect_payload_digest=None, expect_checks=None, resume=False,
              out_dir=None, keep=False, stub_segments=False, lock=str(LOCK), arms=ARMS_TEXT)
@@ -331,7 +321,6 @@ check("stub control: a post to the hosted service's name stops at the connection
 del STUB_REACHED[:]
 
 # ============================================================ a. T0 and a dry run
-no_retired()
 _rc2, _ = None, None
 lk2, _ = mk_lock_file(AUD, lambda r: r.__setitem__("sender_schema", "tierlock/2"), "two")
 check("a: a tierlock/2 lock is refused at T0", refused_with("this sender reads", L.load_tier_lock, lk2))
@@ -398,26 +387,22 @@ def refuses(label, needles, argv):
           repr(rc)[:240])
 
 
-# P1: the case plants its own retired copy.  A stand-in module whose __file__ is the retired guard
-# copy, under a name only this test uses; the real check is in force and must name THAT module.
-PLANT = "tiersend_planted_retired_copy"
-_plant = types.ModuleType(PLANT)
-_plant.__file__ = L.guard_pin.RETIRED_COPY
-real_retired()
+# P1: the case plants its own refusal.  A stand-in module registered under the pinned guard's module
+# name, whose __file__ is a file that is not the pinned one (and does not exist); the provenance check
+# re-run by load_pinned_guard() must refuse it and name THAT file.  The real module is put back after.
+PLANT = "tiersend_planted_guard_not_the_pin"
+_plant = types.ModuleType(L.guard_pin.MODULE_NAME)
+_plant.__file__ = os.path.join(os.path.dirname(os.path.abspath(__file__)), PLANT + ".py")
+_real_guard_mod = sys.modules.get(L.guard_pin.MODULE_NAME)
+sys.modules[L.guard_pin.MODULE_NAME] = _plant
 try:
-    _ambient = "pending (the retired copy is loaded in this process)"
-    GOOD_REAL_ASSERT()
-    _ambient = "ok (the retired copy is not loaded in this process)"
-except L.guard_pin.GuardPinError:
-    pass
-print("info  without the plant, P1 in this process would be: %s" % _ambient)
-sys.modules[PLANT] = _plant
-try:
-    refuses("P1: the retired guard copy is loaded (planted by this case as %s)" % PLANT,
-            ("P1 (guard)", PLANT), send_argv())
+    refuses("P1: the module under the pinned guard's name is not the pinned file (planted by this case as %s)"
+            % PLANT, ("P1 (guard)", PLANT), send_argv())
 finally:
-    sys.modules.pop(PLANT, None)
-    no_retired()
+    if _real_guard_mod is None:
+        sys.modules.pop(L.guard_pin.MODULE_NAME, None)
+    else:
+        sys.modules[L.guard_pin.MODULE_NAME] = _real_guard_mod
 refuses("P2: no --approval", "P2 (named)", send_argv(approval=None))
 refuses("P2: an uncommitted approval", "P2 (committed)", send_argv(approval=AP_UNCOMMITTED))
 refuses("P2: an approval naming another lock", "P2 (lock)", send_argv(approval=AP_OTHER))
@@ -551,7 +536,6 @@ check("sys.stdout and sys.argv are restored, route tables untouched",
 for d in STUB_DIRS:
     shutil.rmtree(d, ignore_errors=True)
 L._prm.REPO, L.WS.ALLOWED = REAL_REPO, REAL_ALLOWED
-real_retired()
 httpx.HTTPTransport.handle_request, httpx.AsyncHTTPTransport.handle_async_request = _o_handle, _o_ahandle
 if ORIG_ENV is None:
     os.environ.pop(ENV, None)

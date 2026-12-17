@@ -214,21 +214,36 @@ check("the pin names a830-era tree, path and size as constants, not computed",
       _gp.GUARD_TREE.startswith("a817c76") and _gp.GUARD_REL == "pipeline/common/endpoint_guard.py"
       and isinstance(_gp.GUARD_BYTES, int) and len(_gp.GUARD_SHA256) == 64)
 
-# (1) bytes.  Point the loader at a tree that is not the pinned one.
+# (1) bytes.  Point the loader at a checkout whose guard file is the pinned file with ONE byte changed
+# (same size, so only the digest can see it).  Until 2026-12-17 this pointed at this worktree; since
+# the merge of main this worktree's guard IS the pinned bytes, so that mutation was no mutation and
+# was ACCEPTED.  The mutant is now made here, from the pinned bytes, and cannot drift.
+import tempfile as _tf
 _saved = os.environ.get(_gp.CHECKOUT_ENV)
-try:
-    os.environ[_gp.CHECKOUT_ENV] = str(Path(__file__).resolve().parents[2])
+_pinned_raw = _gp.read_pinned_bytes()
+with _tf.TemporaryDirectory(prefix="laneB_guard_mutant_") as _mt:
+    _mp = os.path.join(_mt, *_gp.GUARD_REL.split("/"))
+    os.makedirs(os.path.dirname(_mp))
+    _mut = bytearray(_pinned_raw)
+    _mut[len(_mut) // 2] ^= 0x01
+    with io.open(_mp, "wb") as _f:
+        _f.write(bytes(_mut))
+    check("the bytes mutant is the pinned size and differs from the pin in exactly one byte",
+          len(_mut) == _gp.GUARD_BYTES and sum(a != b for a, b in zip(_mut, _pinned_raw)) == 1)
     try:
-        _gp.read_pinned_bytes()
-        check("MUTATION bytes: a wrong checkout is refused", False, "it was ACCEPTED")
-    except _gp.GuardPinError as exc:
-        check("MUTATION bytes: a wrong checkout is refused",
-              "pinned guard" in str(exc).lower(), type(exc).__name__)
-finally:
-    if _saved is None:
-        os.environ.pop(_gp.CHECKOUT_ENV, None)
-    else:
-        os.environ[_gp.CHECKOUT_ENV] = _saved
+        os.environ[_gp.CHECKOUT_ENV] = _mt
+        check("the loader reads the mutant's checkout", _gp.guard_path() == _mp, _gp.guard_path())
+        try:
+            _gp.read_pinned_bytes()
+            check("MUTATION bytes: a one-byte-changed guard is refused", False, "it was ACCEPTED")
+        except _gp.GuardPinError as exc:
+            check("MUTATION bytes: a one-byte-changed guard is refused",
+                  "pinned guard" in str(exc).lower(), type(exc).__name__)
+    finally:
+        if _saved is None:
+            os.environ.pop(_gp.CHECKOUT_ENV, None)
+        else:
+            os.environ[_gp.CHECKOUT_ENV] = _saved
 
 _guard = _gp.load_pinned_guard()
 check("the pinned guard loads and answers from the pinned file",
@@ -238,12 +253,12 @@ check("sha256 of the loaded file equals the pin",
 
 # (2) provenance.  A module that hashes nothing and is loaded from nowhere must be rejected.
 class _Imposter(object):
-    __file__ = str(Path(_gp.RETIRED_COPY))
+    __file__ = str(HERE / "laneB_imposter_guard_not_the_pin.py")
 try:
     _gp._assert_provenance(_Imposter())
-    check("MUTATION provenance: a module from the retired path is refused", False, "ACCEPTED")
+    check("MUTATION provenance: a module from a path that is not the pin is refused", False, "ACCEPTED")
 except _gp.GuardPinError as exc:
-    check("MUTATION provenance: a module from the retired path is refused",
+    check("MUTATION provenance: a module from a path that is not the pin is refused",
           "pinned" in str(exc).lower(), type(exc).__name__)
 
 # (3) behaviour.  A stand-in that allows everything hashes nothing and must still be caught --
@@ -292,38 +307,36 @@ for _u in _gp.MUST_REFUSE:
 for _u in _gp.MUST_ALLOW:
     _guard.assert_endpoint_allowed(_u, source="born-test")
     check("the pinned guard allows %s" % _u, True)
-# A FINDING, NOT A TEST DEFECT, and recorded as a FAIL rather than allowed to abort: a raise
-# here would skip every check below it and leave the suite's own ok/fail count computed over a
-# truncated population.  What it found: `run_header.py:132` does `from endpoint_guard import
-# host_ip`, and pipeline/reextract/endpoint_guard.py is a SHIM that re-exports from
-# pipeline/common/endpoint_guard.py (line 70) -- the copy the ruling retires.  So the retired
-# table is in the import graph of every Lane B run that writes a header.  The shim is in NEITHER
-# lane's write list, so Lane B does not repoint it unilaterally; the finding goes to Chris.
-# THE DETECTOR MUST BE ABLE TO SEE (added 2026-12-13, session 93be4b96).  On Linux the check
-# below passed while the retired copy WAS loaded, because RETIRED_COPY was a laptop literal that
-# named no file here: a probe that misses passes on nothing.  Two liveness checks now stand in
-# front of it, so a blind detector FAILS instead of passing:
-#   (a) the path it watches is a file that exists, in this tree;
-#   (b) a planted module whose __file__ is that path is refused (positive control).
-check("LIVENESS: RETIRED_COPY names a file that exists here",
-      os.path.isfile(_gp.RETIRED_COPY), _gp.RETIRED_COPY)
-_plant = type(sys)("_laneB_planted_retired_copy")
-_plant.__file__ = _gp.RETIRED_COPY
-sys.modules[_plant.__name__] = _plant
+# THE RETIRED-COPY CHECK IS REMOVED (2026-12-17, RULING 7a8b5d28, "that path is removed, not moved").
+# With main merged, pipeline/common/endpoint_guard.py -- which the shim at
+# pipeline/reextract/endpoint_guard.py re-exports, and which run_header imports host_ip from -- is
+# main's guard, whose bytes ARE the pin.  The check it replaced watched for a copy no tree holds.
+# What stays is the check the sender relies on: load_pinned_guard() re-checks provenance on a
+# CACHED module, so a module registered under the pinned name from any other file is refused.
+# Positive control, the detector must be able to see: plant one, assert the refusal names it,
+# restore the real module.
+check("the shim's source is the pinned bytes, so header runs import the pinned table",
+      hashlib.sha256(io.open(str(Path(__file__).resolve().parents[1] / "common" / "endpoint_guard.py"),
+                             "rb").read()).hexdigest() == _gp.GUARD_SHA256)
+_plant = type(sys)(_gp.MODULE_NAME)
+_plant.__file__ = str(HERE / "laneB_planted_guard_not_the_pin.py")
+_real_mod = sys.modules.get(_gp.MODULE_NAME)
+sys.modules[_gp.MODULE_NAME] = _plant
 try:
     try:
-        _gp.assert_retired_copy_not_loaded()
-        check("LIVENESS: a planted module at RETIRED_COPY is refused", False, "not refused")
+        _gp.load_pinned_guard()
+        check("LIVENESS: a cached module under the pinned name, from another file, is refused",
+              False, "not refused")
     except _gp.GuardPinError as exc:
-        check("LIVENESS: a planted module at RETIRED_COPY is refused",
-              _plant.__name__ in str(exc), str(exc)[:200])
+        check("LIVENESS: a cached module under the pinned name, from another file, is refused",
+              "laneB_planted_guard_not_the_pin" in str(exc), str(exc)[:200])
 finally:
-    del sys.modules[_plant.__name__]
-try:
-    _gp.assert_retired_copy_not_loaded()
-    check("the retired branch copy is not imported in this process", True)
-except _gp.GuardPinError as exc:
-    check("the retired branch copy is not imported in this process", False, str(exc)[:200])
+    if _real_mod is None:
+        sys.modules.pop(_gp.MODULE_NAME, None)
+    else:
+        sys.modules[_gp.MODULE_NAME] = _real_mod
+check("after the plant is removed, the real pinned guard loads again",
+      os.path.abspath(_gp.load_pinned_guard().__file__) == os.path.abspath(_gp.guard_path()))
 check("the two tables agree: ENDPOINT_IDS letter -> the guard's address for that letter",
       all(_guard.endpoint_for_id(v).endswith(k) for k, v in ENDPOINT_IDS.items()
           if k.startswith("192.168.1.213")))

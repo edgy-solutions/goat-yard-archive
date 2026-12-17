@@ -794,15 +794,15 @@ def tier_precall(lock_path, arms_text, mode, a):
         % (len(payloads), lock["run"]["calls"]))
     pid = payload_identity(payloads)
     pre = {}
-    # P1: the pinned guard loads in every mode (it pins bytes and behaviour; no network).  The
-    # retired copy must not be loaded in this process: a send refuses while it is.
-    G = guard_pin.load_pinned_guard()
+    # P1: the pinned guard loads from its pinned file, bytes and behaviour checked (no network).
+    # load_pinned_guard() re-checks provenance on every call, so a module registered under the
+    # pinned name from any other file refuses here.  Every mode needs G, so P1 binds every mode.
     try:
-        guard_pin.assert_retired_copy_not_loaded()
-        ok1, why1 = True, "the retired guard copy is not loaded"
+        G = guard_pin.load_pinned_guard()
+        ok1, why1 = True, "the pinned guard is loaded from %s" % G.__file__
     except guard_pin.GuardPinError as e:
-        ok1, why1 = False, str(e)
-    chk(mode != "send" or ok1, "P1 (guard): %s" % why1)
+        G, ok1, why1 = None, False, str(e)
+    chk(ok1, "P1 (guard): %s" % why1)
     pre["P1"] = (ok1, why1)
     # P2: the committed run approval.
     ok2, why2 = tier_p2_approval(getattr(a, "approval", None), lock)
