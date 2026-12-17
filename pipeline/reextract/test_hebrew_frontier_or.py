@@ -851,15 +851,24 @@ check("every span in it has a context strip, or the strip axis would be silently
       all(s.get("context_strip") for s in _pop))
 
 # Guards that must fire before the wire, not after it.
+# Since 2026-12-17 the refusal is the shared guard's, not a pair hand-rolled in AX: the closed address is
+# read from the guard, and the refusal must be the guard's ClosedEndpointError saying REFUSED.
+_E = sorted(AX.OE.guard.CLOSED_ENDPOINTS)[0]
 try:
-    AX.run("192.168.1.179:11435", ["x"])
+    AX.run(_E + ":11435", ["x"])
     _res = "NO RAISE"
-except RuntimeError as e:
-    _res = "RESERVED" if "RESERVED" in str(e) else str(e)[:60]
+except AX.OE.guard.ClosedEndpointError as e:
+    _res = "RESERVED" if str(e).startswith("REFUSED") and _E in str(e) else str(e)[:60]
 except Exception as e:
     _res = type(e).__name__
 check("a run at the RESERVED production pair raises before any request is built", _res == "RESERVED",
       _res)
+try:
+    AX.run(None, ["x"])
+    _res = "NO RAISE"
+except RuntimeError as e:
+    _res = "NO DEFAULT" if "no default endpoint" in str(e) else str(e)[:60]
+check("a run with no --host raises: there is no default endpoint", _res == "NO DEFAULT", _res)
 _axsrc = (HERE / "hebrew_context_axes.py").read_text(encoding="utf-8")
 check("both channels route their base64 through the gated encoder, so neither can skip the input guard",
       _axsrc.count("L._b64(") == 2 and "base64.b64encode" not in _axsrc)

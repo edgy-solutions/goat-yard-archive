@@ -16,11 +16,11 @@ from extract_apparatus import extract_page
 from run_header import build_header
 import agreement_ladder as AL
 from data_config import data_path
+from ollama_endpoint import require_bare_host
 
 IMG = Path("c:/Users/cnogr/git/dr-voluminous/commentary/volume1")
 QWEN = data_path("born_test_baml.jsonl")
 OUT = Path(os.getenv("GEMMA_OUT", str(data_path("gemma_witness.jsonl"))))
-HOST = os.getenv("OLLAMA_HOST", "192.168.1.169")
 GEMMA = "gemma4-32k:31b"
 PROFILE = Path(__file__).parent / "book_profile.gill.yaml"
 HEB_SPANS = data_path("audits", "hebrew_sample_20260906.json")
@@ -38,6 +38,9 @@ def done_pages():
 
 
 def main():
+    # The endpoint comes from the shared guard, at run time, with no default (2026-12-17). The
+    # default this file held was 192.168.1.169, which since 2026-12-06 is a network switch.
+    host = require_bare_host("gemma_witness")
     profile = A.load_profile(str(PROFILE))
     qrows = [json.loads(l) for l in QWEN.read_text(encoding="utf-8").splitlines() if l.strip()]
     qpages = {r["page"]: r for r in qrows if r.get("kind") != "config_header"}
@@ -54,7 +57,7 @@ def main():
             # Machine in the header and in the hash (ruling, 2026-09-20). It matters most HERE: the
             # witness may legitimately run on endpoint B while the primary ran on C, and a witness
             # disagreement that is really an endpoint difference must be readable from the artifact.
-            hdr = build_header(host=HOST, model=GEMMA, profile_path=PROFILE,
+            hdr = build_header(host=host, model=GEMMA, profile_path=PROFILE,
                                identity_extra={"seam": "baml", "api_path": "/api/chat",
                                                "think": False, "primary": "qwen3.6-16k:35b"},
                                extra={"witness_model": GEMMA})
@@ -66,7 +69,7 @@ def main():
                 f.write(json.dumps({"page": pg, "status": "NO_IMAGE"}) + "\n"); continue
             t0 = time.perf_counter()
             try:
-                g = extract_page(str(img), profile, HOST, seam="baml", model=GEMMA)
+                g = extract_page(str(img), profile, host, seam="baml", model=GEMMA)
                 gnotes = [{"text": n["text"], "marker_letter": n.get("marker_letter")} for n in g.get("notes", [])]
                 if pg in qpages:                                    # page-level ladder needs stored qwen notes
                     qnotes = [{"text": n["text"]} for n in qpages[pg].get("notes", [])]

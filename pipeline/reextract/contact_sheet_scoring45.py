@@ -61,6 +61,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
 sys.stdout.reconfigure(encoding="utf-8")
+import ollama_endpoint as OE                                               # noqa: E402
 from PIL import Image                                                      # noqa: E402
 import hebrew_aperture_diag as HAD                                        # noqa: E402
 import hebrew_frontier_or as FOR                                          # noqa: E402  _ctx, ARMS, APERTURE
@@ -189,8 +190,9 @@ POLICY = ("Before any outbound call, produce a contact sheet: every crop to be s
 RULES = (
     "No note-box crop ever leaves the network; channel 2 carries note TEXT only.",
     "No :batch model variants.",
-    "Endpoint C 192.168.1.169:11434 for anything compared to signed verdicts; never 192.168.1.179 or "
-    "192.168.1.188.",
+    # Rendered from the guard (2026-12-17): the literal here still named C as .169, a switch since 2026-12-06.
+    "Endpoint C %s for anything compared to signed verdicts; never %s or %s."
+    % ((OE.guard.ENDPOINTS_BY_ID["C"].split("://", 1)[1],) + tuple(sorted(OE.guard.CLOSED_ENDPOINTS))),
 )
 DIGEST_RULE = ('Take each span as the line "<span_id> <crop_sha16>" (one ASCII space; span_id like p133:n5, FILE '
                'page; crop_sha16 = first 16 hex of the SHA-256 of the crop PNG file bytes). Sort the 45 lines in '

@@ -60,6 +60,7 @@ import localizer45_lock as L                                               # noq
 import score45_run as S                                                    # noqa: E402
 import send_refusal as SR                                                  # noqa: E402
 from clean_run import git_state                                            # noqa: E402
+import ollama_endpoint as OE                                               # noqa: E402
 
 OUT = Path(str(S.A))
 PRINTED_OFFSET = 88
@@ -366,11 +367,13 @@ def born(doc, rs, clean):
     ck("the disagreement path is offered: a crop that plainly shows the glyph retires the stratum",
        "retire this stratum" in doc)
     # A probe that misses passes on nothing: prove the forbidden-host detector can fire.
-    probe = "192.168.1.179"
+    closed = tuple(sorted(OE.guard.CLOSED_ENDPOINTS))   # E and F, read from the guard (2026-12-17)
+    ck("the closed set read from the guard is the pair", len(closed) == 2, closed)
+    probe = closed[0]
     ck("the forbidden-host detector is live (it finds the string in a positive control)",
        probe in ("x " + probe))
     ck("no reserved production host appears in the document",
-       not any(h in doc for h in ("192.168.1.179", "192.168.1.188")))
+       not any(h in doc for h in closed))
     ck("only A2 span-box crops are shown: no note-box image reaches this document",
        doc.count("_A2_spanbox.png") == 4 and "notebox" not in doc.lower(),
        doc.count("_A2_spanbox.png"))

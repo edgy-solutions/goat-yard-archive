@@ -6,7 +6,7 @@ the frozen /api/generate config on the pages that were adjudicated.
 
 Unlike the frozen run_vol1.py this PERSISTS the config-v2 contract fields (marker_letter, status, partial) —
 the letter the chain-walk needs and the typed self-report — beside the canonical [^N]. Checkpointed/resumable.
-Env: OLLAMA_HOST default 192.168.1.169 (the qwen3.6-16k host)."""
+Env: OLLAMA_HOST, required, a bare host checked by the shared guard; there is no default (2026-12-17)."""
 import sys, os, re, json, time, hashlib, subprocess
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -15,11 +15,11 @@ import assembler as A
 from extract_apparatus import extract_page
 from run_header import build_header
 from data_config import data_path
+from ollama_endpoint import require_bare_host
 
 IMGDIR = Path(os.getenv("VOL1_IMG", "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"))
 BODYDIR = IMGDIR / "qwen_qwen3-vl-235b-a22b-thinking"
 OUT = Path(os.getenv("BORN_OUT", str(data_path("born_test_baml.jsonl"))))
-HOST = os.getenv("OLLAMA_HOST", "192.168.1.169")
 PROFILE = Path(__file__).parent / "book_profile.gill.yaml"
 BAML_SRC = Path(__file__).resolve().parent.parent.parent / "baml_src" / "gill_apparatus.baml"
 MANIFEST = data_path("audits", "sitting_manifest_span_adjudication.json")
@@ -32,7 +32,7 @@ def truthset_pages():
     return sorted({s["page"] for s in spans})
 
 
-def header(pages):
+def header(pages, host):
     try:
         head = subprocess.check_output(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"]).decode().strip()
     except Exception:
@@ -45,7 +45,7 @@ def header(pages):
     # model digest go in the header AND into config_sha16. `git_head`/`profile_sha16` above are computed by
     # build_header; baml_sha16 stays IN the hash via identity_extra so the seam discipline is not flattened.
     return build_header(
-        host=HOST, model="qwen3.6-16k:35b", profile_path=PROFILE,
+        host=host, model="qwen3.6-16k:35b", profile_path=PROFILE,
         identity_extra={"seam": "baml", "api_path": "/api/chat", "think": False,
                         "baml_src": BAML_SRC.name, "baml_sha16": baml},
         extra={"profile": PROFILE.name, "extractor": "extract_apparatus.extract_page", "pages": pages})
@@ -63,15 +63,18 @@ def done_pages():
 
 
 def main():
+    # The endpoint comes from the shared guard, at run time, with no default (2026-12-17). The
+    # default this file held was 192.168.1.169, which since 2026-12-06 is a network switch.
+    host = require_bare_host("born_test")
     profile = A.load_profile(str(PROFILE))
     pages = sorted(set(truthset_pages()) | set(FIXTURES))
     done = done_pages()
     OUT.parent.mkdir(parents=True, exist_ok=True)
     fresh = not OUT.exists() or OUT.stat().st_size == 0
-    print(f"born-test seam=baml -> {OUT}\n  {len(pages)} pages ({len(pages)-len(done)} to go), host {HOST}", flush=True)
+    print(f"born-test seam=baml -> {OUT}\n  {len(pages)} pages ({len(pages)-len(done)} to go), host {host}", flush=True)
     with OUT.open("a", encoding="utf-8") as f:
         if fresh:
-            f.write(json.dumps(header(pages), ensure_ascii=False) + "\n"); f.flush()
+            f.write(json.dumps(header(pages, host), ensure_ascii=False) + "\n"); f.flush()
         for i, pg in enumerate(pages):
             if pg in done: continue
             img = IMGDIR / f"page{pg}_image1.png"
@@ -80,7 +83,7 @@ def main():
             body = BODYDIR / f"{img.stem}.md"
             t0 = time.perf_counter()
             try:
-                r = extract_page(str(img), profile, HOST, body_md=str(body) if body.exists() else None, seam="baml")
+                r = extract_page(str(img), profile, host, body_md=str(body) if body.exists() else None, seam="baml")
                 m = r.get("anchor_match") or {}
                 rec = {"page": pg, "status": r.get("status"), "n_notes": r.get("n_notes"),
                        # config-v2 persistence: marker_letter + status + partial travel WITH the note.

@@ -15,13 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
 from extract_apparatus import extract_page
 from data_config import data_path
+from ollama_endpoint import require_bare_host
 
 RECOVERIES = [129, 146, 163, 236, 393, 660]
 PAGES = sorted(set(RECOVERIES) | {p - 1 for p in RECOVERIES})
 IMGDIR = Path(os.getenv("VOL1_IMG", "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"))
 BODYDIR = IMGDIR / "qwen_qwen3-vl-235b-a22b-thinking"
 OUT = Path(os.getenv("REC_OUT", str(data_path("recovery_chain_run.jsonl"))))
-HOST = os.getenv("OLLAMA_HOST", "192.168.1.169")
 PROFILE = Path(__file__).parent / "book_profile.gill.yaml"
 
 
@@ -40,11 +40,14 @@ def done_pages():
 
 
 def main():
+    # The endpoint comes from the shared guard, at run time, with no default (2026-12-17). The
+    # default this file held was 192.168.1.169, which since 2026-12-06 is a network switch.
+    host = require_bare_host("recovery_chain_run")
     profile = A.load_profile(str(PROFILE))
     done = done_pages()
     OUT.parent.mkdir(parents=True, exist_ok=True)
     print("recovery+neighbour run -> %s\n  %d pages (%d to go), host %s"
-          % (OUT, len(PAGES), len(PAGES) - len(done), HOST), flush=True)
+          % (OUT, len(PAGES), len(PAGES) - len(done), host), flush=True)
     with OUT.open("a", encoding="utf-8") as f:
         for i, pg in enumerate(PAGES):
             if pg in done:
@@ -55,7 +58,7 @@ def main():
             body = BODYDIR / (img.stem + ".md")
             t0 = time.perf_counter()
             try:
-                r = extract_page(str(img), profile, HOST,
+                r = extract_page(str(img), profile, host,
                                  body_md=str(body) if body.exists() else None, seam="baml")
                 rec = {"page": pg, "role": "recovery" if pg in RECOVERIES else "left-neighbour",
                        "status": r.get("status"), "n_notes": r.get("n_notes"),

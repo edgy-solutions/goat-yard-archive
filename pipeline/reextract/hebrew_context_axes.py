@@ -1,7 +1,7 @@
 """Item 6(a): the context axes, strip on/off x text on/off, on the LOCAL D arms. 2026-10-04.
 
     python hebrew_context_axes.py plan
-    python hebrew_context_axes.py run  --host 192.168.1.169:11435
+    python hebrew_context_axes.py run  --host 192.168.1.213:11435
     python hebrew_context_axes.py score
 
 WHAT THIS MEASURES. Every Hebrew read in this lane has been given context in one of two channels: an
@@ -68,6 +68,7 @@ import script_gate
 from hebrew_frontier_or import _ctx, diag_sha
 from hebrew_recrop import _RECROP_PROMPT
 from run_header import build_header, endpoint_id, model_digest, normalize_hostport, _git_head, _git_dirty
+import ollama_endpoint as OE
 
 OUT = D.DATA / "hebrew_context_axes_reads_20261004.jsonl"
 APERTURE = "A2_spanbox"
@@ -149,12 +150,17 @@ def ink_state(im):
 
 def run(hostport, models, out=OUT, cells=None):
     cells = cells or CELLS
+    # The endpoint is decided by the shared guard, first, before anything is read (2026-12-17). This
+    # file used to hand-roll the E/F pair here and default --host to 192.168.1.169:11435, which since
+    # 2026-12-06 is a network switch; the guard refuses E and F, the refused destinations and anything
+    # unassigned. Its refusal is a ClosedEndpointError, a RuntimeError, raised before any request.
+    if not hostport:
+        raise RuntimeError("--host is required for run: there is no default endpoint")
+    hp = normalize_hostport(hostport)
+    OE.guard.assert_endpoint_allowed("http://" + hp, source="hebrew_context_axes --host")
     pop = built()
     if not pop:
         raise RuntimeError("empty send population -- refusing to report a clean run over zero spans")
-    hp = normalize_hostport(hostport)
-    if hp.split(":")[0] in ("192.168.1.179", "192.168.1.188"):
-        raise RuntimeError(f"{hp} is the RESERVED production pair -- never send to it")
     eid = endpoint_id(hp)
     g0 = {"git_head": _git_head(), "git_dirty": _git_dirty()}
     done = set()
@@ -390,7 +396,8 @@ def plan():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["plan", "run", "score"])
-    ap.add_argument("--host", default="192.168.1.169:11435")
+    ap.add_argument("--host", default=None,
+                    help="REQUIRED for run: endpoint host:PORT, checked by the shared guard. No default.")
     ap.add_argument("--model", action="append", default=None)
     ap.add_argument("--cell", action="append", default=None)
     ap.add_argument("--out", default=str(OUT))

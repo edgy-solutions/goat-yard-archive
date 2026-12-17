@@ -31,6 +31,8 @@ import sys
 import time
 from urllib.parse import urlparse
 
+import ollama_endpoint as OE
+
 import httpx
 
 A = pathlib.Path("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits")
@@ -39,7 +41,8 @@ READS = A / ("score45_reads_%s.jsonl" % RUN)
 HOST = "openrouter.ai"
 GEN = "https://openrouter.ai/api/v1/generation"
 MODELS = "https://openrouter.ai/api/v1/models"
-FORBIDDEN = ("192.168.1.179", "192.168.1.188", "192.168.1.169")
+# The guard's closed endpoints and refused destinations, read from it rather than copied (2026-12-17).
+FORBIDDEN = tuple(sorted(set(OE.guard.CLOSED_ENDPOINTS) | set(OE.guard.REFUSED_DESTINATIONS)))
 ARMS = ("anthropic/claude-opus-5.5", "qwen/qwen3.7-plus")
 RETRY_CODES = (429, 500, 502, 503, 504)
 RETRIES, BACKOFF = 4, 2.0
@@ -80,7 +83,8 @@ def get(url, key, params=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--key-file", default="C:/tmp/key-hebrew.txt")
+    # No default: a key-file path is named by the run's lock, never written into the repo (2026-12-17).
+    ap.add_argument("--key-file", required=True)
     a = ap.parse_args()
 
     chk(urlparse(GEN).hostname == HOST, "generation host is openrouter.ai")
