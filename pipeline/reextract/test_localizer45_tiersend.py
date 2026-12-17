@@ -3,11 +3,28 @@ u"""Born-test: the tier SEND path in localizer45_run.py, proved without a single
 
     uv run --frozen --extra pipeline python -B -X utf8 test_localizer45_tiersend.py
 
-THIS TEST OPENS NO CONNECTION TO ANYTHING BUT 127.0.0.1.  The socket block below is installed before
-the subject is imported: socket.socket.connect / connect_ex, socket.create_connection and
-socket.getaddrinfo refuse (and record) any destination other than 127.0.0.1.  A refused send is also
-asserted to have made NO socket call of any kind (SOCK_CALLS unchanged).  The only key is a fake
-string in a temp file under ~/data/gya/lane_b/mut/; the only resolver the guard sees is a fake one.
+NO TEST REACHES A REAL CONNECTION CALL (Chris, 2026-12-16: "no test may reach a real connection call;
+stub it").  Two layers, in this order:
+  1. THE CONNECTION STUB.  The sender posts with httpx, and every httpx request, sync or async, ends in
+     its transport's handle_request.  Both transport methods are replaced, right after the subject is
+     imported, by a stub that records the host and raises ConnectionStubbed.  The one host it passes
+     through is 127.0.0.1: part e's stub run talks to the subject's own stub server, started in this
+     process on loopback, and that server is the stand-in for the model, not a real service.  So a send that a gate
+     fails to refuse stops at the stub, inside the case that missed, and that case fails.  A positive
+     control posts to the hosted service's name once and asserts the stub caught it with no socket call.
+     The close asserts nothing else ever reached the stub.
+  2. THE SOCKET BLOCK, the last net under the stub, installed before the subject is imported:
+     socket.socket.connect / connect_ex, socket.create_connection and socket.getaddrinfo refuse (and
+     record) any destination other than 127.0.0.1.  It is not the test; reaching it is a failure.
+A refused send is also asserted to have made NO socket call of any kind (SOCK_CALLS unchanged) and not
+to have reached the stub.  The only key is a fake string in a temp file under ~/data/gya/lane_b/mut/.
+The route-last case gives the guard a fake resolver; no other case reaches the route.
+
+EVERY REFUSAL CASE SETS UP ITS OWN REFUSAL.  The P1 case plants a stand-in module whose __file__ is the
+retired guard copy, under a name only this test uses, and asserts the refusal names THAT module.  It
+does not rely on what the process happens to have loaded: until 2026-12-16 it did, and on a tree where
+the retired copy was no longer imported the case drove a fixture send to the socket block.  What the
+process really has loaded is printed as an info line, not checked, because it depends on the tree.
 
 THE SUBJECT'S PATH comes from the environment variable TIERSEND_MODDIR when set (the mutation proof
 points it at a mutant copy of the reextract directory); otherwise it is this file's own directory.
@@ -93,8 +110,42 @@ HERE = Path(__file__).resolve().parent
 MODDIR = os.environ.get("TIERSEND_MODDIR")
 sys.path.insert(0, str(Path(MODDIR).resolve() if MODDIR else HERE))
 import localizer45_run as L  # noqa: E402
+import httpx  # noqa: E402
 
-EXPECTED = 38
+# ---------------------------------------------------------------- the connection stub (see docstring)
+STUB_REACHED = []
+
+
+class ConnectionStubbed(Exception):
+    pass
+
+
+LOOPBACK = "127.0.0.1"      # part e's stub server runs in this process on loopback; it IS the stub
+LOOPBACK_PASSED = [0]
+
+
+def _stub_handle(self, request):
+    host = str(request.url.host)
+    if host == LOOPBACK:
+        LOOPBACK_PASSED[0] += 1
+        return _o_handle(self, request)
+    STUB_REACHED.append(host)
+    raise ConnectionStubbed("connection stub: a request to %r reached the transport" % (host,))
+
+
+async def _stub_ahandle(self, request):
+    host = str(request.url.host)
+    if host == LOOPBACK:
+        LOOPBACK_PASSED[0] += 1
+        return await _o_ahandle(self, request)
+    STUB_REACHED.append(host)
+    raise ConnectionStubbed("connection stub: a request to %r reached the transport" % (host,))
+
+
+_o_handle, _o_ahandle = httpx.HTTPTransport.handle_request, httpx.AsyncHTTPTransport.handle_async_request
+httpx.HTTPTransport.handle_request, httpx.AsyncHTTPTransport.handle_async_request = _stub_handle, _stub_ahandle
+
+EXPECTED = 40
 N = 0
 FAILS = []
 
@@ -262,6 +313,23 @@ def listing(d):
     return sorted(p.name for p in Path(d).iterdir()) if Path(d).exists() else None
 
 
+# ============================================================ the stub's positive control
+# A stub that is never reached proves nothing about whether it would catch: post once, on purpose,
+# to the hosted service's name, and require the stub (not the socket block) to have stopped it.
+_c_calls, _c_att = SOCK_CALLS[0], len(ATTEMPTS)
+try:
+    httpx.post("https://%s/v1/messages" % L.ANTHROPIC_HOST, json={}, timeout=5)
+    _c_rc = "returned"
+except ConnectionStubbed:
+    _c_rc = "ConnectionStubbed"
+except Exception as e:  # noqa: BLE001
+    _c_rc = "%s: %s" % (type(e).__name__, e)
+check("stub control: a post to the hosted service's name stops at the connection stub, before any socket call",
+      _c_rc == "ConnectionStubbed" and STUB_REACHED == [L.ANTHROPIC_HOST]
+      and SOCK_CALLS[0] == _c_calls and len(ATTEMPTS) == _c_att,
+      repr((_c_rc, STUB_REACHED, SOCK_CALLS[0] - _c_calls, ATTEMPTS))[:240])
+del STUB_REACHED[:]
+
 # ============================================================ a. T0 and a dry run
 no_retired()
 _rc2, _ = None, None
@@ -317,17 +385,39 @@ def send_argv(approval=AP_GOOD, digest=PID, checks=SENDC, extra=()):
     return a + list(extra)
 
 
-def refuses(label, needle, argv):
-    before_calls, before_files = SOCK_CALLS[0], listing(REPLIES)
+def refuses(label, needles, argv):
+    u"""A send must refuse with every needle in its message, make no socket call, reach no stub, write
+    nothing.  The case sets up its own refusal: this helper checks, it never supplies the cause."""
+    needles = (needles,) if isinstance(needles, str) else tuple(needles)
+    before_calls, before_files, before_stub = SOCK_CALLS[0], listing(REPLIES), len(STUB_REACHED)
     rc, out = run_main(argv)
-    ok = (isinstance(rc, str) and rc.startswith("AssertionError") and needle in rc
-          and SOCK_CALLS[0] == before_calls and listing(REPLIES) == before_files and not ATTEMPTS)
-    check("d: send refuses on %s, with no socket call and nothing written" % label, ok, repr(rc)[:240])
+    ok = (isinstance(rc, str) and rc.startswith("AssertionError") and all(n in rc for n in needles)
+          and SOCK_CALLS[0] == before_calls and listing(REPLIES) == before_files and not ATTEMPTS
+          and len(STUB_REACHED) == before_stub)
+    check("d: send refuses on %s, with no socket call, no stub reached and nothing written" % label, ok,
+          repr(rc)[:240])
 
 
+# P1: the case plants its own retired copy.  A stand-in module whose __file__ is the retired guard
+# copy, under a name only this test uses; the real check is in force and must name THAT module.
+PLANT = "tiersend_planted_retired_copy"
+_plant = types.ModuleType(PLANT)
+_plant.__file__ = L.guard_pin.RETIRED_COPY
 real_retired()
-refuses("P1: the retired guard copy is loaded (the real state)", "P1 (guard)", send_argv())
-no_retired()
+try:
+    _ambient = "pending (the retired copy is loaded in this process)"
+    GOOD_REAL_ASSERT()
+    _ambient = "ok (the retired copy is not loaded in this process)"
+except L.guard_pin.GuardPinError:
+    pass
+print("info  without the plant, P1 in this process would be: %s" % _ambient)
+sys.modules[PLANT] = _plant
+try:
+    refuses("P1: the retired guard copy is loaded (planted by this case as %s)" % PLANT,
+            ("P1 (guard)", PLANT), send_argv())
+finally:
+    sys.modules.pop(PLANT, None)
+    no_retired()
 refuses("P2: no --approval", "P2 (named)", send_argv(approval=None))
 refuses("P2: an uncommitted approval", "P2 (committed)", send_argv(approval=AP_UNCOMMITTED))
 refuses("P2: an approval naming another lock", "P2 (lock)", send_argv(approval=AP_OTHER))
@@ -383,9 +473,10 @@ kinds = [k for k, _ in ORDER]
 check("d: the route is reached LAST: after P1..P5 and the pin, granted, then the sender stops before any call",
       kinds == ["route", "route_granted", "send_all"] and ORDER[0][1] >= SENDC
       and isinstance(rc, str) and rc.startswith("Sentinel"), repr((ORDER, rc))[:240])
-check("d: and no socket call was made, nothing was written to the outputs dir",
-      SOCK_CALLS[0] == before_calls and not ATTEMPTS and not [n for n in (listing(REPLIES) or []) if n.startswith("TIERRUN_")],
-      repr((SOCK_CALLS[0] - before_calls, listing(REPLIES))))
+check("d: and no socket call was made, no stub reached, nothing was written to the outputs dir",
+      SOCK_CALLS[0] == before_calls and not ATTEMPTS and not STUB_REACHED
+      and not [n for n in (listing(REPLIES) or []) if n.startswith("TIERRUN_")],
+      repr((SOCK_CALLS[0] - before_calls, STUB_REACHED, listing(REPLIES))))
 shutil.rmtree(REPLIES, ignore_errors=True)
 
 # ============================================================ e. a stub run end to end
@@ -453,6 +544,7 @@ check("e: a sender that changed in flight is refused (sender sha16 start == end)
 shutil.rmtree(SDIR, ignore_errors=True)
 
 # ============================================================ close
+check("the connection stub: nothing but its own control ever reached it", not STUB_REACHED, repr(STUB_REACHED))
 check("the socket block: no destination but 127.0.0.1 was ever attempted", not ATTEMPTS, repr(ATTEMPTS))
 check("sys.stdout and sys.argv are restored, route tables untouched",
       sys.stdout is ORIG_STDOUT and sys.argv == ORIG_ARGV and L.MESSAGES_ARMS == ORIG_MSGS)
@@ -460,6 +552,7 @@ for d in STUB_DIRS:
     shutil.rmtree(d, ignore_errors=True)
 L._prm.REPO, L.WS.ALLOWED = REAL_REPO, REAL_ALLOWED
 real_retired()
+httpx.HTTPTransport.handle_request, httpx.AsyncHTTPTransport.handle_async_request = _o_handle, _o_ahandle
 if ORIG_ENV is None:
     os.environ.pop(ENV, None)
 else:
