@@ -14,8 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
+from ollama_endpoint import require_bare_host   # the one route to an address here
 from extract_apparatus import extract_page
-from endpoint_guard import resolve_host, EndpointMissing, EndpointRefused
 
 STRATA = {
     "ground_truth":       [100, 473, 571],
@@ -40,23 +40,15 @@ def main():
     ap.add_argument("--img-dir", default="c:/Users/cnogr/git/dr-voluminous/commentary/volume1")
     ap.add_argument("--body-dir", default="c:/Users/cnogr/git/dr-voluminous/commentary/volume1/qwen_qwen3-vl-235b-a22b-thinking")
     ap.add_argument("--profile", default=str(Path(__file__).parent / "book_profile.gill.yaml"))
-    # NO DEFAULT ENDPOINT (Chris's ruling, 2026-09-20). The old default was 192.168.1.179 = endpoint E,
-    # which gpu-servers.md marks Closed. resolve_host() requires an explicit choice and hard-refuses
-    # the reserved pair; see endpoint_guard.py for why both rules are needed.
     ap.add_argument("--host", default=None,
-                    help="Ollama endpoint, e.g. 192.168.1.169 (C). REQUIRED - no default; .179/.188 refused.")
+                    help="endpoint address; no default -- unset and absent means refuse")
     ap.add_argument("--out", default=str(Path(__file__).parent / "truthset_out"))
     ap.add_argument("--strata-json", default="", help="override STRATA with a {stratum: [pages]} JSON file (leaves the canonical set untouched)")
     a = ap.parse_args()
+    host = require_bare_host("build_truthset", a.host)   # before any work
+    print(f"endpoint: {host}   (record this with the result - runs from different endpoints are not comparable)")
     try: sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
     except Exception: pass
-    # Resolve the endpoint BEFORE any page is loaded or any model is called: a run that is going to be
-    # refused should be refused at second zero, not after the first page's transcription.
-    try:
-        host = resolve_host(a.host, who="build_truthset")
-    except (EndpointMissing, EndpointRefused) as e:
-        print("", file=sys.stderr); print(e, file=sys.stderr); print("", file=sys.stderr); return 2
-    print(f"endpoint: {host}   (record this with the result - runs from different endpoints are not comparable)")
     profile = A.load_profile(a.profile)
     out = Path(a.out); out.mkdir(exist_ok=True)
     strata = json.loads(Path(a.strata_json).read_text(encoding="utf-8")) if a.strata_json else STRATA

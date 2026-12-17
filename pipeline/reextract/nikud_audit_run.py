@@ -2,26 +2,24 @@
 27 pages. run_vol1 logged recrop COUNTS, not change-texts, so this re-runs ONLY the recrop-active pages
 (from recrop_pages.json) capturing the full recrop_changes, and flags ANY accepted change containing a
 Hebrew point. The gate rejects nikud by construction (_gate_accept); this is defense-in-depth empirical
-confirmation. Checkpointed/resumable. Endpoint: OLLAMA_HOST is REQUIRED (no default; .179/.188 refused - see endpoint_guard.py)."""
+confirmation. Checkpointed/resumable. Address: OLLAMA_HOST, required -- there is no default and an unset
+variable refuses (ollama_endpoint.require_bare_host). It used to default to .179, endpoint E,
+which is closed."""
 import sys, os, re, json, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
+from ollama_endpoint import require_bare_host   # the one route to an address here
 from extract_apparatus import extract_page
-from endpoint_guard import resolve_host, EndpointMissing, EndpointRefused
 
 IMGDIR = Path("c:/Users/cnogr/git/dr-voluminous/commentary/volume1")
 D = Path(os.getenv("AUDIT_DIR", str(Path(__file__).parent)))
-OUT = D / "recrop_audit.jsonl"
-# LAZY, not module-level (born-test test_endpoint_guard.py caught this): loading the page list at import
-# made the script die on a missing data file BEFORE the endpoint guard could refuse a reserved host. It
-# still exited non-zero, but for the wrong reason - which is a guard that only looks like it fired.
+# LAZY, not module-level: loading the page list at import made the script die on a missing data
+# file BEFORE the endpoint check could refuse. It still exited non-zero, but for the wrong reason.
 def _pages():
     return json.loads((D / "recrop_pages.json").read_text())
-# NO DEFAULT ENDPOINT (Chris's ruling, 2026-09-20). The old default was 192.168.1.179 = endpoint E,
-# which gpu-servers.md marks Closed. Resolved in main(), not at import: a guard that raises while the
-# module is being imported also breaks `import nikud_audit_run` for anything that only wants done().
+OUT = D / "recrop_audit.jsonl"
 NIKUD = re.compile(r"[֑-ׇ]")
 
 def done():
@@ -29,11 +27,10 @@ def done():
     return {json.loads(l)["page"] for l in OUT.read_text(encoding="utf-8").splitlines() if l.strip()}
 
 def main():
-    # Resolve the endpoint before the first page is touched, so a refused run is refused at second zero.
-    try:
-        host = resolve_host(os.getenv("OLLAMA_HOST"), who="nikud_audit_run")
-    except (EndpointMissing, EndpointRefused) as e:
-        print("", file=sys.stderr); print(e, file=sys.stderr); print("", file=sys.stderr); return 2
+    # Resolved here and not at module scope: see ollama_endpoint.py. At module scope this
+    # would refuse at IMPORT, so importing this file to read `done()` or the page list would fail
+    # rather than refuse at the point of work.
+    host = require_bare_host("nikud_audit_run")
     print(f"endpoint: {host}   (record this with the result - runs from different endpoints are not comparable)", flush=True)
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill.yaml"))
     pages = _pages()
