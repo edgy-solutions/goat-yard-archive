@@ -44,7 +44,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from endpoint_guard import resolve_host, host_ip, EndpointMissing, EndpointRefused, RESERVED
+from endpoint_guard import resolve_host, host_ip, endpoint_for_id, EndpointMissing, EndpointRefused, RESERVED
+from endpoint_guard import REFUSED_DESTINATIONS
+from urllib.parse import urlparse
+
+# The permitted hosts, DERIVED from the pinned guard (a817c76) rather than typed: endpoint C
+# (bare host) and endpoint D (host:port).  Until 2026-12-15 these fixtures were typed as the
+# old C/D host, which the ruling of 2026-12-06 refuses by name -- the suite stayed green only
+# because the re-export loaded the retired copy.  A typed fixture goes stale with the register;
+# a derived one moves with the guard it tests.
+PERMITTED_C = host_ip(endpoint_for_id("C"))
+PERMITTED_D = urlparse(endpoint_for_id("D")).netloc
 
 # Lane B owns these two; the guard must be wired into both.
 OWNED = ["build_truthset.py", "nikud_audit_run.py"]
@@ -135,7 +145,19 @@ for ip, eid in RESERVED.items():
 
 # --- the refusal must not be defeatable by a permitted host that merely CONTAINS a reserved string ---
 check("host_ip('192.168.1.169') == 192.168.1.169", host_ip("192.168.1.169") == "192.168.1.169")
-check("permitted host passes", resolve_host("192.168.1.169") == "192.168.1.169")
+check("permitted host (endpoint C, derived) passes", resolve_host(PERMITTED_C) == PERMITTED_C)
+# The old C/D host is refused by name since the ruling of 2026-12-06, on both ports.  These two
+# checks are the reason this suite now fails against the retired copy instead of passing.  The
+# address is derived from the pinned guard's own refusal table (the entry whose recorded basis
+# says it is no longer C or D), so no address is typed here.
+_OLD_CD = [a for a, why in REFUSED_DESTINATIONS.items() if why.startswith("NOT endpoint C or D")]
+check("the pinned guard names exactly one old C/D host", len(_OLD_CD) == 1, f"found {len(_OLD_CD)}")
+for _old in (_OLD_CD[0], "%s:%d" % (_OLD_CD[0], urlparse(endpoint_for_id("D")).port)) if _OLD_CD else ():
+    try:
+        got = resolve_host(_old)
+        check(f"old C/D host refused: {_old!r}", False, f"RETURNED {got!r}")
+    except EndpointRefused:
+        check(f"old C/D host refused: {_old!r}", True)
 # This fixture was `192.168.1.100:11434` from 2026-09-20 until 2026-11-28.  It was correct when
 # written -- .100 was B2, open and in service -- and became wrong on 2026-11-14, when the
 # register retired the host with the words "Send nothing to it".  Nothing noticed for fourteen
@@ -147,10 +169,10 @@ check("permitted host passes", resolve_host("192.168.1.169") == "192.168.1.169")
 # comment and not still a green check.
 #
 # What the check is FOR is that a port-bearing spelling survives the refusal logic, so any
-# registered non-reserved host serves.  .169:11435 is D, registered and assigned, and differs
-# from the line above only by port -- the C/D distinction the port handling exists for.  A
+# registered non-reserved host serves.  D is registered and assigned, and (at a817c76) differs
+# from C only by port -- the C/D distinction the port handling exists for.  A
 # REGISTERED host was chosen so this pre-empts nothing in the open allow-list question.
-check("permitted host with port passes", resolve_host("192.168.1.169:11435") == "192.168.1.169:11435")
+check("permitted host with port (endpoint D, derived) passes", resolve_host(PERMITTED_D) == PERMITTED_D)
 
 # A path or userinfo must not be able to smuggle a reserved address past the check.
 for sneaky in ("http://192.168.1.179:11434/../v1", "http://user@192.168.1.188:11434"):
@@ -265,7 +287,7 @@ if other_offenders:
             print(f"    retired-host  {rel}:{n}  {snippet}")
 
 # A raise ends a hand-rolled run silently, and a dropped check is invisible without this.
-EXPECTED_CHECKS = 34
+EXPECTED_CHECKS = 37
 print()
 if checks_run != EXPECTED_CHECKS:
     fails.append(f"check COUNT is {checks_run}, expected {EXPECTED_CHECKS} -- a check was"
