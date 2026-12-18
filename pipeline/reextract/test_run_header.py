@@ -31,7 +31,6 @@ import ipaddress
 import os
 import hashlib
 import json
-import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -54,7 +53,10 @@ D_HP = normalize_hostport(ENDPOINTS_BY_ID["D"])
 C_IP = C_HP.rsplit(":", 1)[0]
 ALT_PORT = _rh.DEFAULT_PORT + 1
 UNWITNESSED_HP = normalize_hostport(ENDPOINTS_BY_ID["B4"])
-LOOPBACK = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+# INADDR_LOOPBACK's value, taken as an integer so this test imports no client library (socket is one to the
+# endpoint census); the standard library must agree it is loopback.
+LOOPBACK = str(ipaddress.IPv4Address(0x7F000001))
+assert ipaddress.IPv4Address(LOOPBACK).is_loopback, LOOPBACK
 
 OWNED = ["born_test.py", "collapse_run.py", "gemma_witness.py", "hebrew_frontier_or.py"]
 # Scripts that USED to write a header and now write none, because their outbound path was removed.

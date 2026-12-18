@@ -145,6 +145,13 @@ SEND_LAYERS = (
 # it check itself), and the tests name the addresses they assert refusals over.  Skipped by the
 # holders scan; must name endpoint_guard and import no client library.
 GUARD_SIDE = ("guard_pin.py", "test_endpoint_guard.py")
+# ADDRESS_EXCEPTIONS: the ONE address Chris kept in code by name (RULING 1af9cebd5b4784a8, item A,
+# option (a)).  tiersend's DNS stub answers a hosted name with this public address so that the
+# guard's public-only test passes and check d reaches the route step; 192.0.2.1 is refused as
+# non-public before that step.  It is not a gya server.  Exact both ways: the file must hold
+# exactly these addresses, so a second address turns the census red, and so does the exception
+# going stale (the address removed while the exception stays).
+ADDRESS_EXCEPTIONS = {"test_localizer45_tiersend.py": ("93.184.216.34",)}
 # ENTRY_BY_ID: entry points that take an endpoint ID and ask the guard (endpoint_for_id).  Unlike
 # THIRTEEN they accept no address at all, so they are not driven through ollama_endpoint.
 ENTRY_BY_ID = ("hebrew_context_axes.py", "hebrew_local_arms.py")
@@ -700,9 +707,15 @@ def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
         if f in GUARD_SIDE:     # RULING c414ef89: "outside the guard and its tests"
             continue
         found = addresses_in_code(f)
+        if f in ADDRESS_EXCEPTIONS:
+            assert found == sorted(ADDRESS_EXCEPTIONS[f]), (
+                "%s holds %s, but its named exception (RULING 1af9cebd item A) is exactly %s"
+                % (f, found, sorted(ADDRESS_EXCEPTIONS[f])))
+            continue
         if found:
             holders[f] = found
     assert holders == {}, "an address is back in code: %s" % holders
+    assert len(ADDRESS_EXCEPTIONS) == 1, "item A named ONE exception: %s" % sorted(ADDRESS_EXCEPTIONS)
     assert "192.168.1.179" in G.CLOSED_ENDPOINTS, "E is no longer closed; re-derive this"
     assert "192.168.1.169" in G.REFUSED_DESTINATIONS, "the .169 refusal is gone"
     # An empty remainder is also what a scan over nothing returns, so the population is
@@ -723,11 +736,13 @@ def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
         "in the commit" % undeclared)
     gone = sorted((classes | set(GUARD_SIDE)) - set(present))
     assert not gone, "listed but absent: %s" % gone
-    return ("no address in %d .py files outside %d guard-side; %d senders declared (%d entry "
-            "points, %d by id, %d send layers, %d hosted-routed, %d hosted-unrouted, %d "
-            "socket-blocking tests)" % (len(present), len(GUARD_SIDE), len(senders), len(THIRTEEN),
-                                        len(ENTRY_BY_ID), len(SEND_LAYERS), len(HOSTED_ROUTED),
-                                        len(HOSTED_UNROUTED), len(SOCKET_BLOCKING_TESTS)))
+    (exc_file, exc_addrs), = ADDRESS_EXCEPTIONS.items()
+    return ("no address in %d .py files outside %d guard-side and 1 named exception (%s: %s); "
+            "%d senders declared (%d entry points, %d by id, %d send layers, %d hosted-routed, "
+            "%d hosted-unrouted, %d socket-blocking tests)"
+            % (len(present), len(GUARD_SIDE), exc_file, ", ".join(exc_addrs), len(senders),
+               len(THIRTEEN), len(ENTRY_BY_ID), len(SEND_LAYERS), len(HOSTED_ROUTED),
+               len(HOSTED_UNROUTED), len(SOCKET_BLOCKING_TESTS)))
 
 
 def _assigns_to(src, dotted):
