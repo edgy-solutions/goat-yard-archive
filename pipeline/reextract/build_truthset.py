@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
-from ollama_endpoint import require_bare_host   # the one route to an address here
+from ollama_endpoint import host_for_endpoint_id   # the one route to an address here
 from extract_apparatus import extract_page
 
 STRATA = {
@@ -40,12 +40,14 @@ def main():
     ap.add_argument("--img-dir", default="c:/Users/cnogr/git/dr-voluminous/commentary/volume1")
     ap.add_argument("--body-dir", default="c:/Users/cnogr/git/dr-voluminous/commentary/volume1/qwen_qwen3-vl-235b-a22b-thinking")
     ap.add_argument("--profile", default=str(Path(__file__).parent / "book_profile.gill.yaml"))
+    ap.add_argument("--endpoint", default=None,
+                    help="endpoint ID from the guard (e.g. C); required, no default -- see ollama_endpoint.py")
     ap.add_argument("--host", default=None,
-                    help="endpoint address; no default -- unset and absent means refuse")
+                    help="REFUSED if given: a bare host is refused; use --endpoint <ID>")
     ap.add_argument("--out", default=str(Path(__file__).parent / "truthset_out"))
     ap.add_argument("--strata-json", default="", help="override STRATA with a {stratum: [pages]} JSON file (leaves the canonical set untouched)")
     a = ap.parse_args()
-    host = require_bare_host("build_truthset", a.host)   # before any work
+    host = host_for_endpoint_id("build_truthset", a.endpoint, host=a.host)   # before any work
     print(f"endpoint: {host}   (record this with the result - runs from different endpoints are not comparable)")
     try: sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
     except Exception: pass

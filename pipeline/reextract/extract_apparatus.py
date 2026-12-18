@@ -3,7 +3,7 @@ markdown. Wires the three validated pieces: deterministic CV presplit (cv_footno
 local VL transcription (profile model) -> deterministic assembler (canonical [^N] markers,
 furniture removal, fail-loud stitch guard). NO book-specific facts here — all read from the profile.
 
-Passes are generic; book_profile.gill.yaml makes them Gill-specific. Host is infra (env OLLAMA_HOST).
+Passes are generic; book_profile.gill.yaml makes them Gill-specific. Endpoint is infra (--endpoint <ID>).
 """
 import sys, os, re, io, base64, argparse
 from pathlib import Path
@@ -13,7 +13,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import cv_footnote_presplit as presplit
 import assembler as A
-from ollama_endpoint import require_bare_host   # the one route to an address here
+from ollama_endpoint import host_for_endpoint_id   # the one route to an address here
 
 TRANSCRIBE_PROMPT = (
     "This image is a strip of footnotes from an early Bible commentary, already cropped and placed "
@@ -178,11 +178,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("images", nargs="+", help="page image path(s)")
     ap.add_argument("--profile", default=str(Path(__file__).parent / "book_profile.gill.yaml"))
+    ap.add_argument("--endpoint", default=None,
+                    help="endpoint ID from the guard (e.g. C); required, no default -- see ollama_endpoint.py")
     ap.add_argument("--host", default=None,
-                    help="endpoint address; no default -- unset and absent means refuse")
+                    help="REFUSED if given: a bare host is refused; use --endpoint <ID>")
     ap.add_argument("--body-dir", default="", help="dir of body .md files (for anchor matching)")
     a = ap.parse_args()
-    host = require_bare_host("extract_apparatus", a.host)   # before any work
+    host = host_for_endpoint_id("extract_apparatus", a.endpoint, host=a.host)   # before any work
     try: sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
     except Exception: pass
     profile = A.load_profile(a.profile)

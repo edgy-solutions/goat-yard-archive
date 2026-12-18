@@ -2,15 +2,15 @@
 27 pages. run_vol1 logged recrop COUNTS, not change-texts, so this re-runs ONLY the recrop-active pages
 (from recrop_pages.json) capturing the full recrop_changes, and flags ANY accepted change containing a
 Hebrew point. The gate rejects nikud by construction (_gate_accept); this is defense-in-depth empirical
-confirmation. Checkpointed/resumable. Address: OLLAMA_HOST, required -- there is no default and an unset
-variable refuses (ollama_endpoint.require_bare_host). It used to default to .179, endpoint E,
-which is closed."""
+confirmation. Checkpointed/resumable. Endpoint: --endpoint <ID>, required -- there is no default, and a bare host (--host or
+$OLLAMA_HOST) is refused (ollama_endpoint.host_from_endpoint_arg; RULING d9e5cff11242fd5b C).
+It used to default to .179, endpoint E, which is closed."""
 import sys, os, re, json, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
-from ollama_endpoint import require_bare_host   # the one route to an address here
+from ollama_endpoint import host_from_endpoint_arg   # the one route to an address here
 from extract_apparatus import extract_page
 
 IMGDIR = Path("c:/Users/cnogr/git/dr-voluminous/commentary/volume1")
@@ -30,7 +30,7 @@ def main():
     # Resolved here and not at module scope: see ollama_endpoint.py. At module scope this
     # would refuse at IMPORT, so importing this file to read `done()` or the page list would fail
     # rather than refuse at the point of work.
-    host = require_bare_host("nikud_audit_run")
+    host = host_from_endpoint_arg("nikud_audit_run")
     print(f"endpoint: {host}   (record this with the result - runs from different endpoints are not comparable)", flush=True)
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill.yaml"))
     pages = _pages()

@@ -174,17 +174,37 @@ for script in OWNED:
         check(f"{script} exists", False, "not found")
         continue
 
-    # Reserved endpoint via env -> must exit non-zero, must say REFUSED, must cite gpu-servers.md.
+    # Reserved endpoint via env -> must exit non-zero and say REFUSED, naming $OLLAMA_HOST.
+    # Since RULING d9e5cff11242fd5b item C ("every entry point takes --endpoint <ID>; a bare host is
+    # refused") an address in the environment is refused for being an address, before the guard is
+    # asked, so this refusal names the variable and does NOT cite gpu-servers.md.  Until 2026-12-17
+    # this check asserted that citation; it was replaced, not dropped, and the loss of the citation
+    # at the --endpoint door below is reported to Chris (the wording is the pinned guard's).
     env = dict(os.environ, OLLAMA_HOST=sorted(RESERVED)[0], PYTHONIOENCODING="utf-8")
-    r = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=120,
-                       cwd=str(HERE), env=env)
+    env.pop("OLLAMA_BASE_URL", None)
+    r = subprocess.run([sys.executable, str(path), "--endpoint", "C"], capture_output=True,
+                       text=True, timeout=120, cwd=str(HERE), env=env)
     out = (r.stdout or "") + (r.stderr or "")
     check(f"{script}: reserved host exits non-zero", r.returncode != 0, f"exit={r.returncode}")
     check(f"{script}: reserved host says REFUSED", "REFUSED" in out, out.strip()[-300:] or "(no output)")
-    check(f"{script}: refusal cites gpu-servers.md", "gpu-servers.md" in out, out.strip()[-300:])
+    check(f"{script}: env refusal names $OLLAMA_HOST", "$OLLAMA_HOST is set" in out, out.strip()[-300:])
+
+    # Reserved endpoint by its LETTER -> the guard refuses it and does not offer it back.
+    letter = RESERVED[sorted(RESERVED)[0]]
+    env3 = {k: v for k, v in os.environ.items() if k not in ("OLLAMA_HOST", "OLLAMA_BASE_URL")}
+    env3["PYTHONIOENCODING"] = "utf-8"
+    r3 = subprocess.run([sys.executable, str(path), "--endpoint", letter], capture_output=True,
+                        text=True, timeout=120, cwd=str(HERE), env=env3)
+    out3 = (r3.stdout or "") + (r3.stderr or "")
+    known = out3.split("Known ids:", 1)[-1] if "Known ids:" in out3 else ""
+    check(f"{script}: --endpoint {letter} exits non-zero", r3.returncode != 0, f"exit={r3.returncode}")
+    check(f"{script}: --endpoint {letter} is refused as no known id",
+          "REFUSED" in out3 and "not a known endpoint id" in out3, out3.strip()[-300:])
+    check(f"{script}: the refusal does not offer {letter} back", bool(known)
+          and ("%s = " % letter) not in known, known.strip()[:200] or "(no Known ids list)")
 
     # Missing endpoint -> must exit non-zero and say there is no default.
-    env2 = {k: v for k, v in os.environ.items() if k != "OLLAMA_HOST"}
+    env2 = {k: v for k, v in os.environ.items() if k not in ("OLLAMA_HOST", "OLLAMA_BASE_URL")}
     env2["PYTHONIOENCODING"] = "utf-8"
     r2 = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=120,
                         cwd=str(HERE), env=env2)
@@ -271,7 +291,9 @@ if other_offenders:
             print(f"    retired-host  {rel}:{n}  {snippet}")
 
 # A raise ends a hand-rolled run silently, and a dropped check is invisible without this.
-EXPECTED_CHECKS = 34
+# 34 -> 40 on 2026-12-17 (RULING d9e5cff11242fd5b item C): per owned script, the citation check was
+# replaced by one naming $OLLAMA_HOST, and three --endpoint <closed letter> checks were added.
+EXPECTED_CHECKS = 40
 print()
 if checks_run != EXPECTED_CHECKS:
     fails.append(f"check COUNT is {checks_run}, expected {EXPECTED_CHECKS} -- a check was"

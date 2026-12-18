@@ -6,7 +6,7 @@ the frozen /api/generate config on the pages that were adjudicated.
 
 Unlike the frozen run_vol1.py this PERSISTS the config-v2 contract fields (marker_letter, status, partial) —
 the letter the chain-walk needs and the typed self-report — beside the canonical [^N]. Checkpointed/resumable.
-Env: OLLAMA_HOST, required, a bare host checked by the shared guard; there is no default (2026-12-17)."""
+Endpoint: --endpoint <ID>, required, looked up by the shared guard; a bare host is refused; no default (2026-12-17)."""
 import sys, os, re, json, time, hashlib, subprocess
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -15,7 +15,7 @@ import assembler as A
 from extract_apparatus import extract_page
 from run_header import build_header
 from data_config import data_path
-from ollama_endpoint import require_bare_host
+from ollama_endpoint import host_from_endpoint_arg
 
 IMGDIR = Path(os.getenv("VOL1_IMG", "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"))
 BODYDIR = IMGDIR / "qwen_qwen3-vl-235b-a22b-thinking"
@@ -65,7 +65,7 @@ def done_pages():
 def main():
     # The endpoint comes from the shared guard, at run time, with no default (2026-12-17). The
     # default this file held was 192.168.1.169, which since 2026-12-06 is a network switch.
-    host = require_bare_host("born_test")
+    host = host_from_endpoint_arg("born_test")
     profile = A.load_profile(str(PROFILE))
     pages = sorted(set(truthset_pages()) | set(FIXTURES))
     done = done_pages()

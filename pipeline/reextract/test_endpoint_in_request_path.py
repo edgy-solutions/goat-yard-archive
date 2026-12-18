@@ -38,11 +38,22 @@ entry points do not catch the refusal: they stop with an uncaught `ClosedEndpoin
 says REFUSED.  A real process prints that on stderr and exits 1, and no byte left, so it is the law
 holding.  It is NOT the same as an import or argparse failure before the guard, which would make
 "zero bytes" true and meaningless.  So `guard_stop()` admits an exception only when all three hold:
-the class descends from a `ClosedEndpointError` DEFINED IN the guard file; the innermost frame of
-the traceback is IN the guard file (the guard raised it, not a caller holding the class); and the
-message starts with REFUSED.  Anything else stays UNMEASURED.  Six controls, run before the law,
-show that the classifier admits a real guard refusal and refuses five imitations; the last two are
-raised from code compiled under the guard's file name, so each is refused by one clause alone.
+the class descends from the `EndpointError` DEFINED IN the guard file; the innermost frame of the
+traceback is IN one of the two files that refuse endpoints -- the guard file, or `ollama_endpoint.py`,
+which loads the pinned guard -- so a refusing module raised it, not a caller holding the class; and
+the message starts with REFUSED.  Anything else stays UNMEASURED.
+
+WIDENED 2026-12-17 FOR RULING d9e5cff11242fd5b item C ("every entry point takes --endpoint <ID>;
+a bare host is refused").  build_truthset and nikud_audit_run no longer accept a host at all.  A
+refused host can now reach them only as an endpoint ID, which the guard refuses with
+`MissingEndpointError` (not a known id), or as a bare host, which `ollama_endpoint` refuses with
+`EndpointArgRefused` before the guard is asked.  Neither is a `ClosedEndpointError`, and the second
+is not raised in the guard file, so the old classifier would have called both UNMEASURED.  The
+ruling that made a stop a refusal (6e51da24 item 2) says "a stop with an error"; the narrower class
+and file were this file's own caution, and are widened only to the two refusing files and the
+guard's own error family.  Controls, run before the law, show that the classifier admits a real
+refusal from each refusing file and refuses six imitations; three are raised from code compiled
+under a refusing file's name, so each is refused by one clause alone.
 
 NO NETWORK.  Every egress primitive is replaced before a script is driven.  `connect` records and
 RAISES, so even a permitted host gets no further than the attempt -- which is what makes the
@@ -158,6 +169,10 @@ REFUSED = sorted(GUARD.RESERVED)
 
 # The file the entry points' guard is loaded from (ollama_endpoint.GUARD_PATH, derived the same way).
 GUARD_FILE = os.path.normcase(os.path.abspath(str(HERE.parent / "common" / "endpoint_guard.py")))
+# The module that loads that guard and, since RULING d9e5cff11242fd5b item C, refuses a bare host
+# itself (EndpointArgRefused, a subclass of the guard's EndpointError).
+OE_FILE = os.path.normcase(os.path.abspath(str(HERE / "ollama_endpoint.py")))
+REFUSING_FILES = (GUARD_FILE, OE_FILE)
 
 
 def _defined_in_guard(cls):
@@ -167,20 +182,23 @@ def _defined_in_guard(cls):
 
 
 def guard_stop(e):
-    """(True, why) only if `e` is the guard's own refusal, raised by the guard.  Fail closed."""
+    """(True, why) only if `e` is a refusal of the guard's error family, raised by a refusing file.
+
+    Fail closed.  The three clauses are independent; the controls in main() isolate each one.
+    """
     if e is None:
         return False, "no exception object"
-    if not any(c.__name__ == "ClosedEndpointError" and _defined_in_guard(c) for c in type(e).__mro__):
-        return False, "%s is not a ClosedEndpointError defined in %s" % (type(e).__name__, GUARD_FILE)
+    if not any(c.__name__ == "EndpointError" and _defined_in_guard(c) for c in type(e).__mro__):
+        return False, "%s is not an EndpointError defined in %s" % (type(e).__name__, GUARD_FILE)
     tb, last = e.__traceback__, None
     while tb is not None:
         last, tb = tb, tb.tb_next
     where = os.path.normcase(os.path.abspath(last.tb_frame.f_code.co_filename)) if last else ""
-    if where != GUARD_FILE:
-        return False, "raised in %s, not inside the guard" % (where or "<no traceback>")
+    if where not in REFUSING_FILES:
+        return False, "raised in %s, not inside a refusing file" % (where or "<no traceback>")
     if not str(e).startswith("REFUSED"):
         return False, "the message does not start with REFUSED"
-    return True, "%s raised inside the guard: %s" % (type(e).__name__, str(e).splitlines()[0][:100])
+    return True, "%s raised inside %s: %s" % (type(e).__name__, os.path.basename(where), str(e).splitlines()[0][:100])
 
 # ---------------------------------------------------------------- the entry points
 # How each script RECEIVES its host is a property of that script, so it is named here rather than
@@ -188,13 +206,28 @@ def guard_stop(e):
 # nikud_audit_run.py:34 -- and a citation is (ref, path, line), so: apparatus-next @ 1756c39.
 # Since RULING c414ef89 (2026-12-17) hebrew_local_arms takes an endpoint ID (--endpoint) and gets the
 # address from the guard's endpoint_for_id, so it is driven with the refused host's LETTER.
+# Since RULING d9e5cff11242fd5b item C (2026-12-17) build_truthset and nikud_audit_run do too, through
+# ollama_endpoint.host_for_endpoint_id; a bare host is refused there.  So each of the two is driven by
+# every door a refused host can still arrive by: its LETTER as --endpoint, its ADDRESS as --endpoint,
+# and the address as a bare host (--host for build_truthset; $OLLAMA_HOST beside a valid
+# --endpoint C for nikud_audit_run, which is refused before C is resolved).
 # `hebrew_local_arms` is driven ONLY with cmd="run".  Its "crops" branch reads A1_notebox, which is
 # unreachable by standing rule, and driving it here would be a way to reach it by accident.
 ENTRIES = (
-    ("build_truthset",   "build_truthset.py",   lambda h: (["build_truthset.py", "--host", h], {})),
+    ("build_truthset --endpoint <letter>", "build_truthset.py",
+     lambda h: (["build_truthset.py", "--endpoint", GUARD.RESERVED[h]], {})),
+    ("build_truthset --endpoint <address>", "build_truthset.py",
+     lambda h: (["build_truthset.py", "--endpoint", h], {})),
+    ("build_truthset --host <address>", "build_truthset.py",
+     lambda h: (["build_truthset.py", "--host", h], {})),
     ("hebrew_local_arms", "hebrew_local_arms.py",
      lambda h: (["hebrew_local_arms.py", "run", "--endpoint", GUARD.RESERVED[h]], {})),
-    ("nikud_audit_run",  "nikud_audit_run.py",  lambda h: (["nikud_audit_run.py"], {"OLLAMA_HOST": h})),
+    ("nikud_audit_run --endpoint <letter>", "nikud_audit_run.py",
+     lambda h: (["nikud_audit_run.py", "--endpoint", GUARD.RESERVED[h]], {})),
+    ("nikud_audit_run --endpoint <address>", "nikud_audit_run.py",
+     lambda h: (["nikud_audit_run.py", "--endpoint", h], {})),
+    ("nikud_audit_run $OLLAMA_HOST=<address> --endpoint C", "nikud_audit_run.py",
+     lambda h: (["nikud_audit_run.py", "--endpoint", "C"], {"OLLAMA_HOST": h})),
 )
 
 
@@ -284,6 +317,23 @@ def main():
     check("CONTROL: a real refusal raised by the guard is a guard stop", ok and _ctl_bytes == 0,
           "%s; egress=%d" % (why, _ctl_bytes))
 
+    # The second refusing file: a real bare-host refusal raised by ollama_endpoint.host_for_endpoint_id.
+    _real_oe = None
+    eg.install()
+    try:
+        eg.clear()
+        try:
+            _oe.host_for_endpoint_id("request-path control", "C", host=REFUSED[0])
+        except Exception as e:
+            _real_oe = e
+        _ctl_bytes_oe = eg.total()
+    finally:
+        eg.restore()
+    ok, why = guard_stop(_real_oe)
+    check("CONTROL: a real bare-host refusal raised by ollama_endpoint is a guard stop",
+          ok and _ctl_bytes_oe == 0 and type(_real_oe).__name__ == "EndpointArgRefused",
+          "%s; class=%s; egress=%d" % (why, type(_real_oe).__name__, _ctl_bytes_oe))
+
     def _raised_here(e):
         try:
             raise e
@@ -292,9 +342,9 @@ def main():
     ok, why = guard_stop(_raised_here(RuntimeError("REFUSED: a message alone is not a guard stop")))
     check("CONTROL: a RuntimeError that says REFUSED is NOT a guard stop", not ok, why)
 
-    class ClosedEndpointError(RuntimeError):  # same name, defined in this file
+    class EndpointError(RuntimeError):  # same name as the family root, defined in this file
         pass
-    ok, why = guard_stop(_raised_here(ClosedEndpointError("REFUSED: same name, wrong file")))
+    ok, why = guard_stop(_raised_here(EndpointError("REFUSED: same name, wrong file")))
     check("CONTROL: a same-named class from another file is NOT a guard stop", not ok, why)
     ok, why = guard_stop(_raised_here(_g.ClosedEndpointError("REFUSED: the guard's class, raised here")))
     check("CONTROL: the guard's own class raised outside the guard is NOT a guard stop", not ok, why)
@@ -312,6 +362,15 @@ def main():
     ok, why = guard_stop(_raised_in_guard_file("raise C('no refusal word')", {"C": _g.ClosedEndpointError}))
     check("CONTROL: the guard's class raised in the guard's file without REFUSED is NOT a guard stop",
           not ok, why)
+
+    # The widening admits a second file; the class clause must still hold there by itself.
+    def _raised_in_oe_file(src, ns):
+        try:
+            exec(compile(src, OE_FILE, "exec"), ns)
+        except Exception as x:
+            return x
+    ok, why = guard_stop(_raised_in_oe_file("raise RuntimeError('REFUSED: wrong class')", {}))
+    check("CONTROL: a non-guard class raised in ollama_endpoint's file is NOT a guard stop", not ok, why)
     print("")
 
     # --- THE LAW, per refused host, per real entry point ------------------------------------
@@ -366,7 +425,7 @@ def main():
     print("    resolver (gethostbyname_ex, IPv4).")
     print("")
     # A case that stops UNMEASURED skips its three law checks; the count makes that visible too.
-    expected = 2 + 6 + 4 * len(REFUSED) * len(ENTRIES)
+    expected = 2 + 8 + 4 * len(REFUSED) * len(ENTRIES)
     check("the suite ran every check it registers (%d)" % expected,
           len(PASSED) + len(FAILED) == expected, "ran %d" % (len(PASSED) + len(FAILED)))
     print("%d passed, %d failed" % (len(PASSED), len(FAILED)))

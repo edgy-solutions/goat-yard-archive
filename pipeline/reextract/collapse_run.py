@@ -13,7 +13,7 @@ import assembler as A
 from extract_apparatus import extract_page
 from run_header import build_header
 from data_config import data_path
-from ollama_endpoint import require_bare_host
+from ollama_endpoint import host_from_endpoint_arg
 
 IMGDIR = Path(os.getenv("VOL1_IMG", "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"))
 BODYDIR = IMGDIR / "qwen_qwen3-vl-235b-a22b-thinking"
@@ -52,7 +52,7 @@ def done_pages():
 def main():
     # The endpoint comes from the shared guard, at run time, with no default (2026-12-17). The
     # default this file held was 192.168.1.169, which since 2026-12-06 is a network switch.
-    host = require_bare_host("collapse_run")
+    host = host_from_endpoint_arg("collapse_run")
     profile = A.load_profile(str(PROFILE))
     targets = json.loads(LIST.read_text(encoding="utf-8"))
     done = done_pages()

@@ -16,7 +16,7 @@ from extract_apparatus import extract_page
 from run_header import build_header
 import agreement_ladder as AL
 from data_config import data_path
-from ollama_endpoint import require_bare_host
+from ollama_endpoint import host_from_endpoint_arg
 
 IMG = Path("c:/Users/cnogr/git/dr-voluminous/commentary/volume1")
 QWEN = data_path("born_test_baml.jsonl")
@@ -40,7 +40,7 @@ def done_pages():
 def main():
     # The endpoint comes from the shared guard, at run time, with no default (2026-12-17). The
     # default this file held was 192.168.1.169, which since 2026-12-06 is a network switch.
-    host = require_bare_host("gemma_witness")
+    host = host_from_endpoint_arg("gemma_witness")
     profile = A.load_profile(str(PROFILE))
     qrows = [json.loads(l) for l in QWEN.read_text(encoding="utf-8").splitlines() if l.strip()]
     qpages = {r["page"]: r for r in qrows if r.get("kind") != "config_header"}

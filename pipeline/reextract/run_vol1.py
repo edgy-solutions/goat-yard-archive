@@ -6,7 +6,7 @@ accept/gated stats, presplit mode + footnote-gutter + rule geometry, furniture d
 
 CHECKPOINTED per-page (JSONL append): a crash RESUMES (skips pages already in the file), never
 restarts. Re-running when stage-3 changes outputs is free. Summarize with summarize_vol1.py.
-Address: OLLAMA_HOST, required -- no default; unset refuses. It used to default to .179,
+Endpoint: --endpoint <ID>, required -- no default; a bare host refuses. It used to default to .179,
 endpoint E, which is closed. The realized address and its endpoint letter go in the run
 header, per Chris s ruling of 2026-12-06.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
-from ollama_endpoint import require_bare_host, endpoint_label   # the one route to an address
+from ollama_endpoint import host_from_endpoint_arg, endpoint_label   # the one route to an address
 from extract_apparatus import extract_page
 from data_config import data_path                      # the one data root (private dr-voluminous)
 
@@ -71,7 +71,7 @@ def main():
     # must not leave a directory or an empty JSONL behind. Resolved here and not at
     # module scope -- see ollama_endpoint.py -- because at module scope this would refuse
     # at IMPORT, and summarize_vol1.py imports this file.
-    host = require_bare_host("run_vol1")
+    host = host_from_endpoint_arg("run_vol1")
     profile = A.load_profile(str(PROFILE))
     imgs = sorted(IMGDIR.glob("page*_image1.png"),
                   key=lambda p: int(re.search(r"page(\d+)", p.name).group(1)))

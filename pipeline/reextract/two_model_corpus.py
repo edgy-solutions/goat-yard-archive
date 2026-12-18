@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
 import two_model_flag as TMF
-from ollama_endpoint import require_bare_host   # the one route to an address here
+from ollama_endpoint import host_for_endpoint_id   # the one route to an address here
 
 IMGDIR = Path("c:/Users/cnogr/git/dr-voluminous/commentary/volume1")
 
@@ -19,11 +19,13 @@ def main():
     ap.add_argument("--census", required=True)     # vol1_run.jsonl (to pick apparatus pages)
     ap.add_argument("--half", type=int, default=0) # 0 or 1 (every-other-page split across hosts)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--endpoint", default=None,
+                    help="endpoint ID from the guard (e.g. C); required, no default -- see ollama_endpoint.py")
     ap.add_argument("--host", default=None,
-                    help="endpoint address; no default -- unset and absent means refuse")
+                    help="REFUSED if given: a bare host is refused; use --endpoint <ID>")
     ap.add_argument("--second", default="gemma4:31b")
     a = ap.parse_args()
-    host = require_bare_host("two_model_corpus", a.host)   # before any work
+    host = host_for_endpoint_id("two_model_corpus", a.endpoint, host=a.host)   # before any work
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill.yaml"))
     profile["transcription"]["recrop_enabled"] = False   # compare BASE reads
     census = [json.loads(l) for l in Path(a.census).read_text(encoding="utf-8").splitlines()]

@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import cv_footnote_presplit as ps
 import script_probe as SP
 from script_jaws import JAWS, TRAP, WORN
-from ollama_endpoint import require_bare_host
+from ollama_endpoint import host_from_endpoint_arg
 
 IMG = "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"
 
@@ -22,7 +22,7 @@ def confusion(pred, truth):
             "accuracy": round((tp+tn)/n, 3) if n else 0}
 
 def main():
-    host = require_bare_host("script_calibrate"); model = os.getenv("PROBE_MODEL", "gemma4:31b")
+    host = host_from_endpoint_arg("script_calibrate"); model = os.getenv("PROBE_MODEL", "gemma4:31b")
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "script_calibration.json"
     pages = sorted(JAWS); rows = []; t0 = time.time()
     print(f"calibrating on {len(pages)} jaw pages, model={model}", flush=True)

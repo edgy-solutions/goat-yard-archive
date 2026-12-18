@@ -12,23 +12,33 @@ WHY A MODULE AND NOT SEVEN EDITS
 The edit each script needed is one line, and seven copies of one line is how the defaults
 got here in the first place. A bug that recurs once per construct belongs to the idiom, not
 to the call site, so the call sites now share a single function and the next script in this
-directory gets the refusals by writing `require_bare_host(...)` rather than by remembering a
+directory gets the refusals by writing `host_for_endpoint_id(...)` rather than by remembering a
 rule. There is deliberately no parameter here that can reintroduce a default.
 
-WHY `resolve_ollama_bare_host` AND NOT `resolve_host`
-----------------------------------------------------
-Every consumer in this directory builds its own URL as `http://{host}:11434/...`. Handed a
-host:port pair such as `192.168.1.213:11435` those call sites would build
-`http://192.168.1.213:11435:11434`, which fails at connect time with an error about the
-address rather than about the mistake. The guard's `resolve_ollama_bare_host` refuses a
-port-bearing value with an explanation instead of silently stripping it, which is the
-behaviour this directory needs.
+AN ENDPOINT ID, NEVER AN ADDRESS (2026-12-17)
+--------------------------------------------
+Chris's ruling of 2026-12-17 (Lane B, recorded in dr-voluminous as RULING d9e5cff11242fd5b),
+item C: "every entry point takes --endpoint <ID>; a bare host is refused."  Before it these
+scripts took a bare host from `--host` or `$OLLAMA_HOST`.  Now:
 
-The consequence, stated because it is a real limit and not an oversight: these call sites
-can only reach port 11434, so they can reach endpoint **C** and not **D**. Widening them
-means changing the URL construction in each consumer, which is a separate change and is not
-done here. A script that needs D must be edited to build its URL from
-`resolve_ollama_base_url` instead.
+  * the only way in is `--endpoint <ID>`, an id from the guard's ENDPOINTS_BY_ID, looked up
+    by the guard's own `endpoint_for_id` -- so an address, a hosted id, a closed or retired
+    endpoint, or an unknown id is refused by the guard, with the guard's message;
+  * a bare host is refused wherever it can still arrive: `--host` on the command line, or an
+    address in any environment variable the guard reads (DEFAULT_ENV_VARS).  The environment
+    case refuses even when `--endpoint` is also given, because two answers to "where" is the
+    ambiguity the ruling removes, and a library below these scripts may read the variable;
+  * scripts without argparse get `host_from_endpoint_arg`, which takes `--endpoint ID`
+    (or `--endpoint=ID`) out of sys.argv in place, so their positional arguments are unchanged.
+
+WHY AN ID OFF PORT 11434 IS REFUSED, NOT REROUTED
+------------------------------------------------
+Every consumer in this directory builds its own URL as `http://{host}:11434/...`, so it can
+use a host and nothing else.  D shares its host with C and differs only by port, so returning
+D's host would send a run that asked for D to C, and its records would name a machine nobody
+chose.  An id whose URL is not on PORT is therefore refused with that reason.  This is the
+same limit as before the ruling -- these call sites reach C and B4, not D -- stated where it
+bites.  A script that needs D must build its URL from the guard's URL for the id instead.
 
 WHAT THIS MODULE IS NOT
 -----------------------
@@ -39,8 +49,10 @@ which no lane edits. If this module and the guard ever disagree, this module is 
 import importlib.util
 import os
 import sys
+from urllib.parse import urlparse
 
-__all__ = ["GUARD_PATH", "guard", "require_bare_host", "endpoint_label", "PORT"]
+__all__ = ["GUARD_PATH", "guard", "host_for_endpoint_id", "host_from_endpoint_arg",
+           "take_endpoint_arg", "EndpointArgRefused", "endpoint_label", "PORT"]
 
 # The only port these call sites can reach, stated once instead of in each consumer's f-string.
 # It is also what makes `endpoint_label` unambiguous: .213 carries both C (:11434) and D
@@ -81,21 +93,95 @@ def _load_guard():
 guard = _load_guard()
 
 
-def require_bare_host(who, explicit=None, env="OLLAMA_HOST"):
-    """A bare, guard-approved address for `http://{host}:11434/...`, or an exception.
+class EndpointArgRefused(guard.EndpointError):
+    """A refusal made here, before the guard is asked: a bare host where an endpoint ID belongs,
+    a malformed `--endpoint`, or an id whose URL is not on PORT.  It decides nothing about any
+    address -- which machines may be used is the guard's alone."""
 
-    There is no default and no fallback. With nothing supplied this raises
-    `MissingEndpointError`; with a refused address it raises the guard's own refusal, which
-    carries the reason and the date. Both are loud, and neither returns a string.
 
-    `who` is the caller's module name, e.g. "build3_run". It becomes the repo-relative path in
-    the guard's error message, so an operator reading a refusal is told which file to go and
-    fix rather than only that something refused. The path form is used because the guard
-    interpolates `purpose` into two different sentences -- "No endpoint supplied for %s" and
-    "%s builds its own URL as ..." -- and a path reads correctly in both.
+def _ids_on_port():
+    return sorted(i for i, u in guard.ENDPOINTS_BY_ID.items() if urlparse(u).port == PORT)
+
+
+def take_endpoint_arg(argv):
+    """Take `--endpoint ID` / `--endpoint=ID` out of `argv` IN PLACE and return ID, or None.
+
+    argv[0] is the script and is never read.  Refused: `--endpoint` with no value, `--endpoint`
+    twice, and `--host` in any spelling -- a bare host on the command line is what the ruling
+    removes, so it is refused by name rather than left for a positional parser to swallow.
+    On a refusal argv is left as it was.
     """
-    return guard.resolve_ollama_bare_host(
-        explicit, env_vars=(env,), purpose="pipeline/reextract/%s.py" % who)
+    found, keep, i = [], list(argv[:1]), 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "--host" or a.startswith("--host="):
+            raise EndpointArgRefused(
+                "REFUSED: --host was given.  A bare host is refused (RULING d9e5cff11242fd5b, "
+                "item C: every entry point takes --endpoint <ID>).  Pass --endpoint with one of: "
+                "%s." % ", ".join(_ids_on_port()))
+        if a == "--endpoint":
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                raise EndpointArgRefused("REFUSED: --endpoint was given with no endpoint ID after it.")
+            found.append(argv[i + 1])
+            i += 2
+            continue
+        if a.startswith("--endpoint="):
+            found.append(a.split("=", 1)[1])
+            i += 1
+            continue
+        keep.append(a)
+        i += 1
+    if len(found) > 1:
+        raise EndpointArgRefused("REFUSED: --endpoint was given %d times (%s); give it once."
+                                 % (len(found), ", ".join(repr(x) for x in found)))
+    argv[:] = keep
+    return found[0] if found else None
+
+
+def host_for_endpoint_id(who, endpoint_id, host=None):
+    """The bare host of endpoint `endpoint_id`, for `http://{host}:PORT/...`, or an exception.
+
+    `who` is the caller's module name, e.g. "build3_run"; it becomes the repo-relative path in
+    every refusal, so an operator is told which file refused.  `host` is an argparse `--host`
+    value, accepted only so that it can be refused with a reason.  Order: a bare host anywhere
+    (argument, then environment) is refused first; then a missing id; then the guard decides
+    the id; then an id off PORT is refused.  No default, no fallback, and nothing here names an
+    address.
+    """
+    purpose = "pipeline/reextract/%s.py" % who
+    if host is not None:
+        raise EndpointArgRefused(
+            "REFUSED: %s was given --host.  A bare host is refused (RULING d9e5cff11242fd5b, "
+            "item C: every entry point takes --endpoint <ID>).  Pass --endpoint with one of: %s."
+            % (purpose, ", ".join(_ids_on_port())))
+    set_vars = [n for n in guard.DEFAULT_ENV_VARS if (os.environ.get(n) or "").strip()]
+    if set_vars:
+        raise EndpointArgRefused(
+            "REFUSED: %s: $%s is set.  These scripts take their endpoint only from --endpoint "
+            "<ID> (RULING d9e5cff11242fd5b, item C), and an address in the environment is refused "
+            "rather than ignored -- a library below this script may still read it.  Unset it and "
+            "pass --endpoint." % (purpose, ", $".join(set_vars)))
+    wanted = (endpoint_id or "").strip()
+    if not wanted:
+        raise guard.MissingEndpointError(
+            "REFUSED: no --endpoint for %s, and there is no default.  Pass --endpoint with one of: "
+            "%s." % (purpose, ", ".join(_ids_on_port())))
+    url = guard.endpoint_for_id(wanted)   # an address, a hosted id or an unknown id raises here
+    parsed = urlparse(url)
+    if parsed.port != PORT:
+        raise EndpointArgRefused(
+            "REFUSED: endpoint %s is %s, and %s builds its URLs as http://<host>:%d/..., so "
+            "naming %s here would send to whatever answers on that host's port %d.  Ids this "
+            "script can reach: %s." % (wanted.upper(), url, purpose, PORT, wanted.upper(), PORT,
+                                       ", ".join(_ids_on_port())))
+    return parsed.hostname
+
+
+def host_from_endpoint_arg(who, argv=None):
+    """`host_for_endpoint_id` for a script without argparse: `--endpoint` is taken out of `argv`
+    (sys.argv by default) in place, so the script's own positional reads are unchanged."""
+    argv = sys.argv if argv is None else argv
+    return host_for_endpoint_id(who, take_endpoint_arg(argv))
 
 
 def endpoint_label(host):

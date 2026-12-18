@@ -1,13 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Born-test for pipeline/reextract/ollama_endpoint.py and its thirteen consumers.
+"""Born-test for pipeline/reextract/ollama_endpoint.py and its seventeen consumers.
 
 Run: python -B pipeline/reextract/test_ollama_endpoint.py
 
 Chris's ruling of 2026-12-06, item 2, names two checks: "unset address refuses; .169
-refuses". Both are here (`t_an_unset_address_refuses`, `t_the_old_cd_host_refuses`), and so is
-the thing neither of them can witness -- that an allowed address still passes
+refuses". Both are here (`t_a_missing_endpoint_refuses`, `t_the_old_cd_host_refuses`), and so is
+the thing neither of them can witness -- that an allowed endpoint still passes
 (`t_the_new_cd_host_passes_and_comes_back_bare`). A suite of refusals alone would also pass if
 this module refused everything, which would be a worse defect than the one it fixes.
+
+RULING d9e5cff11242fd5b (2026-12-17), item C: "every entry point takes --endpoint <ID>; a bare
+host is refused."  Since then the module takes an endpoint ID and nothing else, and the bare-host
+check uses the ALLOWED C host as bait (`t_a_bare_host_is_refused_by_every_door`): refusing a
+closed address would prove only that the guard works.
 
 WHAT THIS SUITE SCANS, AND WHAT IT RUNS
 ---------------------------------------
@@ -84,9 +89,17 @@ SIX_FORMER_E_DEFAULTS = (
     "vol7_run.py",
 )
 
-# Every consumer in this directory. The scanners iterate this; the two sets above record
-# which ruling reached which file.
 THIRTEEN = SEVEN + SIX_FORMER_E_DEFAULTS
+
+# Four scripts that took their host from ollama_endpoint since fix3a but were in no list here, so
+# no check in this file looked at them.  Added 2026-12-17 under RULING d9e5cff11242fd5b item C
+# ("every entry point takes --endpoint <ID>").  None imports a client library itself (each sends
+# through extract_apparatus), which is why the sender census below never asked about them.
+FIX3A_FOUR = ("born_test.py", "collapse_run.py", "gemma_witness.py", "recovery_chain_run.py")
+
+# Every consumer in this directory. The scanners iterate this; the sets above record which
+# ruling reached which file.
+CONSUMERS = THIRTEEN + FIX3A_FOUR
 
 
 # Anything that can put bytes on a network to a model. Deliberately NOT the same set as the
@@ -284,149 +297,200 @@ def addresses_in_code(name):
 
 
 # ---------------------------------------------------------------------------
-# the two checks the ruling names
+# the module's door: --endpoint <ID>, never an address (RULING d9e5cff11242fd5b item C)
 # ---------------------------------------------------------------------------
 
-def t_an_unset_address_refuses():
-    """Item 2's first clause: "Remove the default so an unset address fails loudly."
+def _host_port(url):
+    """('192.168.1.213', 11434) from 'http://192.168.1.213:11434'.
 
-    This is the case the seven scripts were started in by default, and the one the old
-    `os.getenv("OLLAMA_HOST", "192.168.1.169")` answered with a switch's address.
+    Split by hand: urllib is on this file's forbidden-import list (t_no_network_call...), and the
+    guard's URLs have one shape, which the assertion below holds them to.
+    """
+    scheme, rest = url.split("://", 1)
+    assert scheme == "http" and "/" not in rest.rstrip("/"), url
+    h, _, p = rest.rstrip("/").rpartition(":")
+    return h, int(p)
+
+
+def _ids_on_port():
+    return sorted(i for i, u in G.ENDPOINTS_BY_ID.items() if _host_port(u)[1] == OE.PORT)
+
+
+def _c_host():
+    """C's own host, derived from the guard: the ALLOWED address is the bait for "a bare host"."""
+    h, p = _host_port(G.ENDPOINTS_BY_ID["C"])
+    assert p == OE.PORT and h in G.ALLOWED_ENDPOINTS, (h, p)
+    return h
+
+
+def t_a_missing_endpoint_refuses():
+    """Ruling 2026-12-06 item 2's first clause ("an unset address fails loudly"), at item C's door.
+
+    No --endpoint, a blank one, and an argv with none all refuse with MissingEndpointError, naming
+    the file, the flag and the ids this script can reach -- and offering no address.
     """
     with env(host=None, base_url=None):
-        e = refusal(OE.require_bare_host, "borntest")
-    assert isinstance(e, G.MissingEndpointError), type(e).__name__
-    msg = str(e)
-    assert "$OLLAMA_HOST" in msg, msg
-    assert "no default on purpose" in msg, msg
-    assert "pipeline/reextract/borntest.py" in msg, msg
-    # The refusal must not suggest an address that is itself refused.
-    for a in IPV4.findall(msg):
-        if a in G.ALLOWED_ENDPOINTS:
-            continue
-        assert a in G.CLOSED_ENDPOINTS or a in G.REFUSED_DESTINATIONS, a
-        assert "closed" in msg or "refused" in msg, msg
-    assert OLD_CD_HOST not in msg, "the refusal offered the retired address"
-    return "unset -> MissingEndpointError naming the file and $OLLAMA_HOST"
+        errs = [refusal(OE.host_for_endpoint_id, "borntest", None),
+                refusal(OE.host_for_endpoint_id, "borntest", "   "),
+                refusal(OE.host_from_endpoint_arg, "borntest", ["borntest.py", "out.jsonl"])]
+    for e in errs:
+        assert isinstance(e, G.MissingEndpointError), type(e).__name__
+        msg = str(e)
+        assert msg.startswith("REFUSED"), msg
+        assert "--endpoint" in msg and "no default" in msg, msg
+        assert "pipeline/reextract/borntest.py" in msg, msg
+        assert IPV4.findall(msg) == [], "the refusal offers an address: %s" % msg
+        for i in _ids_on_port():
+            assert i in msg, (i, msg)
+    return "none, blank, absent from argv -> MissingEndpointError naming --endpoint and %s" % (
+        ", ".join(_ids_on_port()),)
+
+
+def t_a_bare_host_is_refused_by_every_door():
+    """Item C's second clause, with the ALLOWED host as the bait.
+
+    Refusing a closed address proves nothing about this rule -- the guard refuses those anyway.
+    So the bait is C's own host, which the guard allows: every way it can arrive as a bare host
+    must refuse here, even beside a valid --endpoint C.  The two environment names are the
+    guard's own DEFAULT_ENV_VARS, asserted equal so a third name cannot go unchecked.
+    """
+    h = _c_host()
+    assert tuple(G.DEFAULT_ENV_VARS) == ("OLLAMA_HOST", "OLLAMA_BASE_URL"), G.DEFAULT_ENV_VARS
+    cases = []
+    with env(host=None, base_url=None):
+        cases.append(("host=", refusal(OE.host_for_endpoint_id, "borntest", "C", host=h)))
+        cases.append(("address as the id", refusal(OE.host_for_endpoint_id, "borntest", h)))
+        cases.append(("--host in argv", refusal(OE.host_from_endpoint_arg, "borntest",
+                                                ["s", "--endpoint", "C", "--host", h])))
+        cases.append(("--host= in argv", refusal(OE.host_from_endpoint_arg, "borntest",
+                                                 ["s", "--host=%s" % h, "--endpoint=C"])))
+    with env(host=h, base_url=None):
+        cases.append(("$OLLAMA_HOST beside --endpoint C",
+                      refusal(OE.host_for_endpoint_id, "borntest", "C")))
+    with env(host=None, base_url="http://%s:%d" % (h, OE.PORT)):
+        cases.append(("$OLLAMA_BASE_URL beside --endpoint C",
+                      refusal(OE.host_for_endpoint_id, "borntest", "C")))
+    for label, e in cases:
+        assert isinstance(e, G.EndpointError), (label, type(e).__name__)
+        assert str(e).startswith("REFUSED"), (label, str(e))
+    for label, e in cases:
+        if label != "address as the id":    # the guard refuses that one: not a known id
+            assert isinstance(e, OE.EndpointArgRefused), (label, type(e).__name__)
+    assert isinstance(dict(cases)["address as the id"], G.MissingEndpointError)
+    assert "not a known endpoint id" in str(dict(cases)["address as the id"])
+    assert "$OLLAMA_BASE_URL" in str(dict(cases)["$OLLAMA_BASE_URL beside --endpoint C"])
+    return "%d doors, C's own host as bait: all refuse" % len(cases)
 
 
 def t_the_old_cd_host_refuses():
-    """Item 2's second clause: ".169 refuses" -- by both routes this module accepts.
+    """Ruling 2026-12-06 item 2's second clause, ".169 refuses", at every door that is left.
 
-    The env route is the one that matters most in practice: a stale shell, a stale scheduled
-    job, a stale note in a runbook. Asserted as RefusedDestinationError specifically and
-    asserted NOT to be UnassignedEndpointError, because the allow-list's complement already
-    refuses .169 with a different and much less useful message; getting that one back would
-    mean the by-name entry had gone.
+    There is no door that resolves an address any more, so .169 cannot reach the guard's
+    RefusedDestinationError from here: it is refused as a bare host or as "not a known endpoint
+    id".  The by-name entry in the guard is still asserted, so the stronger refusal is not lost,
+    only no longer reachable through this module.
     """
-    for spelling in (OLD_CD_HOST, " %s " % OLD_CD_HOST):
-        with env(host=spelling):
-            e = refusal(OE.require_bare_host, "borntest")
-        assert isinstance(e, G.RefusedDestinationError), type(e).__name__
-        assert isinstance(e, G.ClosedEndpointError), "refusals subclass ClosedEndpointError"
-        assert not isinstance(e, G.UnassignedEndpointError), (
-            "fell through to the allow-list complement; the by-name entry is gone")
-        assert "2026-12-06" in str(e), str(e)
-    with env(host=None):
-        e = refusal(OE.require_bare_host, "borntest", OLD_CD_HOST)
-    assert isinstance(e, G.RefusedDestinationError), type(e).__name__
-    return "env and explicit -> RefusedDestinationError, not the weaker complement refusal"
+    with env(host=None, base_url=None):
+        errs = [refusal(OE.host_for_endpoint_id, "borntest", OLD_CD_HOST),
+                refusal(OE.host_for_endpoint_id, "borntest", " %s " % OLD_CD_HOST),
+                refusal(OE.host_for_endpoint_id, "borntest", "C", host=OLD_CD_HOST),
+                refusal(OE.host_from_endpoint_arg, "borntest", ["s", "--host", OLD_CD_HOST])]
+    with env(host=OLD_CD_HOST, base_url=None):
+        errs.append(refusal(OE.host_for_endpoint_id, "borntest", "C"))
+    for e in errs:
+        assert isinstance(e, G.EndpointError) and str(e).startswith("REFUSED"), (type(e), str(e))
+    assert OLD_CD_HOST in G.REFUSED_DESTINATIONS, "the guard's .169 entry is gone"
+    assert OE.endpoint_label(OLD_CD_HOST) is None
+    return "%d doors refuse .169; the guard still names it" % len(errs)
 
-
-# ---------------------------------------------------------------------------
-# the pass, which no refusal can witness
-# ---------------------------------------------------------------------------
 
 def t_the_new_cd_host_passes_and_comes_back_bare():
-    """A module that refused everything would satisfy both checks above.
+    """A module that refused everything would satisfy every check above.
 
-    The return value is asserted to be the bare address -- no scheme, no port, no trailing
-    slash -- because every consumer interpolates it into "http://{host}:11434/...", so a
-    scheme or a port coming back here builds a malformed URL at the call site.
+    C and B4 (both on PORT) pass, by every spelling an operator can give, and come back as the
+    bare host the guard holds -- no scheme, no port -- because every consumer interpolates it
+    into "http://{host}:11434/...".  argv forms are taken OUT of argv, so a script's own
+    positional reads are unchanged.
     """
-    with env(host=NEW_CD_HOST):
-        from_env = OE.require_bare_host("borntest")
-    with env(host=None):
-        explicit = OE.require_bare_host("borntest", NEW_CD_HOST)
-    for got in (from_env, explicit):
-        assert got == NEW_CD_HOST, got
-        assert "://" not in got and ":" not in got and "/" not in got, got
-    # the address it returns is the one the guard holds for C, derived rather than retyped
-    assert G.ENDPOINTS_BY_ID["C"] == "http://%s:11434" % from_env, G.ENDPOINTS_BY_ID["C"]
-    assert from_env in G.ALLOWED_ENDPOINTS and "C" in G.ALLOWED_ENDPOINTS[from_env]
-    return "env and explicit -> %r, and it is the guard's own C host" % from_env
+    h = _c_host()
+    with env(host=None, base_url=None):
+        got = [OE.host_for_endpoint_id("borntest", "C"),
+               OE.host_for_endpoint_id("borntest", " c ")]
+        argv1 = ["s.py", "--endpoint", "C", "out.jsonl"]
+        argv2 = ["s.py", "in.png", "--endpoint=C"]
+        got += [OE.host_from_endpoint_arg("borntest", argv1),
+                OE.host_from_endpoint_arg("borntest", argv2)]
+        b4 = OE.host_for_endpoint_id("borntest", "B4")
+    for g in got:
+        assert g == h, (g, h)
+        assert "://" not in g and ":" not in g and "/" not in g, g
+    assert argv1 == ["s.py", "out.jsonl"] and argv2 == ["s.py", "in.png"], (argv1, argv2)
+    assert b4 == _host_port(G.ENDPOINTS_BY_ID["B4"])[0], b4
+    assert OE.endpoint_label(h) == "C" and OE.endpoint_label(b4) == "B4"
+    return "C -> %s by four spellings, argv stripped; B4 -> %s" % (h, b4)
 
 
-def t_closed_e_and_f_still_refuse_through_this_module():
-    """The older standing ruling, re-asserted at the new door.
+def t_closed_hosted_and_unknown_ids_refuse():
+    """E and F (closed), the hosted ids, an unknown id, and the closed addresses all refuse.
 
-    These seven scripts are in the directory where Lane B found the endpoint-E defaults, so
-    the new entry point must not be a way around that refusal.
+    The closed letters are read from the guard's CLOSED_ENDPOINTS, not typed, and asserted to be
+    two, so a change to the closed set reaches this check.  A hosted id must not come back as a
+    LAN host: it raises the guard's HostedEndpointError, which names hosted_route.
     """
     closed = sorted(G.CLOSED_ENDPOINTS)
-    assert len(closed) == 2, closed
-    for a in closed:
-        with env(host=a):
-            e = refusal(OE.require_bare_host, "borntest")
-        assert isinstance(e, G.ClosedEndpointError), (a, type(e).__name__)
-        assert G.CLOSED_ENDPOINTS[a] in str(e), str(e)
-    return "%s refused with their letters named" % ", ".join(closed)
+    letters = sorted(set(G.CLOSED_ENDPOINTS.values()))
+    assert len(closed) == 2 and len(letters) == 2, (closed, letters)
+    hosted = sorted(G.HOSTED_BY_ID)
+    assert hosted, "no hosted ids: the hosted arm checks nothing"
+    with env(host=None, base_url=None):
+        for x in letters + closed + ["Z"]:
+            e = refusal(OE.host_for_endpoint_id, "borntest", x)
+            assert isinstance(e, G.MissingEndpointError), (x, type(e).__name__)
+            assert "not a known endpoint id" in str(e), (x, str(e))
+        for x in hosted:
+            e = refusal(OE.host_for_endpoint_id, "borntest", x)
+            assert isinstance(e, G.HostedEndpointError), (x, type(e).__name__)
+            assert "hosted_route" in str(e), (x, str(e))
+    return "closed %s, %s, hosted %s, and Z refused" % (
+        "/".join(letters), ", ".join(closed), "/".join(hosted))
 
 
-# ---------------------------------------------------------------------------
-# the two stated limits, pinned so they cannot drift into silence
-# ---------------------------------------------------------------------------
+def t_an_id_off_this_port_refuses_rather_than_rerouting():
+    """D is on :11435 and these call sites build http://{host}:11434/..., so D would reach C.
 
-def t_a_port_bearing_value_refuses_instead_of_being_stripped():
-    """D is unreachable from these call sites, and that must be said, not silently done.
-
-    Stripping ":11435" would send a run to C while the operator had asked for D, and the
-    artifacts would record a host nobody chose. The refusal must also still refuse when the
-    port-bearing value names a REFUSED host, rather than reporting the shape problem first and
-    letting a stale .169:11434 look like a formatting mistake.
+    Returning D's host would send the run to whatever answers on C's port while the operator
+    asked for D, and the record would name D.  So an id whose URL is off PORT is refused, with
+    that URL named.  The set is derived from the guard, so a new off-port id is covered too.
     """
-    with env(host="%s:11435" % NEW_CD_HOST):
-        e = refusal(OE.require_bare_host, "borntest")
-    assert isinstance(e, G.EndpointError), type(e).__name__
-    assert "11435" in str(e) and "endpoint D" in str(e), str(e)
-    assert "bare host" in str(e), str(e)
-    with env(host="%s:11434" % OLD_CD_HOST):
-        e = refusal(OE.require_bare_host, "borntest")
-    assert isinstance(e, G.RefusedDestinationError), (
-        "a port-bearing retired address was reported as a shape problem: %s" % type(e).__name__)
-    return "host:port refused with D named; a refused host:port still refuses as refused"
+    off = sorted(i for i, u in G.ENDPOINTS_BY_ID.items() if _host_port(u)[1] != OE.PORT)
+    assert "D" in off, off
+    with env(host=None, base_url=None):
+        for i in off:
+            e = refusal(OE.host_for_endpoint_id, "borntest", i)
+            assert isinstance(e, OE.EndpointArgRefused), (i, type(e).__name__)
+            assert G.ENDPOINTS_BY_ID[i] in str(e), (i, str(e))
+    return "off-port %s refused with the URL named" % ", ".join(off)
 
 
-def t_an_endpoint_id_is_refused_here_rather_than_resolved():
-    """`require_bare_host("x", "C")` refuses, and the message says why.
+def t_take_endpoint_arg_refuses_malformed_and_leaves_argv_alone():
+    """The argv parser for the thirteen scripts without argparse.
 
-    The guard prefers ids to addresses, and these call sites cannot take one: an id resolves
-    to a URL, which is exactly the shape a bare-host call site cannot use. Pinned because it
-    is a real limit of this entry point rather than a bug -- an operator who passes `C` gets
-    an explanation, not a connect-time failure.
+    A refusal must leave argv as it was (a caller that catches it sees what it passed), and an
+    argv with no --endpoint must come back unchanged with None -- the missing-endpoint refusal
+    is the next function's, not this one's.
     """
-    with env(host=None):
-        e = refusal(OE.require_bare_host, "borntest", "C")
-    assert isinstance(e, G.EndpointError), type(e).__name__
-    assert "bare host" in str(e), str(e)
-    assert G.ENDPOINTS_BY_ID["C"] in str(e), str(e)
-    return "an id refuses with the URL it resolved to quoted back"
-
-
-def t_ollama_base_url_alone_does_not_satisfy_these_call_sites():
-    """The guard reads two env names; this entry point deliberately reads one.
-
-    OLLAMA_BASE_URL carries a URL, which a bare-host call site cannot use, so accepting it
-    would only move the refusal later and make the message worse. The refusal names the
-    variable the operator should have set instead.
-    """
-    with env(host=None, base_url="http://%s:11434" % NEW_CD_HOST):
-        e = refusal(OE.require_bare_host, "borntest")
-    assert isinstance(e, G.MissingEndpointError), type(e).__name__
-    assert "$OLLAMA_HOST" in str(e), str(e)
-    assert "OLLAMA_BASE_URL" in G.DEFAULT_ENV_VARS, (
-        "the guard no longer reads OLLAMA_BASE_URL, so this check is about nothing")
-    return "a URL in $OLLAMA_BASE_URL refuses, naming $OLLAMA_HOST"
+    bad = (["s", "--endpoint"], ["s", "--endpoint", "--other"], ["s", "--endpoint", "C",
+           "--endpoint=D"], ["s", "--host", "x"], ["s", "--host=x"])
+    for argv in bad:
+        before = list(argv)
+        e = refusal(OE.take_endpoint_arg, argv)
+        assert isinstance(e, OE.EndpointArgRefused), (before, type(e).__name__)
+        assert argv == before, (before, argv)
+    plain = ["s", "a.png", "b.jsonl"]
+    assert OE.take_endpoint_arg(plain) is None and plain == ["s", "a.png", "b.jsonl"], plain
+    first = ["--endpoint", "C"]          # argv[0] is the script and is never read
+    assert OE.take_endpoint_arg(first) is None and first == ["--endpoint", "C"], first
+    return "%d malformed argvs refused, argv unchanged; plain argv -> None" % len(bad)
 
 
 # ---------------------------------------------------------------------------
@@ -458,7 +522,7 @@ def t_a_missing_guard_refuses_to_run_rather_than_running_unrefused():
     # nothing about the path check in particular.
     mod = OE._load_guard()
     sys.modules["_reextract_endpoint_guard"] = mod
-    assert hasattr(mod, "resolve_ollama_bare_host"), dir(mod)
+    assert hasattr(mod, "endpoint_for_id"), dir(mod)
     assert saved_mod is None or os.path.samefile(mod.__file__, saved_mod.__file__)
     return "missing -> RuntimeError naming the path; real path -> loads (null arm)"
 
@@ -530,21 +594,60 @@ def t_the_getenv_scanner_can_see_an_endpoint_default():
     return "endpoint defaults flagged, a model default not, a nested default seen"
 
 
-def t_all_thirteen_consumers_route_through_this_module():
-    """Each of the thirteen imports the entry point and calls it, by source, not by import.
+def _declares_arg(src, flag):
+    """True if `src` calls .add_argument(...) with `flag` as one of its string arguments, by ast.
+
+    Replaces a substring test for '"--host"' over code_only(): code_only goes through
+    ast.unparse, which writes every string with single quotes, so that test could never fire.
+    """
+    for node in ast.walk(ast.parse(src)):
+        if (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "add_argument"
+                and any(isinstance(x, ast.Constant) and x.value == flag for x in node.args)):
+            return True
+    return False
+
+
+def t_the_argument_scanner_can_see_a_declared_flag():
+    """The instrument, proved on bait -- and the dead check it replaces, shown dead.
+
+    The bait declares --host with double quotes, as every file here writes it.  The old test
+    ('"--host"' in code_only(...)) is run on the same bait and must MISS: that is the finding.
+    """
+    bait = 'import argparse\nap = argparse.ArgumentParser()\nap.add_argument("--host", default=None)\n'
+    assert _declares_arg(bait, "--host"), "the scanner cannot see a declared --host"
+    assert not _declares_arg(bait, "--endpoint"), "the scanner sees a flag that is not there"
+    assert not _declares_arg('x = "--host"\n', "--host"), "a bare string counted as a flag"
+    assert '"--host"' not in code_only(bait), "the old check would have fired; re-examine"
+    return "add_argument(\"--host\") seen by ast; the old substring check misses it on the same bait"
+
+
+def t_all_consumers_route_through_this_module():
+    """Each of the seventeen imports an endpoint-ID entry point and calls it, by source.
 
     Counted per file so a file that imports it and never calls it -- the shape a half-applied
-    patch leaves -- goes red rather than passing on the import alone.
+    patch leaves -- goes red rather than passing on the import alone.  A file that declares
+    --host must also declare --endpoint and hand the --host value to host_for_endpoint_id,
+    where it is refused; a --host read anywhere else would be a bare host that is used.
     """
-    missing = [f for f in THIRTEEN if not os.path.isfile(os.path.join(HERE, f))]
+    missing = [f for f in CONSUMERS if not os.path.isfile(os.path.join(HERE, f))]
     assert not missing, "named consumers absent: %s" % missing
-    for f in THIRTEEN:
-        code = code_only(read(f))
-        assert "from ollama_endpoint import require_bare_host" in code, f
-        calls = len(re.findall(r"require_bare_host\(", code))
+    for f in CONSUMERS:
+        src = read(f)
+        code = code_only(src)
+        m = re.search(r"from ollama_endpoint import (host_for_endpoint_id|host_from_endpoint_arg)\b",
+                      code)
+        assert m, "%s does not import an endpoint-ID entry point" % f
+        calls = len(re.findall(r"\b%s\(" % m.group(1), code))
         assert calls >= 1, "%s imports the entry point and never calls it" % f
-    return "%d/%d consumers import and call require_bare_host" % (len(THIRTEEN),
-                                                                  len(THIRTEEN))
+        assert "require_bare_host" not in code, "%s still names require_bare_host" % f
+        if _declares_arg(src, "--host"):
+            assert _declares_arg(src, "--endpoint"), "%s takes --host but not --endpoint" % f
+            assert re.search(r"host_for_endpoint_id\([^)]*host=\w+\.host\b", code), (
+                "%s declares --host and does not hand it to host_for_endpoint_id" % f)
+        elif m.group(1) == "host_for_endpoint_id":
+            assert _declares_arg(src, "--endpoint"), "%s takes no --endpoint" % f
+    return "%d/%d consumers import and call an endpoint-ID entry point" % (len(CONSUMERS),
+                                                                         len(CONSUMERS))
 
 
 def t_no_consumer_holds_an_address_or_a_getenv_default():
@@ -553,7 +656,7 @@ def t_no_consumer_holds_an_address_or_a_getenv_default():
     Both halves are needed. An address with no getenv is the model_bakeoff shape (an argparse
     default); a getenv with no address would be a default supplied some other way.
     """
-    for f in THIRTEEN:
+    for f in CONSUMERS:
         code = code_only(read(f))
         assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
         assert "OLLAMA_HOST" not in code, (
@@ -562,7 +665,7 @@ def t_no_consumer_holds_an_address_or_a_getenv_default():
             assert not names_an_endpoint(key), (
                 "%s: an endpoint default remains: getenv(%r, %r)" % (f, key, default))
     return "no address, no $OLLAMA_HOST read, no endpoint getenv default in any of the %d" % (
-        len(THIRTEEN),)
+        len(CONSUMERS),)
 
 
 def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
@@ -597,7 +700,7 @@ def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
     present = sorted(f for f in os.listdir(HERE) if f.endswith(".py"))
     assert len(present) > 20, "only %d .py found -- the scan is not looking at the directory"
     senders = {f for f in present if imported_modules(read(f)) & CLIENT_LIBRARIES}
-    classes = (set(THIRTEEN) | set(SEND_LAYERS) | set(HOSTED_UNROUTED) | set(ENTRY_BY_ID)
+    classes = (set(CONSUMERS) | set(SEND_LAYERS) | set(HOSTED_UNROUTED) | set(ENTRY_BY_ID)
                | set(HOSTED_ROUTED) | set(SOCKET_BLOCKING_TESTS))
     declared = classes | {"ollama_endpoint.py", os.path.basename(__file__)}
     undeclared = sorted(senders - declared)
@@ -643,7 +746,7 @@ def t_every_declared_class_has_its_property():
         assert "endpoint_for_id(" in code, "%s is ENTRY_BY_ID but never calls endpoint_for_id" % f
         assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
         assert "OLLAMA_HOST" not in code, "%s reads the environment" % f
-        assert '"--host"' not in code, "%s still accepts --host" % f
+        assert not _declares_arg(read(f), "--host"), "%s still accepts --host" % f
     for f in HOSTED_ROUTED:
         code = code_only(read(f))
         assert "hosted_route(" in code, "%s is HOSTED_ROUTED but never calls hosted_route" % f
@@ -755,8 +858,9 @@ class _NoSend(object):
             "a send was attempted through httpx.%s -- a refusal did not hold" % name)
 
 
-def _run_entry_point(mod_name, argv, overrides, tmp, host):
-    """Import the consumer, stub its send layer, call main() under `host`, return the raised.
+def _run_entry_point(mod_name, argv, overrides, tmp, host, extra=()):
+    """Import the consumer, stub its send layer, call main() with `extra` appended to argv and
+    $OLLAMA_HOST set to `host` (None: unset), and return what it raised.
 
     The import is inside the call and not at the top of this file so that a consumer which
     cannot be imported fails as one check rather than as a collection error, and so that the
@@ -784,7 +888,7 @@ def _run_entry_point(mod_name, argv, overrides, tmp, host):
         if "AUDIT_DIR" in overrides:
             with io.open(os.path.join(tmp, "recrop_pages.json"), "w", encoding="utf-8") as fh:
                 fh.write(u"[]")
-        sys.argv = list(argv)
+        sys.argv = list(argv) + list(extra)
         mod = importlib.import_module(mod_name)
         with env(host=host):
             return refusal(mod.main)
@@ -800,14 +904,14 @@ def _run_entry_point(mod_name, argv, overrides, tmp, host):
                 os.environ[k] = v
 
 
-def t_every_entry_point_refuses_an_unset_address_when_actually_called():
-    """main() with no address raises the guard's MissingEndpointError -- not NameError.
+def t_every_entry_point_refuses_a_missing_endpoint_when_actually_called():
+    """main() with no --endpoint raises the guard's MissingEndpointError -- not NameError.
 
     This is the check the source scanners cannot make. Twice while removing these defaults I
     produced a file that imported the entry point, called it, compiled, satisfied every anchor
     assertion in the patch, and raised NameError on the first real run: once from a value used
     in its own definition, once from a use site left reading a constant that had been deleted.
-    A scanner that asks "does this file call require_bare_host" answers yes in both cases.
+    A scanner that asks "does this file call host_for_endpoint_id" answers yes in both cases.
 
     So the exception TYPE is the assertion, and NameError/AttributeError/TypeError are called
     out by name: those are what a half-applied patch raises, and reading one of them as
@@ -825,22 +929,29 @@ def t_every_entry_point_refuses_an_unset_address_when_actually_called():
             "constant): %s" % (mod_name, type(e).__name__, e))
         assert isinstance(e, G.MissingEndpointError), (
             "%s: expected MissingEndpointError, got %s: %s" % (mod_name, type(e).__name__, e))
-        assert "OLLAMA_HOST" in str(e), (mod_name, str(e)[:200])
+        assert "--endpoint" in str(e), (mod_name, str(e)[:200])
         left = [f for f in os.listdir(tmp) if f != "recrop_pages.json"]
         assert left == [], (
             "%s: a refusal left files behind in %s: %s -- the resolve is not early enough"
             % (mod_name, tmp, left))
         seen.append(mod_name)
-    return "%d entry points refuse an unset address, nothing written" % len(seen)
+    return "%d entry points refuse a missing --endpoint, nothing written" % len(seen)
 
 
 def t_every_entry_point_refuses_closed_endpoint_e_when_actually_called():
-    """main() with OLLAMA_HOST=192.168.1.179 raises ClosedEndpointError, citing the register.
+    """main() refuses E by every door left to it, and a bare host even when it is C's own.
 
-    .179 is endpoint E, closed. It is what all six of these scripts defaulted to before this
-    change, so this is the arm that says the removed default is now refused rather than merely
-    absent. The send layer is replaced for the duration: if a refusal did not hold, this check
-    goes red instead of a closed production endpoint receiving model traffic.
+    .179 is endpoint E, closed. It is what all six of these scripts defaulted to before the
+    2026-12 fixes, so this is the arm that says the removed default is now refused rather than
+    merely absent.  Since RULING d9e5cff11242fd5b item C it can arrive only as `--endpoint E`,
+    `--endpoint <its address>`, or $OLLAMA_HOST beside a valid `--endpoint C`; and `--host` is
+    refused even with the ALLOWED C host.  The send layer is replaced for the duration: if a
+    refusal did not hold, this check goes red instead of a closed production endpoint receiving
+    model traffic.  Nothing may be left in the temp dir after a refusal.
+
+    LIMIT: these six are driven through main(); the other eleven consumers are checked by
+    source only (t_all_consumers_route_through_this_module), because their main() reads data
+    paths before or around the resolve and driving them would touch real data.
     """
     import tempfile
 
@@ -856,21 +967,37 @@ def t_every_entry_point_refuses_closed_endpoint_e_when_actually_called():
     except SendAttempted:
         pass
 
+    e_addr = "192.168.1.179"
+    e_letter = G.CLOSED_ENDPOINTS[e_addr]
+    doors = (
+        ("--endpoint %s" % e_letter, None, ["--endpoint", e_letter], G.MissingEndpointError),
+        ("--endpoint <E address>", None, ["--endpoint", e_addr], G.MissingEndpointError),
+        ("$OLLAMA_HOST=<E address> --endpoint C", e_addr, ["--endpoint", "C"],
+         OE.EndpointArgRefused),
+        ("--host <C host>", None, ["--host", _c_host()], OE.EndpointArgRefused),
+    )
+    n = 0
     for mod_name, argv, overrides in ENTRY_POINTS:
-        tmp = tempfile.mkdtemp(prefix="oe_entry_e_")
-        e = _run_entry_point(mod_name, argv, overrides, tmp, host="192.168.1.179")
-        assert not isinstance(e, SendAttempted), "%s SENT: %s" % (mod_name, e)
-        assert isinstance(e, G.ClosedEndpointError), (
-            "%s: expected ClosedEndpointError for E, got %s: %s"
-            % (mod_name, type(e).__name__, e))
-        assert "gpu-servers.md" in str(e), (
-            "%s: the refusal does not cite the register" % mod_name)
-    return ("%d entry points refuse .179 (E, closed) citing gpu-servers.md; send stub bites"
-            % len(ENTRY_POINTS))
+        for label, host, extra, want in doors:
+            tmp = tempfile.mkdtemp(prefix="oe_entry_e_")
+            e = _run_entry_point(mod_name, argv, overrides, tmp, host=host, extra=extra)
+            assert not isinstance(e, SendAttempted), "%s %s SENT: %s" % (mod_name, label, e)
+            assert isinstance(e, want), (
+                "%s %s: expected %s, got %s: %s"
+                % (mod_name, label, want.__name__, type(e).__name__, e))
+            assert str(e).startswith("REFUSED"), (mod_name, label, str(e)[:200])
+            left = [f for f in os.listdir(tmp) if f != "recrop_pages.json"]
+            assert left == [], "%s %s: a refusal left files behind: %s" % (mod_name, label, left)
+            n += 1
+    return ("%d entry points x %d doors = %d refusals of E or a bare host, nothing written; "
+            "send stub bites" % (len(ENTRY_POINTS), len(doors), n))
 
 
 def resolves_at_import(src):
-    """Line numbers where importing `src` would call require_bare_host. Possibly empty.
+    """Line numbers where importing `src` would resolve an endpoint. Possibly empty.
+
+    "Resolve" is a call of host_for_endpoint_id, host_from_endpoint_arg, or the retired
+    require_bare_host (kept in the set so a revert is still caught).
 
     The predicate is "executes on import", not "is a top-level statement". Those differ in
     one place that matters here: `if __name__ == "__main__":` is a top-level statement whose
@@ -891,9 +1018,12 @@ def resolves_at_import(src):
         for sub in ast.walk(node):
             if (isinstance(sub, ast.Call)
                     and getattr(sub.func, "id", getattr(sub.func, "attr", None))
-                    == "require_bare_host"):
+                    in RESOLVERS):
                 out.append(sub.lineno)
     return out
+
+
+RESOLVERS = ("host_for_endpoint_id", "host_from_endpoint_arg", "require_bare_host")
 
 
 def _is_main_guard(test):
@@ -908,7 +1038,7 @@ def _is_main_guard(test):
 
 
 def t_no_consumer_resolves_an_address_at_module_scope():
-    """The address is resolved inside a function, never at import, in all thirteen.
+    """The endpoint is resolved inside a function, never at import, in all seventeen.
 
     Two of the six did resolve at module scope (`HOST = os.getenv(...)` at column zero). That
     form is worse than it looks: a guard call added to such a file still passes a test that
@@ -921,23 +1051,29 @@ def t_no_consumer_resolves_an_address_at_module_scope():
     or a default argument, which is the shape that would otherwise slip through.
     """
     offenders = []
-    for f in THIRTEEN:
+    for f in CONSUMERS:
         offenders += ["%s:%d" % (f, n) for n in resolves_at_import(read(f))]
     assert not offenders, "resolved at import: %s" % offenders
-    # The instrument, both directions, because the __main__ exclusion is invisible: if it
-    # over-reached, this check would pass by looking at nothing.
-    caught = resolves_at_import("H = require_bare_host('x')")
-    assert caught == [1], "a bare module-scope resolve is no longer caught: %s" % caught
-    guarded = resolves_at_import(
-        "if __name__ == '__main__':\n    h = require_bare_host('x')\n")
-    assert guarded == [], "the __main__ exclusion does not apply: %s" % guarded
-    inside = resolves_at_import("def main():\n    h = require_bare_host('x')\n")
-    assert inside == [], "a call inside a function is being read as import-time"
-    return "nothing in the %d resolves at import; exclusion proved both ways" % len(THIRTEEN)
+    # The instrument, both directions and for every name, because the __main__ exclusion is
+    # invisible: if it over-reached, this check would pass by looking at nothing.
+    for r in RESOLVERS:
+        caught = resolves_at_import("H = %s('x')" % r)
+        assert caught == [1], "a bare module-scope %s is no longer caught: %s" % (r, caught)
+        guarded = resolves_at_import(
+            "if __name__ == '__main__':\n    h = %s('x')\n" % r)
+        assert guarded == [], "the __main__ exclusion does not apply: %s" % guarded
+        inside = resolves_at_import("def main():\n    h = %s('x')\n" % r)
+        assert inside == [], "a call inside a function is being read as import-time"
+    return "nothing in the %d resolves at import; exclusion proved both ways for %d names" % (
+        len(CONSUMERS), len(RESOLVERS))
 
 
 def t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way():
-    """address -> letter is permitted and derived; letter -> address is not offered.
+    """address -> letter is permitted and derived; letter -> address is not offered for records.
+
+    (host_for_endpoint_id does map a CURRENT id to its current host, through the guard, for a new
+    run -- RULING d9e5cff11242fd5b item C requires it.  What the 2026-12-06 ruling forbids is
+    rebuilding a PAST run's address from its letter; no helper here reads a record's letter.)
 
     Chris's ruling of 2026-12-06: "every run record stores the real address it sent to, as well
     as the endpoint letter. Never rebuild a past run's address from the letter." So this
@@ -964,25 +1100,26 @@ def t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way():
     return "C and B4 derived from the guard's table, unknown -> None, no reverse route"
 
 CHECKS = (
-    t_an_unset_address_refuses,
+    t_a_missing_endpoint_refuses,
+    t_a_bare_host_is_refused_by_every_door,
     t_the_old_cd_host_refuses,
     t_the_new_cd_host_passes_and_comes_back_bare,
-    t_closed_e_and_f_still_refuse_through_this_module,
-    t_a_port_bearing_value_refuses_instead_of_being_stripped,
-    t_an_endpoint_id_is_refused_here_rather_than_resolved,
-    t_ollama_base_url_alone_does_not_satisfy_these_call_sites,
+    t_closed_hosted_and_unknown_ids_refuse,
+    t_an_id_off_this_port_refuses_rather_than_rerouting,
+    t_take_endpoint_arg_refuses_malformed_and_leaves_argv_alone,
     t_a_missing_guard_refuses_to_run_rather_than_running_unrefused,
     t_this_module_is_not_a_second_guard,
     t_the_code_scanner_can_see_an_address_in_code,
     t_the_getenv_scanner_can_see_an_endpoint_default,
-    t_all_thirteen_consumers_route_through_this_module,
+    t_the_argument_scanner_can_see_a_declared_flag,
+    t_all_consumers_route_through_this_module,
     t_no_consumer_holds_an_address_or_a_getenv_default,
     t_no_consumer_resolves_an_address_at_module_scope,
     t_the_remainder_is_empty_and_the_directory_census_is_pinned,
     t_a_send_layer_obtains_no_address_of_its_own,
     t_every_declared_class_has_its_property,
     t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way,
-    t_every_entry_point_refuses_an_unset_address_when_actually_called,
+    t_every_entry_point_refuses_a_missing_endpoint_when_actually_called,
     t_every_entry_point_refuses_closed_endpoint_e_when_actually_called,
     t_no_network_call_and_no_model_call_in_this_file,
 )
