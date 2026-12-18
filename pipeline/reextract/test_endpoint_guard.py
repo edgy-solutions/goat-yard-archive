@@ -45,6 +45,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from endpoint_guard import resolve_host, host_ip, EndpointMissing, EndpointRefused, RESERVED, ENDPOINTS_BY_ID
+from endpoint_guard import REFUSED_DESTINATIONS
 
 # Lane B owns these two; the guard must be wired into both.
 OWNED = ["build_truthset.py", "nikud_audit_run.py"]
@@ -156,6 +157,18 @@ check("permitted host passes", resolve_host(_C) == _C)
 # REGISTERED host was chosen so this pre-empts nothing in the open allow-list question.
 _D_HP = ENDPOINTS_BY_ID["D"].split("//", 1)[1].split("/", 1)[0]
 check("permitted host with port passes", resolve_host(_D_HP) == _D_HP)
+
+# The old C/D host is refused by name since the ruling of 2026-12-06, bare and with D's port.
+# Its address is read from the guard's own refusal table (the entry whose recorded basis says it
+# is no longer C or D), so no address is typed here.  If the table names no such host the loop
+# runs zero times and the check COUNT below fails; it is not a silent pass.
+_OLD_CD = [a for a, why in REFUSED_DESTINATIONS.items() if why.startswith("NOT endpoint C or D")]
+for _old in ((_OLD_CD[0], "%s:%s" % (_OLD_CD[0], _D_HP.rsplit(":", 1)[1])) if _OLD_CD else ()):
+    try:
+        got = resolve_host(_old)
+        check(f"old C/D host refused: {_old!r}", False, f"RETURNED {got!r}")
+    except EndpointRefused:
+        check(f"old C/D host refused: {_old!r}", True)
 
 # A path or userinfo must not be able to smuggle a reserved address past the check.
 _R0, _R1 = sorted(RESERVED)[0], sorted(RESERVED)[-1]
@@ -271,7 +284,7 @@ if other_offenders:
             print(f"    retired-host  {rel}:{n}  {snippet}")
 
 # A raise ends a hand-rolled run silently, and a dropped check is invisible without this.
-EXPECTED_CHECKS = 34
+EXPECTED_CHECKS = 36
 print()
 if checks_run != EXPECTED_CHECKS:
     fails.append(f"check COUNT is {checks_run}, expected {EXPECTED_CHECKS} -- a check was"
