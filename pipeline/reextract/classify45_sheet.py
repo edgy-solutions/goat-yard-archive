@@ -109,9 +109,9 @@ CLASSES = {
         "was ADDED, and the crop is measurably able to supply it."),
     ("p254:n1", "opus"): (
         "withheld", "signature-suspect", "neither",
-        "The signed signature is a word-initial FINAL nun followed by yod-mem. Word-initial final "
+        "The signed signature is a word-initial FINAL nun followed by <<gloss:classify.p254_signed_tail>>. Word-initial final "
         "nun is orthographically impossible in Hebrew, so the standard this row is scored against is "
-        "itself in doubt. opus read nun-zayin-mem, qwen read yod-vav-mem; both are distance 2, and "
+        "itself in doubt. opus read <<gloss:classify.p254_opus_read>>, qwen read <<gloss:classify.p254_qwen_read>>; both are distance 2, and "
         "neither is a slip from a form that can exist.",
         "reader/confusable AND crop/index-shift are both live, and that is the point: I cannot "
         "choose between them without knowing what is printed. This row needs Chris's eye on the "
@@ -159,7 +159,7 @@ CLASSES = {
         "crop/over-full: rejected -- nothing was added; letters were exchanged in place."),
     ("p442:n0", "opus"): (
         "reader", "substitution", "reading",
-        "Signed resh-bet-final-kaf; both arms returned dalet-bet-resh: a far "
+        "Signed <<gloss:classify.p442_signed>>; both arms returned <<gloss:classify.p442_read>>: a far "
         "commoner word. TWO positions change, and they change TOWARD a high-frequency form. A "
         "substitution is a reading driven by expectation, not by a stroke.",
         "reader/confusable: rejected because confusables are single-position and this is two, both "
@@ -270,7 +270,7 @@ CLASSES = {
         "the read; the word was REPLACED, which no cut does."),
     ("p910:n3", "qwen"): (
         "reader", "substitution", "reading",
-        "A 2-letter span read as a different 2-letter word (yod-final-kaf for lamed-yod): both "
+        "A 2-letter span read as a different 2-letter word (<<gloss:classify.p910_read>> for <<gloss:classify.p910_signed>>): both "
         "positions change. At 2 letters there is no word shape to constrain the reading, so the "
         "prior supplies one.",
         "reader/confusable: rejected -- two positions, and lamed (with its ascender) is not "
@@ -467,6 +467,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default=str(A))
     args = ap.parse_args()
+    # The letter-name spellings in CLASSES are private (ruling acedbef9): their gloss tokens
+    # are filled from the private repo before any text is checked, recorded or drawn.
+    # Without the private-worktree setting this refuses loudly (gloss_private.GlossSpellingsAbsent).
+    import gloss_private
+    for _k, _v in list(CLASSES.items()):
+        CLASSES[_k] = tuple(gloss_private.fill(x) if isinstance(x, str) else x for x in _v)
     out_dir = pathlib.Path(args.out_dir)
     chk(out_dir.is_dir(), "out-dir exists: %s" % out_dir)
 

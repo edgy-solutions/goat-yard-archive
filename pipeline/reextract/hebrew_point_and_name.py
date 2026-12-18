@@ -481,7 +481,7 @@ def card_axis_thin():
 
     Reported, never asked for, and now scoped to what is NOT in the sitting: yod was the one letter
     this function existed to surface -- no pointed record, BOTH context tiles dirty in p386's
-    yod-dalet-yod-final-nun, and a rival on four separate card asks -- and Chris put it on the
+    <<gloss:point_name.p386_word>>, and a rival on four separate card asks -- and Chris put it on the
     roster, so it belongs in the ask and not in this remainder. What is left is the five card-argued
     letters nobody has asked for: bet, gimel, lamed, final kaf and pe. They stay named, because a
     scope decision that leaves no trace is indistinguishable from an oversight.

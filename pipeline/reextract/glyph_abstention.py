@@ -79,7 +79,7 @@ FINAL_FORMS = {"mem": u"ם", "nun": u"ן", "kaf": u"ך", "kaph": u"ך",
 _NAME_RX = re.compile(r"\b(final\s+|sofit\s+)?([a-z']{2,8})\b", re.I)
 
 # The hedge's OWN clause: from the hedge to the end of its sentence, capped. The note field also
-# carries long analytical prose that names letters freely ("the page prints tet, bet, tav"), and
+# carries long analytical prose that names letters freely ("the page prints <<gloss:abstention.note_example>>"), and
 # pairing a hedge in one sentence with names in another would invent a doubt nobody stated.
 CLAUSE_CHARS = 90
 _SENT_END = re.compile(r"[.;!?\n]")
@@ -195,7 +195,7 @@ def selftest():
     ck(v["reason"] == "could be vav or nun", "the reason is the signer's own sentence, verbatim")
     ck(v["names"] == ["vav", "nun"], "the letters named, in the note's order: %s" % v["names"])
     ck(v["rivals"] == u"".join(sorted(u"ונן")),
-       "a plain 'nun' covers both forms, so the rival set is vav + nun + final nun: %r" % v["rivals"])
+       "a plain 'nun' covers both forms, so the rival set is <<gloss:abstention.rival_set>>: %r" % v["rivals"])
     # A FINAL NAME NAMES ONE FORM. "nun" is both; "final nun" is only the final. Without this check
     # nothing distinguishes the two branches, and a table that collapsed them would widen every
     # rival set a signer deliberately narrowed.

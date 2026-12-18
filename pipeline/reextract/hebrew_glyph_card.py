@@ -140,8 +140,7 @@ LETTER = {"alef": "א", "bet": "ב", "gimel": "ג", "dalet": "ד", "he": "ה",
           "shin": "ש", "tav": "ת",
           # The five final forms, as DISTINCT SORTS rather than aliases of their base letters.
           # `positions()` locates a glyph by matching a character, so without these a card cannot be
-          # built for four of ruling 4's eight spans: p628:n2 (bet + final nun), p254:n1 (final nun +
-          # yod + final mem), p442:n0 (resh + bet + final kaf) and p831:n2 (... + final mem).
+          # built for four of ruling 4's eight spans: p628:n2 (<<gloss:glyph_card.p628_word>>), p254:n1 (<<gloss:glyph_card.p254_word>>), p442:n0 (<<gloss:glyph_card.p442_word>>) and p831:n2 (... + final mem).
           #
           # They have to be separate keys because the disputes ARE the distinction. p442:n0's defect
           # is a dalet signed as a FINAL KAF; p254:n1's flag is a WORD-INITIAL final nun, which is
@@ -3677,8 +3676,12 @@ def selftest():
     print("(6b) the glyph-box geometry gate, by mutation: what the index check can no longer say")
     # Pure numbers, no page: the gate is geometry, and a guard is proved live by breaking it, never
     # by a green run over the one record that satisfies it. Each case names the refusal it is for.
-    _G = "\u05d1\u05e9\u05de\u05e2"          # bet shin mem ayin -- 4 glyphs, 1 is the RIGHTMOST
-    _GN = ["bet", "shin", "mem", "ayin"]
+    # The geometry word's letter names are a signed spelling, so they live in the private repo
+    # (ruling acedbef9) and its glyphs are derived from them: 4 glyphs, 1 is the RIGHTMOST.
+    # Without the private-worktree setting this refuses loudly (gloss_private.GlossSpellingsAbsent).
+    import gloss_private
+    _GN = list(gloss_private.spelling("glyph_card.geometry_word"))
+    _G = "".join(LETTER[n] for n in _GN)
 
     def _gb(over=None):
         """Four boxes on one line, marching leftwards as the index rises."""

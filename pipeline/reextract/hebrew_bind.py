@@ -240,8 +240,7 @@ def contains_population(aperture="A2_spanbox"):
       extra-material   whole extra words on the SAME line. 10 of 22, and 10 of those 10 are p124:n4 --
                        the widest box in the set (458px for a two-word signature), whose reads pick up
                        the Latin `quasi` sitting beside the Hebrew. A real box fault, on one box.
-      appended-token   a letter or two glued to the signed word with no space: p491:n1 `bet-shin-mem-
-                       ayin-vav` for `bet-shin-mem-ayin`, p200:n2 twice. These are MISREADS wearing the
+      appended-token   a letter or two glued to the signed word with no space: p491:n1 `<<gloss:bind.p491_read>>` for `<<gloss:bind.p491_signed>>`, p200:n2 twice. These are MISREADS wearing the
                        contains label, because the test is `truth in read` and a suffix satisfies it.
       punct-tail       trailing punctuation only, e.g. p102:n0 `... :`. punct-only is checked BEFORE
                        contains in classify, so these reaching contains means its character set is
