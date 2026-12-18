@@ -150,6 +150,18 @@ GUARD_SIDE = ("guard_pin.py", "test_endpoint_guard.py")
 ENTRY_BY_ID = ("hebrew_context_axes.py", "hebrew_local_arms.py")
 # HOSTED_ROUTED: hosted calls that go through the guard's sanctioned hosted_route.
 HOSTED_ROUTED = ("localizer45_run.py",)
+# Three more, 2026-12-17 by Lane B (RULING d9e5cff1 item B): each calls hosted_route on the
+# PINNED guard itself and reads its key only through the route.
+HOSTED_ROUTED += ("cost_recompute.py", "hebrew_aperture_frontier.py", "hebrew_frontier_or.py")
+# HOSTED_ROUTED_VIA: a hosted caller whose key and route come from a HOSTED_ROUTED module it
+# imports, rather than from a hosted_route call of its own.  file -> (module, the name it is
+# imported as).  score45_run posts to hebrew_frontier_or.URL with hebrew_frontier_or._key().
+HOSTED_ROUTED_VIA = {"score45_run.py": ("hebrew_frontier_or", "H")}
+# KEY_FROM_ROUTE_ONLY: item B's four, which must not read a key from the environment at all.
+# localizer45_run.py is NOT here: its own OpenRouter arm still reads H.KEY_ENV, which item B did
+# not name.  That is reported to Chris, and the scanner is proved on it below.
+KEY_FROM_ROUTE_ONLY = ("cost_recompute.py", "hebrew_aperture_frontier.py",
+                       "hebrew_frontier_or.py", "score45_run.py")
 # SOCKET_BLOCKING_TESTS: tests that import socket only to REPLACE its egress primitives, so that a
 # send is recorded and refused.  Asserted by the assignment to socket.socket.connect.
 SOCKET_BLOCKING_TESTS = ("test_endpoint_in_request_path.py", "test_localizer45_tiersend.py")
@@ -166,11 +178,10 @@ SOCKET_BLOCKING_TESTS = ("test_endpoint_in_request_path.py", "test_localizer45_t
 # commit about removing .179 defaults. It is here so the fact is recorded in executable form
 # and so a reader of this suite is not told the census is clean when it is not.
 HOSTED_UNROUTED = ("escalation_tier.py",)
-# Four more, recorded 2026-12-17 by Lane B (RULING c414ef89): hosted callers that hold no address
-# and do not go through hosted_route either.  Same reason as above: routing them is a deliberate
-# change under the 2026-11-30 ruling, put to Chris, not a line in this commit.
-HOSTED_UNROUTED += ("cost_recompute.py", "hebrew_aperture_frontier.py", "hebrew_frontier_or.py",
-                    "score45_run.py")
+# The four Lane B recorded here on 2026-12-17 under RULING c414ef89 were routed the same day
+# under RULING d9e5cff1 item B ("move the four hosted callers onto the approved route. Code
+# only"), and moved to HOSTED_ROUTED / HOSTED_ROUTED_VIA above.  escalation_tier.py was not
+# named by that ruling and stays.
 
 NEW_CD_HOST = "192.168.1.213"
 OLD_CD_HOST = "192.168.1.169"
@@ -701,13 +712,14 @@ def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
     assert len(present) > 20, "only %d .py found -- the scan is not looking at the directory"
     senders = {f for f in present if imported_modules(read(f)) & CLIENT_LIBRARIES}
     classes = (set(CONSUMERS) | set(SEND_LAYERS) | set(HOSTED_UNROUTED) | set(ENTRY_BY_ID)
-               | set(HOSTED_ROUTED) | set(SOCKET_BLOCKING_TESTS))
+               | set(HOSTED_ROUTED) | set(HOSTED_ROUTED_VIA) | set(SOCKET_BLOCKING_TESTS))
     declared = classes | {"ollama_endpoint.py", os.path.basename(__file__)}
     undeclared = sorted(senders - declared)
     assert not undeclared, (
         "these reach a client library and are in no class: %s -- put each in THIRTEEN if it "
         "obtains an address, SEND_LAYERS if its caller supplies one, ENTRY_BY_ID if it takes an "
-        "endpoint ID, HOSTED_ROUTED or HOSTED_UNROUTED, or SOCKET_BLOCKING_TESTS, and say which "
+        "endpoint ID, HOSTED_ROUTED, HOSTED_ROUTED_VIA or HOSTED_UNROUTED, or "
+        "SOCKET_BLOCKING_TESTS, and say which "
         "in the commit" % undeclared)
     gone = sorted((classes | set(GUARD_SIDE)) - set(present))
     assert not gone, "listed but absent: %s" % gone
@@ -750,7 +762,21 @@ def t_every_declared_class_has_its_property():
     for f in HOSTED_ROUTED:
         code = code_only(read(f))
         assert "hosted_route(" in code, "%s is HOSTED_ROUTED but never calls hosted_route" % f
+        assert "load_pinned_guard()" in code, (
+            "%s is HOSTED_ROUTED but its route is not from the pinned guard" % f)
+        assert "read_key()" in code, "%s is HOSTED_ROUTED but never reads the route's key" % f
         assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
+    for f, (mod, alias) in sorted(HOSTED_ROUTED_VIA.items()):
+        code = code_only(read(f))
+        assert mod + ".py" in HOSTED_ROUTED, "%s routes via %s, which is not HOSTED_ROUTED" % (f, mod)
+        assert "import %s as %s" % (mod, alias) in code, "%s does not import %s as %s" % (f, mod, alias)
+        for use in ("%s._key()" % alias, "%s._route_record()" % alias):
+            assert use in code, "%s is HOSTED_ROUTED_VIA but never calls %s" % (f, use)
+        assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
+    for f in KEY_FROM_ROUTE_ONLY:
+        assert f in HOSTED_ROUTED or f in HOSTED_ROUTED_VIA, "%s is in no routed class" % f
+        assert _env_key_reads(read(f)) == [], (
+            "%s reads a key from the environment: %s" % (f, _env_key_reads(read(f))))
     for f in SOCKET_BLOCKING_TESTS:
         assert f.startswith("test_"), "%s is not a test" % f
         assert _assigns_to(read(f), "socket.socket.connect"), (
@@ -759,9 +785,10 @@ def t_every_declared_class_has_its_property():
         code = code_only(read(f))
         assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
         assert "OLLAMA_HOST" not in code, "%s reads the environment" % f
-    return ("%d guard-side, %d by id, %d hosted-routed, %d socket-blocking, %d hosted-unrouted: "
-            "each has its property" % (len(GUARD_SIDE), len(ENTRY_BY_ID), len(HOSTED_ROUTED),
-                                       len(SOCKET_BLOCKING_TESTS), len(HOSTED_UNROUTED)))
+    return ("%d guard-side, %d by id, %d hosted-routed, %d routed-via, %d key-from-route-only, "
+            "%d socket-blocking, %d hosted-unrouted: each has its property"
+            % (len(GUARD_SIDE), len(ENTRY_BY_ID), len(HOSTED_ROUTED), len(HOSTED_ROUTED_VIA),
+               len(KEY_FROM_ROUTE_ONLY), len(SOCKET_BLOCKING_TESTS), len(HOSTED_UNROUTED)))
 
 
 def t_a_send_layer_obtains_no_address_of_its_own():
@@ -1099,6 +1126,119 @@ def t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way():
     assert not hasattr(OE, "address_for_label"), "a letter-to-address route exists"
     return "C and B4 derived from the guard's table, unknown -> None, no reverse route"
 
+def _env_key_reads(src):
+    """Reads of a KEY (not a key-file path) from the environment, by ast, unparsed.
+
+    A read is os.getenv(x), os.environ.get(x) or os.environ[x] whose x is a name or attribute
+    ending in KEY_ENV, or a string literal ending in _API_KEY.  KEY_FILE_ENV and a literal
+    ending in _KEY_FILE name a PATH, which is what the hosted route takes, and do not match.
+    """
+    found = []
+    for node in ast.walk(ast.parse(src)):
+        arg = None
+        if isinstance(node, ast.Call) and node.args and ast.unparse(node.func) in (
+                "os.getenv", "os.environ.get", "getenv", "environ.get"):
+            arg = node.args[0]
+        elif isinstance(node, ast.Subscript) and ast.unparse(node.value) in ("os.environ", "environ"):
+            arg = node.slice
+        if arg is None:
+            continue
+        if isinstance(arg, (ast.Name, ast.Attribute)) and ast.unparse(arg).endswith("KEY_ENV"):
+            found.append(ast.unparse(node))
+        elif (isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+              and arg.value.endswith("_API_KEY")):
+            found.append(ast.unparse(node))
+    return found
+
+
+def t_the_env_key_scanner_can_see_a_key_read():
+    """The KEY_FROM_ROUTE_ONLY property is a scan that finds nothing, so the scan is proved.
+
+    Bait in every spelling it claims to see, a key-file path it must not see, and the one real
+    instance in this directory: localizer45_run.py still reads H.KEY_ENV.  A scanner that
+    misses that file passes on nothing.  (RULING d9e5cff1 item B.)
+    """
+    bait = ("import os\n"
+            "a = os.getenv(KEY_ENV)\n"
+            "b = os.environ.get(H.KEY_ENV)\n"
+            "c = os.environ['OPENROUTER_API_KEY']\n"
+            "d = os.getenv('FRONTIER_API_KEY', '')\n")
+    seen = _env_key_reads(bait)
+    assert len(seen) == 4, "the scanner saw %d of 4 bait reads: %s" % (len(seen), seen)
+    path_only = ("import os\n"
+                 "a = os.environ.get(KEY_FILE_ENV, '')\n"
+                 "b = os.environ.get(cfg['key_file_env'])\n"
+                 "c = os.environ['GYA_ANTHROPIC_KEY_FILE']\n")
+    assert _env_key_reads(path_only) == [], _env_key_reads(path_only)
+    real = _env_key_reads(read("localizer45_run.py"))
+    assert real, "the scanner does not see localizer45_run.py's known read of H.KEY_ENV"
+    return ("4 bait reads seen, 3 key-file paths not; sees %d real read(s) in "
+            "localizer45_run.py (outside item B)" % len(real))
+
+
+def t_the_hosted_routes_refuse_closed_hardware_when_actually_called():
+    """Item B by behaviour: each new route reaches the PINNED guard's hosted_route, which refuses.
+
+    The pinned guard's resolver is made to answer every hosted name with a closed endpoint's
+    address (read from its table, not typed).  hosted_route checks the destination before the
+    approval record and the key file, so the refusal comes before any key is read, and nothing
+    here can send: the route raises before a URL is used.  A route that did not go through the
+    pinned guard would not see this resolver, and would not raise ClosedEndpointError.
+
+    No DNS either way.  Every OTHER guard module loaded in this process (this directory's own
+    copy, and any other name it was loaded under) gets a resolver that records the name and
+    answers with nothing, so a route through an unpinned copy is refused as unresolvable and
+    reported as UNPINNED, rather than resolving a hosted name for real.
+
+    LIMIT: cost_recompute.py reads its run record before routing, and score45_run.py routes
+    through hebrew_frontier_or; both are checked by source only (the class properties above).
+    """
+    import importlib
+    import guard_pin
+    PG = guard_pin.load_pinned_guard()
+    closed = sorted(PG.CLOSED_ENDPOINTS)[0]
+    H = importlib.import_module("hebrew_frontier_or")
+    AF = importlib.import_module("hebrew_aperture_frontier")
+    doors = (("hebrew_frontier_or._key()", H._key),
+             ("hebrew_aperture_frontier._route('anthropic')", lambda: AF._route("anthropic")),
+             ("hebrew_aperture_frontier._route('openrouter')", lambda: AF._route("openrouter")))
+    # This directory's copy (G) is loaded without a sys.modules entry, so it is added by identity.
+    assert G is not PG, "this directory's guard copy IS the pinned guard; the check cannot tell them apart"
+    others = [G]
+    for m in list(sys.modules.values()):
+        if (m is not PG and all(m is not o for o in others)
+                and hasattr(m, "set_resolver") and hasattr(m, "CLOSED_ENDPOINTS")):
+            others.append(m)
+    unpinned = []
+    saved = [(m, m.set_resolver(lambda host: unpinned.append(host) or [])) for m in others]
+    prev = PG.set_resolver(lambda host: [closed])
+    try:
+        for name, door in doors:
+            H._ROUTE.clear()
+            del unpinned[:]
+            try:
+                door()
+            except PG.ClosedEndpointError as e:
+                assert str(e).startswith("REFUSED"), (name, str(e)[:80])
+            except Exception as e:  # noqa: BLE001
+                raise AssertionError("%s raised %s, not the pinned guard's ClosedEndpointError%s"
+                                     % (name, type(e).__name__,
+                                        "; the UNPINNED guard was asked to resolve %s" % unpinned
+                                        if unpinned else ""))
+            else:
+                raise AssertionError("%s was not refused when its host resolved onto %s"
+                                     % (name, PG.CLOSED_ENDPOINTS[closed]))
+            assert not unpinned, "%s consulted the UNPINNED guard for %s" % (name, unpinned)
+        assert not H._ROUTE, "a refused route was cached"
+    finally:
+        PG.set_resolver(prev)
+        for m, fn in saved:
+            m.set_resolver(fn)
+        H._ROUTE.clear()
+    return "%d routes refused by the pinned guard when the host resolved onto %s" % (
+        len(doors), PG.CLOSED_ENDPOINTS[closed])
+
+
 CHECKS = (
     t_a_missing_endpoint_refuses,
     t_a_bare_host_is_refused_by_every_door,
@@ -1117,7 +1257,9 @@ CHECKS = (
     t_no_consumer_resolves_an_address_at_module_scope,
     t_the_remainder_is_empty_and_the_directory_census_is_pinned,
     t_a_send_layer_obtains_no_address_of_its_own,
+    t_the_env_key_scanner_can_see_a_key_read,
     t_every_declared_class_has_its_property,
+    t_the_hosted_routes_refuse_closed_hardware_when_actually_called,
     t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way,
     t_every_entry_point_refuses_a_missing_endpoint_when_actually_called,
     t_every_entry_point_refuses_closed_endpoint_e_when_actually_called,

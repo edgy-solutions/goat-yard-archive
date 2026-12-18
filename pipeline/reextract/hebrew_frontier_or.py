@@ -84,8 +84,19 @@ from run_header import _git_head as _git_head0, _git_dirty as _git_dirty0
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 MODELS_URL = "https://openrouter.ai/api/v1/models"
+BUDGET_URL = "https://openrouter.ai/api/v1/key"
 HOST, PORT = "openrouter.ai", 443
+# This file no longer reads KEY_ENV (RULING d9e5cff1 item B): its key comes from the guard's
+# hosted route, out of the key file named by KEY_FILE_ENV.  The name stays because
+# localizer45_run.py still reads it for its own OpenRouter arm, which item B did not name.
 KEY_ENV = "OPENROUTER_API_KEY"
+# An environment variable holding the PATH of a key file outside every repo, never the key.
+# The same shape as localizer45_run's GYA_ANTHROPIC_KEY_FILE.
+KEY_FILE_ENV = "GYA_OPENROUTER_KEY_FILE"
+# The approval record the guard's HOSTED_ENDPOINTS table holds for openrouter.ai.  Naming it is
+# this caller stating which sanction it relies on; the guard checks it against its table.  It
+# sanctions the provider, not a run: every run still needs Chris's word, naming its lock.
+ROUTE_APPROVAL = "docs/approvals/2026-11-30-openrouter-hosted-arms-laneA2.md"
 APERTURE = "A2_spanbox"
 
 OUT = diag.DATA / "hebrew_frontier_or_reads_20260927.jsonl"
@@ -387,15 +398,46 @@ def catalog(refresh=True):
     return json.loads(CATALOG.read_text(encoding="utf-8"))
 
 
+_ROUTE = []
+
+
+def _route():
+    """The guard's sanctioned hosted route to OpenRouter (RULING d9e5cff1 item B), granted once.
+
+    Granted at the first call that needs a key, never at import, so a test or a dry path that
+    sends nothing reads no key file.  The guard is the PINNED one, loaded by its bytes; it checks
+    the destination first, then the approval record, then the key file, and refuses with an
+    exception whose message starts "REFUSED".  Every URL this file posts to must sit under the
+    route's base_url on the route's host, or nothing is sent."""
+    if not _ROUTE:
+        from urllib.parse import urlparse
+        import guard_pin
+        G = guard_pin.load_pinned_guard()
+        r = G.hosted_route("OPENROUTER", approval=ROUTE_APPROVAL,
+                           key_file=os.environ.get(KEY_FILE_ENV, ""),
+                           purpose="pipeline/reextract/hebrew_frontier_or.py")
+        for u in (URL, MODELS_URL, BUDGET_URL):
+            if not (u.startswith(r.base_url + "/") and urlparse(u).hostname == r.host):
+                raise RuntimeError("REFUSED: %s is not under the hosted route's base_url %s"
+                                   % (u, r.base_url))
+        _ROUTE.append(r)
+    return _ROUTE[0]
+
+
+def _route_record():
+    """What a run header records about the route: its id and approval, never the key-file path."""
+    r = _route()
+    return {"endpoint_id": r.endpoint_id, "approval": r.approval}
+
+
 def _key():
-    k = os.getenv(KEY_ENV)
-    if not k:
-        sys.exit(f"refusing: env {KEY_ENV} is not set")
-    return k
+    # read_key() re-runs every key-file check on each call, so a key file moved or emptied
+    # between routing and use fails here rather than sending a stale value.
+    return _route().read_key()
 
 
 def _budget():
-    r = httpx.get("https://openrouter.ai/api/v1/key",
+    r = httpx.get(BUDGET_URL,
                   headers={"Authorization": f"Bearer {_key()}"}, timeout=30)
     r.raise_for_status()
     d = r.json()["data"]
@@ -462,7 +504,7 @@ def call(model, s, cpath, ctx, structured, timeout=300):
         # The pixels this read speaks for. Not the span id, not the fault table, not the date: the
         # bytes. Everything downstream that decides whether this row is still evidence reads this.
         "crop_sha16": crop_sha(cpath), "crop_path": str(cpath),
-        "endpoint_id": "UNREGISTERED:openrouter.ai:443", "provider_served": d.get("provider"),
+        "endpoint_id": _route().endpoint_id, "provider_served": d.get("provider"),
         "gen_id": d.get("id"), "raw": raw, "hebrew": heb, "parsed_from": how,
         "gated": gated, "nikud_verdict": nik, "nikud_density": round(float(dens), 3),
         "script_verdict": sv, "script_reason": sr,
@@ -1017,6 +1059,8 @@ def run(only=None, spans=None, approved=False, sheet_path=None):
                                               "verified": "per-request filter only; "
                                                           "account toggle NOT verifiable via API"},
                                   "catalog_pulled": cat["pulled"],
+                                  # RULING d9e5cff1 item B: the sanctioned hosted route this run went out on.
+                                  "hosted_route": _route_record(),
                                   "budget_before": _budget(),
                                   "note_box_crops_sent": 0,
                                   "text_context": ("latin_context with Hebrew runs replaced by U+2022"

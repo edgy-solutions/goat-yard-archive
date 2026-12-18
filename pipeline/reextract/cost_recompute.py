@@ -41,6 +41,9 @@ READS = A / ("score45_reads_%s.jsonl" % RUN)
 HOST = "openrouter.ai"
 GEN = "https://openrouter.ai/api/v1/generation"
 MODELS = "https://openrouter.ai/api/v1/models"
+# The approval record the guard's HOSTED_ENDPOINTS table holds for openrouter.ai (RULING d9e5cff1
+# item B).  It sanctions the provider, not a run: a run still needs Chris's word, naming its lock.
+ROUTE_APPROVAL = "docs/approvals/2026-11-30-openrouter-hosted-arms-laneA2.md"
 # The guard's closed endpoints and refused destinations, read from it rather than copied (2026-12-17).
 FORBIDDEN = tuple(sorted(set(OE.guard.CLOSED_ENDPOINTS) | set(OE.guard.REFUSED_DESTINATIONS)))
 ARMS = ("anthropic/claude-opus-5.5", "qwen/qwen3.7-plus")
@@ -107,7 +110,18 @@ def main():
         print("checks: %d" % CHECKS)
         return 0
 
-    key = io.open(a.key_file, encoding="utf-8").read().strip()
+    # RULING d9e5cff1 item B: the key comes through the guard's sanctioned hosted route, granted
+    # here, after the dry-run exit, so a dry run reads no key file.  The guard is the PINNED one,
+    # loaded by its bytes; it checks the destination, then the approval record, then the key file,
+    # and refuses with an exception whose message starts "REFUSED".
+    import guard_pin
+    G = guard_pin.load_pinned_guard()
+    route = G.hosted_route("OPENROUTER", approval=ROUTE_APPROVAL, key_file=a.key_file,
+                           purpose="pipeline/reextract/cost_recompute.py")
+    chk(route.host == HOST, "the hosted route's host is %s" % HOST)
+    chk(all(u.startswith(route.base_url + "/") for u in (GEN, MODELS)),
+        "both URLs sit under the hosted route's base_url")
+    key = route.read_key()
     chk(bool(key), "key file is not empty")
     chk(key.startswith("sk-or-"), "key has the expected prefix")
 
@@ -182,6 +196,8 @@ def main():
         "divergence_usd": round(sum(law.values()) - sum(witness.values()), 6),
         "out_token_cross_check": {"compared": len(per_call), "mismatched": len(mismatch),
                                   "rows": mismatch[:10]},
+        # The route's id and approval record; never the key-file path, which is a local detail.
+        "hosted_route": {"endpoint_id": route.endpoint_id, "approval": route.approval},
         "metadata_calls": 1 + len(rows),
         "retries": retry_total,
         "spend_of_this_script_usd": 0.0,

@@ -21,7 +21,8 @@ Modes:
   --dry-run    every gate except the key and the network, builds all 178 payloads, writes NOTHING,
                exits 0 with the key unset.
   --self-test  scorer over hand-made strings.
-  (neither)    the real run: spends money, needs OPENROUTER_API_KEY.  Do not use without approval.
+  (neither)    the real run: spends money, needs GYA_OPENROUTER_KEY_FILE naming a key file outside every
+               repo; the key goes through the guard's hosted route.  Do not use without approval.
 
 Interpreter: C:/Users/cnogr/git/goat-yard-archive/.venv/Scripts/python.exe, PYTHONIOENCODING=utf-8,
 cwd = this directory.  Never `python -I`.
@@ -55,7 +56,7 @@ import hebrew_frontier_or as H  # noqa: E402
 import send_refusal as SR  # noqa: E402
 import sig_corrections as SIGC  # noqa: E402
 import write_scope as WS  # noqa: E402
-from hebrew_frontier_or import (APERTURE, BACKOFF, KEY_ENV, MAX_TOKENS, OUT_TOKEN_FLAG,  # noqa: E402
+from hebrew_frontier_or import (APERTURE, BACKOFF, MAX_TOKENS, OUT_TOKEN_FLAG,  # noqa: E402
                                 RETRIES, _ctx, _no_hebrew_outbound, _parse, _prompt_text,
                                 REASONING_LADDER)
 
@@ -1805,11 +1806,14 @@ def main():
     gates_endpoint_aperture(payloads)
     gate_counts(payloads, sheet, plan)
     pay_digest = gate_ablation(payloads, sheet, crop_dir, sent_shas, blank)
-    key = os.getenv(KEY_ENV)
+    # GATE 7 (RULING d9e5cff1 item B): the key is no longer read here.  This only checks that a
+    # key-file PATH is named; the key comes through the guard's hosted route, granted after every
+    # gate, just before the first call.  Still one check on each path, so no pin moves.
+    key = None
     if dry:
         chk(True, "GATE 7 skipped in dry-run")
     else:
-        chk(bool(key), f"GATE 7: {KEY_ENV} is not set")
+        chk(bool(os.environ.get(H.KEY_FILE_ENV)), f"GATE 7: {H.KEY_FILE_ENV} names no key file")
 
     header = {"kind": "blank45_control" if blank else "score45_run",
               "page_convention": "ALL PAGE NUMBERS ARE FILE PAGES (printed = file - 88)",
@@ -1963,7 +1967,8 @@ def main():
         print(f"gate3 45 crops match crop_sha16 and w/h  set_digest {SET_DIGEST}")
         print(f"gate4 channel2_payload_sha16 {pay_sha}")
         print(f"gate5/6 aperture {APERTURE}; host openrouter.ai; forbidden hosts absent; no A1_notebox")
-        print(f"gate7 key: {'SET' if key else 'UNSET (expected in a dry-run)'}  [never printed]")
+        print(f"gate7 key file: {'NAMED' if os.environ.get(H.KEY_FILE_ENV) else 'UNNAMED (expected in a dry-run)'}"
+              "  [the key is read only through the hosted route, after every gate]")
         print(f"gate8 no Hebrew in {sum(p['channel']=='context' for p in payloads)} channel-2 texts")
         print(f"gate0 law-8 refusal: n={plan.report['n']} n_refused={plan.report['n_refused']} "
               f"of {plan.report['n_population']}  refused={sorted(plan.report['refused'])}")
@@ -2004,6 +2009,12 @@ def main():
         return 0
 
     # ---- real run: from here every abort writes nothing
+    # The guard's sanctioned hosted route (RULING d9e5cff1 item B), granted LAST: nothing is
+    # resolved, approved or read off disk for a run that was going to be refused anyway.  A
+    # refusal raises here, before the first call.  Recorded after run_sha, like the diagnostics
+    # above, so the identity of runs already scored keeps its meaning.
+    header["hosted_route"] = H._route_record()
+    key = H._key()
     recs, consec, t_start = [], 0, time.time()
     for i, p in enumerate(payloads):
         rec = do_call(p, key)

@@ -7,7 +7,9 @@ the model, which is the point: if aperture is not the term that matters locally,
 READER is - on the same pixels, the same prompt, the same signed truth.
 
 Chris has Max, not API credits (see goatyard_advisor_handoff_20260920.md). This therefore ships with:
-  - NO key in code and no key discovery: it reads one env var and refuses otherwise;
+  - NO key in code and no key discovery: the key comes only through the guard's sanctioned hosted
+    route, out of a key file whose PATH one env var names, and anything else refuses
+    (RULING d9e5cff1 item B);
   - a `plan` mode that prints the exact request shape, the image byte counts and a cost estimate
     WITHOUT making a network call - run this first;
   - `run` gated behind an explicit --i-have-a-key flag so it cannot fire by accident.
@@ -15,7 +17,7 @@ Chris has Max, not API credits (see goatyard_advisor_handoff_20260920.md). This 
 Providers: `anthropic` (default) or `openrouter`. Which one is Chris's call, not made here.
 
 Usage:  python hebrew_aperture_frontier.py plan
-        python hebrew_aperture_frontier.py run --i-have-a-key        # needs FRONTIER_API_KEY
+        python hebrew_aperture_frontier.py run --i-have-a-key        # needs the provider's key-file env var
         python hebrew_aperture_frontier.py score
 """
 import base64, io, json, os, sys, time
@@ -28,7 +30,10 @@ from hebrew_recrop import _RECROP_PROMPT
 import hebrew_aperture_diag as diag
 
 OUT = diag.DATA / "hebrew_aperture_frontier_reads_20260920.jsonl"
-KEY_ENV = "FRONTIER_API_KEY"
+# The key comes from the guard's hosted route (RULING d9e5cff1 item B). Each provider names its
+# hosted id, the approval record the guard's HOSTED_ENDPOINTS table holds for its host, and the
+# env var holding the PATH of a key file outside every repo, never the key. The record sanctions
+# the provider, not a run: a run still needs Chris's word, naming its lock.
 
 # Per-provider request shape. Model ids are defaults, overridable with --model; nothing here pins a
 # commercial choice. Prices are USD per million tokens and are ESTIMATES for the plan output only -
@@ -36,12 +41,18 @@ KEY_ENV = "FRONTIER_API_KEY"
 PROVIDERS = {
     "anthropic": dict(
         url="https://api.anthropic.com/v1/messages",
+        route_id="ANTHROPIC",
+        approval="docs/approvals/2026-11-30-anthropic-hosted-arms-laneA2-laneB.md",
+        key_file_env="GYA_ANTHROPIC_KEY_FILE",
         model="claude-opus-5",
         headers=lambda k: {"x-api-key": k, "anthropic-version": "2023-06-01",
                            "content-type": "application/json"},
         est_in=5.0, est_out=25.0),
     "openrouter": dict(
         url="https://openrouter.ai/api/v1/chat/completions",
+        route_id="OPENROUTER",
+        approval="docs/approvals/2026-11-30-openrouter-hosted-arms-laneA2.md",
+        key_file_env="GYA_OPENROUTER_KEY_FILE",
         model="anthropic/claude-opus-4.1",
         headers=lambda k: {"Authorization": f"Bearer {k}", "content-type": "application/json"},
         est_in=5.0, est_out=25.0),
@@ -116,7 +127,9 @@ def plan(prov, model):
     print(f"images     : {2 * len(cells)} (context strip re-sent per cell, as the local run does)")
     print(f"est tokens : in ~{tin:,.0f}  out ~{tout:,.0f}")
     print(f"est cost   : ~${cost:,.2f}  <-- ESTIMATE ONLY; verify current prices before spending")
-    print(f"key        : env {KEY_ENV} {'SET' if os.getenv(KEY_ENV) else 'NOT set'}")
+    print(f"key file   : env {cfg['key_file_env']} "
+          f"{'NAMED' if os.environ.get(cfg['key_file_env']) else 'NOT named'}"
+          f"  (read only through hosted route {cfg['route_id']})")
     print(f"writes     : {OUT}")
     print("\nfirst cell request skeleton (images elided):")
     s, ap, c, k = cells[0]
@@ -125,10 +138,28 @@ def plan(prov, model):
     print(f"\n  span {s['span_id']} aperture {ap}\n  ctx  {c}\n  crop {k}")
 
 
+def _route(prov):
+    """The guard's sanctioned hosted route for `prov`, or an exception that says REFUSED.
+
+    The guard is the PINNED one, loaded by its bytes. It checks the destination first, then the
+    approval record, then the key file. The provider's URL must sit under the route's base_url
+    on the route's host, or nothing is sent."""
+    from urllib.parse import urlparse
+    import guard_pin
+    cfg = PROVIDERS[prov]
+    G = guard_pin.load_pinned_guard()
+    r = G.hosted_route(cfg["route_id"], approval=cfg["approval"],
+                       key_file=os.environ.get(cfg["key_file_env"], ""),
+                       purpose="pipeline/reextract/hebrew_aperture_frontier.py")
+    if not (cfg["url"].startswith(r.base_url + "/") and urlparse(cfg["url"]).hostname == r.host):
+        raise RuntimeError("REFUSED: %s is not under the hosted route's base_url %s"
+                           % (cfg["url"], r.base_url))
+    return r
+
+
 def run(prov, model):
-    key = os.getenv(KEY_ENV)
-    if not key:
-        sys.exit(f"refusing to run: env {KEY_ENV} is not set")
+    route = _route(prov)
+    key = route.read_key()
     cfg = PROVIDERS[prov]
     done = set()
     if OUT.exists():
@@ -137,6 +168,8 @@ def run(prov, model):
         if not done:
             f.write(json.dumps({"kind": "config_header", "provider": prov, "model": model,
                                 "endpoint": cfg["url"], "temperature": 0, "max_tokens": 256,
+                                "hosted_route": {"endpoint_id": route.endpoint_id,
+                                                 "approval": route.approval},
                                 "prompt_head": _RECROP_PROMPT[:40],
                                 "prerun": "hebrew_aperture_prerun_20260920.md",
                                 "date": time.strftime("%Y-%m-%d")}, ensure_ascii=False) + "\n")

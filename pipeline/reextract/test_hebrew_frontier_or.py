@@ -395,8 +395,12 @@ check("build_set is called WITH the sealed carve-out (n=19/18, not n=10)",
       "build_set(include_sealed=True)" in src and "build_set()" not in src)
 check("the C rows are labelled unrecorded-endpoint in the matrix",
       "C:unrecorded-endpoint" in src)
-check("the key is read from the environment only, never embedded",
-      "sk-or-" not in src and 'os.getenv(KEY_ENV)' in src)
+# RULING d9e5cff1 item B: the key no longer comes from an environment variable holding it.  It
+# comes from the guard's hosted route, out of a key file whose PATH the environment names.
+check("the key is read through the guard's hosted route, never embedded, never from a key env var",
+      "sk-or-" not in src and 'os.getenv(KEY_ENV)' not in src and 'environ.get(KEY_ENV' not in src
+      and 'G.hosted_route("OPENROUTER", approval=ROUTE_APPROVAL' in src
+      and "return _route().read_key()" in src)
 
 print("\n(8) --span bounds what is SENT; the crop hash bounds what is SCORED")
 # These are two different jobs and the suite checks them separately on purpose. A scope filter is a
