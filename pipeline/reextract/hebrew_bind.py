@@ -520,7 +520,7 @@ def selftest():
     _cc = contains_counts()
     print("      contains population: %s" % _cc)
     # 23 SINCE CHRIS'S RE-SIGN BATCH of 2026-09-27, 22 before it. The substring test runs against the
-    # signature, so moving a signature moves this population: one p217:n2 arm returned היפלא יהוה -- the
+    # signature, so moving a signature moves this population: one p217:n2 arm returned היפלא <<gloss:bind.p523_next_word>> -- the
     # ruled PE plus the next word of Gen 18:14 -- which scored WRONG against the mem and is `contains`
     # against the pe. The figures in contains_population()'s docstring belong to the pre-batch table and
     # say so; this check derives the total instead of holding a number that a ruling can falsify.

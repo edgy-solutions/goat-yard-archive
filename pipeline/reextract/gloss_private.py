@@ -21,8 +21,11 @@ spelling, would be wrong without saying so; the refusal is the only honest outpu
 
 What this does NOT do:
   - The old public history still holds the spellings.  The ruling leaves it as it is.
-  - A single letter name, pair notation ("x -> y", "x/y") and Hebrew code points in these files
-    are not letter-name spellings under the rule the census used, and they stay where they are.
+  - A single letter name and pair notation ("x -> y", "x/y") are not letter-name spellings
+    under the rule the census used, and they stay where they are.  Hebrew code points stay too
+    when they are text of a public sample span the hook allows (RATCHET_SET in
+    hebrew_span_ceiling.py); the one that is not, a reader's extra word in a comment of
+    hebrew_bind.py, moved here by the same method under ruling af5dc1f9.
   - Comments and docstrings keep the token: it is a pointer for a reader with the private
     worktree, and nothing at run time reads them.
   - The census that located the sites holds the spellings, so it is private too.
@@ -35,8 +38,8 @@ import re
 
 DV_VAR = "GYA_DV_WORKTREE"
 DATA_DIR_REL = ("reextract_vol1", "audits")
-DATA_FILE = "GLOSSPRIV_six_61a5b02c0288cf8d.json"
-DATA_SHA256 = "61a5b02c0288cf8d3ed965ec98dc0d90972024db764b17a7ad4555b5bfb3ef63"
+DATA_FILE = "GLOSSPRIV_six_f978b5cd6bbbf257.json"
+DATA_SHA256 = "f978b5cd6bbbf257f7c095a8a598dd2e57c64279319b8599b4dc1f034432c578"
 KIND = "gloss_private_spellings"
 RULINGS = ("55165e1653d2e01d", "acedbef9a55b683f")
 

@@ -23,8 +23,9 @@ What is proven:
 
 What this does NOT prove: that no spelling survives in some other notation.  Comma lists, quoted
 lists and space-joined names are judged by the private census (rule: contained in a signed
-string), not here, because a public test cannot hold the signed strings.  Nor does it say
-anything about Hebrew code points in these files: the ruling moved letter-name spellings only.
+string), not here, because a public test cannot hold the signed strings.  Nor does it judge
+Hebrew code points in these files: ruling af5dc1f9 kept those that are text of an allowed public
+sample span and moved the one that is not (bind.p523_next_word), by the private census.
 """
 import ast
 import importlib.util
@@ -45,7 +46,8 @@ SIX = ("hebrew_glyph_card.py", "classify45_sheet.py", "hebrew_bind.py", "glyph_a
 # private originals the joined-name detector is NOT expected to see, and why:
 #   abstention.note_example   a comma list ("x, y, z")
 #   glyph_card.geometry_word  a quoted list beside code points
-NOT_JOINED = {"abstention.note_example", "glyph_card.geometry_word"}
+#   bind.p523_next_word       code points, not letter names (ruling af5dc1f9)
+NOT_JOINED = {"abstention.note_example", "glyph_card.geometry_word", "bind.p523_next_word"}
 N_CHECKS = 27  # 26 ck() call sites; the last runs twice (two files)
 
 _n = {"ok": 0, "fail": 0}
