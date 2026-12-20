@@ -374,6 +374,7 @@ def test_values_frontend_renders_the_expected_object_set():
         "Deployment/litellm",
         "Ingress/gya-frontend",
         "PersistentVolumeClaim/gya-frontend-minio",
+        "PodDisruptionBudget/litellm",
         "Secret/gya-frontend-minio",
         "Secret/gya-frontend-secrets",
         "Service/gya-frontend-api",
@@ -447,6 +448,76 @@ def test_litellm_permit_variable_is_set_and_can_be_removed():
     assert LITELLM_PERMIT not in names, names
     assert "LANGFUSE_HOST" in names, (
         "the off render lost the rest of the env block too: %s" % names)
+
+
+def test_litellm_probes_use_the_process_checks_never_plain_health():
+    """Startup and liveness on /health/liveliness, readiness on
+    /health/readiness, all on port 4000. Plain /health is refused by name:
+    on LiteLLM it calls every configured model, so a probe on it would call the
+    Ollama servers every few seconds."""
+    want = {"startupProbe": "/health/liveliness",
+            "livenessProbe": "/health/liveliness",
+            "readinessProbe": "/health/readiness"}
+    for v in LITELLM_VALUES:
+        _, out, _ = _render(values=v)
+        c = _litellm_container(_docs(out))
+        for probe, path in want.items():
+            got = (c.get(probe) or {}).get("httpGet") or {}
+            assert got.get("path") == path, (v, probe, got)
+            assert got.get("path") != "/health", (v, probe, got)
+            assert got.get("port") == 4000, (v, probe, got)
+
+
+def test_litellm_runs_two_copies_on_different_nodes():
+    """values-frontend (live) and values-test render two copies, REQUIRED
+    anti-affinity on both the node hostname and the power-group label
+    (ruling 20261220h), each with a selector that matches the pod's own label,
+    a one-at-a-time rollout (no surge: two power groups leave no room for a
+    third pod), and a PodDisruptionBudget of one over the same label. A selector
+    that matched nothing would let both copies share a node, so the match is
+    checked against the pod template, not against a constant."""
+    for v in ("values-frontend.yaml", "values-test.yaml"):
+        _, out, _ = _render(values=v)
+        docs = _docs(out)
+        dep = _by_name(docs, "Deployment/litellm")
+        assert dep["spec"]["replicas"] == 2, (v, dep["spec"]["replicas"])
+        pod_labels = dep["spec"]["template"]["metadata"]["labels"]
+        terms = (dep["spec"]["template"]["spec"].get("affinity", {})
+                 .get("podAntiAffinity", {})
+                 .get("requiredDuringSchedulingIgnoredDuringExecution", []))
+        assert len(terms) == 2, (v, terms)
+        assert sorted(t["topologyKey"] for t in terms) == [
+            "kubernetes.io/hostname", "power-group"], (v, terms)
+        for t in terms:
+            sel = t["labelSelector"]["matchLabels"]
+            assert sel and all(pod_labels.get(k) == val for k, val in sel.items()), (
+                v, sel, pod_labels)
+        ru = (dep["spec"].get("strategy") or {}).get("rollingUpdate") or {}
+        assert dep["spec"]["strategy"]["type"] == "RollingUpdate", (v, dep["spec"])
+        assert ru.get("maxSurge") == 0 and ru.get("maxUnavailable") == 1, (v, ru)
+        pdb = _by_name(docs, "PodDisruptionBudget/litellm")
+        assert pdb["spec"]["minAvailable"] == 1, (v, pdb["spec"])
+        psel = pdb["spec"]["selector"]["matchLabels"]
+        assert psel and all(pod_labels.get(k) == val for k, val in psel.items()), (
+            v, psel, pod_labels)
+        tol = {t["key"]: t.get("tolerationSeconds")
+               for t in dep["spec"]["template"]["spec"].get("tolerations", [])}
+        assert tol.get("node.kubernetes.io/unreachable") == 30, (v, tol)
+        assert tol.get("node.kubernetes.io/not-ready") == 30, (v, tol)
+
+
+def test_litellm_single_copy_renders_no_budget_and_no_anti_affinity():
+    """With one copy a PodDisruptionBudget of one would block every node drain,
+    and the anti-affinity has nothing to separate. The one-copy branch is
+    rendered here so a template that always emits them fails."""
+    _, out, _ = _render(values="values-frontend.yaml", sets=["litellm.replicas=1"])
+    docs = _docs(out)
+    dep = _by_name(docs, "Deployment/litellm")
+    assert dep["spec"]["replicas"] == 1, dep["spec"]["replicas"]
+    assert "affinity" not in dep["spec"]["template"]["spec"], (
+        dep["spec"]["template"]["spec"].get("affinity"))
+    assert "strategy" not in dep["spec"], dep["spec"].get("strategy")
+    assert "PodDisruptionBudget/litellm" not in _kinds(docs), _kinds(docs)
 
 
 # --- D-007: a config-only upgrade must restart the pods that read the config --
@@ -732,7 +803,7 @@ if __name__ == "__main__":
         print("UNRUN  PyYAML absent -- the minio shape checks parse the render and did not run")
         sys.exit(2)
 
-    EXPECTED_TEST_COUNT = 33
+    EXPECTED_TEST_COUNT = 36
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
