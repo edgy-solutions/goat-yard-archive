@@ -13,6 +13,7 @@ Item 7 asks four things:
 
 1. Confirm from the code that nothing writes to Weaviate while the site runs.
 2. If so, design two independent copies on different nodes, each with its own storage, behind the existing address, both restored from one backup.
+   Ruling 20261220h sharpens "different nodes": every pair of copies has one copy in each power group (workers 1–3 are `power-group=a`, workers 4–6 are `power-group=b`), not merely on different nodes.
 3. Design an ingest procedure that updates one copy, tests it, then levels the other.
 4. Say when Weaviate was last backed up, and where.
 
@@ -41,7 +42,7 @@ Run two separate installs of the upstream Weaviate chart, called `weaviate-a` an
 
 - `replicas: 1`;
 - its own volume (local-path, so pinned to its node);
-- an explicit node: copy A and copy B on different nodes, and not on the node that carries LiteLLM's only copy;
+- an explicit node, one in each power group: copy A on a worker in power group **a** (1–3), copy B on a worker in power group **b** (4–6). A node selector on `power-group` alone is not enough, because the local-path volume pins each copy to the one node it first lands on; the node is chosen once, at install, and named;
 - the same Weaviate version and the same modules (`backup-s3` only, once item 8 removes `text2vec-transformers`).
 
 Weaviate's own replication (`replicas: 2` in one cluster) is **not** used:
@@ -107,8 +108,8 @@ Before the first run, step 0: **take a backup of today's live Weaviate and copy 
 
 ### Placement and the backup's own single point
 
-- The backup bucket sits on MinIO's single disk on worker5. The backup needs a second home off that node. Which home is Chris's choice.
-- Which nodes carry A and B depends on which nodes are allowed to run site parts. That question is open with Chris.
+- The backup bucket sits on MinIO's single disk on worker5, in power group b. The backup needs a second home off that node, and outside power group b, or off site. Which home is Chris's choice.
+- Which node in each group carries A and B depends on which nodes are allowed to run site parts. That question is open with Chris. Today's only copy is on worker6, in group b; the new copy goes in group a.
 - Each copy needs its own 32Gi volume and the memory of today's single copy. Node capacity was not checked: this lane's service account cannot list nodes.
 
 ### The test site first
