@@ -39,6 +39,7 @@ from . import printed_pages
 from . import stage_health
 from . import answer_failure
 from . import debug_gate
+from . import search_check
 
 # Rate Limiting
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -1310,6 +1311,18 @@ async def feedback(req: FeedbackRequest):
     except Exception as e:
         print(f"Failed to submit feedback score: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to record feedback: {e}")
+
+# 20d item 11: a check address that runs a real search, for an outside monitor.
+# Under /api/ because worker.js forwards only /api/* to the cluster. One real
+# retrieval per SEARCH_CHECK_CACHE_S per process; no model call beyond the
+# query embedding; fixed strings only. See backend/search_check.py.
+_search_check = search_check.from_env(lambda: search_engine)
+
+@app.get("/api/health/search")
+async def health_search():
+    body, ok = await _search_check.result()
+    return JSONResponse(status_code=200 if ok else 503, content=body,
+                        headers={"Cache-Control": "no-store"})
 
 @app.get("/health")
 async def health_check():
