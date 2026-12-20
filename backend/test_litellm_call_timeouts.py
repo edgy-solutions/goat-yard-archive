@@ -198,6 +198,16 @@ def test_the_CHART_sets_both_limits_and_READ_exceeds_the_proxy_embed_timeout():
     # timeout (a hung first server then holds at most ~1 request in 10).
     assert router["allowedFails"] == 0, router
     assert router["cooldownTimeS"] == 9 * router["routerTimeoutS"], router
+    # Ruling 20261220i: a hung router must fail over inside the page's own
+    # wait. The wait is read from the page's source, not copied here.
+    import re
+    with open(os.path.join(_ROOT, "frontend", "src", "App.tsx")) as f:
+        app = f.read()
+    waits = re.findall(r"setTimeout\(\(\) => controller\.abort\(\), ([0-9_]+)\)", app)
+    assert len(waits) == 1, waits
+    page_wait_s = int(waits[0].replace("_", "")) / 1000
+    assert page_wait_s > 0, page_wait_s
+    assert float(router["routerTimeoutS"]) < page_wait_s, (router, page_wait_s)
     with open(os.path.join(chart, "templates", "configmap.yaml")) as f:
         cm = f.read()
     for key in ("LITELLM_EMBED_CONNECT_TIMEOUT_S", "LITELLM_EMBED_READ_TIMEOUT_S"):

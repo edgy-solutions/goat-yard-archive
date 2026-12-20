@@ -216,26 +216,35 @@ litellm:
     - "http://192.168.1.179:11434"
     - "http://192.168.1.188:11434"
   # Failure handling (ruling 20f). Timeouts are per attempt, in seconds.
-  # Set from the B4 load leg (LOCK_GPU20C, dv body_shadow/fullrun_20261116/scores/gpu20c_20261220/load_20261220T195802Z.json)
-  # as 3 x the p99 at 16 simultaneous requests, floors 10 s (embedding) and
-  # 60 s (router). Measured p99 at 16: embedding 1.94 s (3x = 5.8, so the
-  # floor), router 84.5 s (3x = 254). B4 serves one request at a time, so
-  # the router p99 at 16 is mostly queueing. The router value is above the
-  # page's own 90 s abort; see the PR for the choice this leaves open.
+  # Measured in the B4 load leg (LOCK_GPU20C, dv body_shadow/fullrun_20261116/scores/gpu20c_20261220/load_20261220T195802Z.json).
+  # Embedding: 3 x the p99 at 16 simultaneous requests, floor 10 s. Measured
+  # p99 1.94 s (3x = 5.8), so the floor.
+  # Router: 60 s by ruling 20261220i, so a hung router fails over inside the
+  # page's own 90 s wait. (The published rule, 3 x p99 at 16, gave 254 s,
+  # above that wait.) In the load leg no router call reached 60 s at up to 8
+  # simultaneous requests (max 47.2 s at 8); at 16 the median was 72 s. Above
+  # about 8 at once, requests that are only waiting will time out and spill
+  # to the backup: accepted in the same ruling.
+  # In that run B4 served one request at a time. Whether that is its
+  # parallel setting is an open question (ruling 20261220i); none of the
+  # values below depends on it being fixed. Re-run the load leg if the
+  # setting changes.
   router:
     embedTimeoutS: 10
-    routerTimeoutS: 254
+    routerTimeoutS: 60
     # Retry and cooldown, set from the same load leg (ruling 20261220h item 3).
-    # No retry of the same server inside one request: B4 serves one request
-    # at a time, so a retry joins the back of that server's own queue (router
-    # median 72 s at 16 waiting). A failed server is left to failover (order,
-    # or weighted failover across a round-robin list).
+    # No retry of the same server inside one request. A retry would wait out
+    # the same server again (in the run, behind its own queue: router median
+    # 72 s at 16 waiting). A failed server is left to failover (order, or
+    # weighted failover across a round-robin list).
     numRetries: 0
     # Cool a server down on its first failure (cooldown starts when fails in
     # the minute EXCEED this number). Measured: 0 server errors in 2088 calls
-    # (soak 999 + load 1089), and no healthy call near either timeout (router
-    # max 84.5 s against 254, embedding max 2.0 s against 10). At those loads
-    # one failure is a fault, not load.
+    # (soak 999 + load 1089). At up to 8 simultaneous router requests no
+    # healthy call reached either timeout (router max 47.2 s against 60,
+    # embedding max 2.0 s at 16 against 10). Above that, a busy server can be
+    # cooled down by its own queue; its requests then go to the backup for
+    # the cooldown below.
     allowedFails: 0
     # 9 x routerTimeoutS. With priority order, a hung first server takes every
     # request again each time its cooldown ends, until one times out: a share
@@ -243,10 +252,10 @@ litellm:
     # keeps that to 1 in 10 during an outage. The 10% is a chosen budget, not
     # a measurement. Also above the slowest queue drain measured (84.5 s).
     # Cost: a server that recovers stays unused for up to this long.
-    # (LiteLLM 1.82 source: a timeout starts a cooldown; a refused connection
-    # does not, and is skipped in milliseconds each time. Not re-read for the
-    # pinned 1.102.0.)
-    cooldownTimeS: 2286
+    # (Pinned build 1.102.0, router_utils/cooldown_handlers.py:223 and :243:
+    # a timeout (408) starts a cooldown; a connection error does not, so a
+    # server that refuses connections is skipped in milliseconds each time.)
+    cooldownTimeS: 540
     # With num_retries 0, a failure on a round-robin (string) entry would
     # otherwise end the request; this re-picks another server in the same
     # request, skipping the one that failed and any in cooldown.
