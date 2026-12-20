@@ -1,0 +1,135 @@
+# ADR-0016: Weaviate as Two Independent Copies, Levelled from One Backup
+
+- **Status:** Proposed (design only; nothing here is deployed or rendered)
+- **Date:** 2026-12-20
+- **Deciders:** Chris Nogradi
+- **Asked for in:** ruling 2026-12-20d, item 7
+
+## Context
+
+From Friday 18 December 3:15 pm to Sunday 20 December 9:23 am Central, every search failed. One cause was Weaviate itself: a single StatefulSet pod whose local-path volume is bound to **worker6**. When worker6 failed, the pod could not move, because its data lives on that node's disk.
+
+Item 7 asks four things:
+
+1. Confirm from the code that nothing writes to Weaviate while the site runs.
+2. If so, design two independent copies on different nodes, each with its own storage, behind the existing address, both restored from one backup.
+3. Design an ingest procedure that updates one copy, tests it, then levels the other.
+4. Say when Weaviate was last backed up, and where.
+
+### 1. Nothing writes to Weaviate while the site runs
+
+- A search of the non-test Python files in `backend/` found no Weaviate write: no insert, update, delete, batch, schema or collection create or delete, tenant change, or backup create or restore.
+- Every call is a read: `fetch_objects`, `hybrid`, `near_vector`, `bm25`, `aggregate`.
+- The vector and hybrid queries pass a vector the API made itself (`gill_search.py`), so Weaviate does no vectorizing for the site.
+- `backend/corpus_fingerprint.py` is read-only by its own contract. Its `reconcile_plan()` is a dry run.
+- Writes happen only through the ingest pipeline (`pipeline/scripts/ingest.py`, `setup_weaviate_schema.py`, `purge_weaviate.py`), which runs outside the cluster.
+
+**So the site's Weaviate is static between ingests.** Two copies cannot drift while the site runs, because nothing in the site changes either one.
+
+### 4. The last backup
+
+- Live Weaviate enables the `backup-s3` module. Its target is the bucket `weaviate-backups` on the site's own MinIO (`gya-frontend-minio`, one pod, local-path on **worker5**).
+- On 2026-12-20, listing backups in that backend returned **an empty list. No backup exists there.**
+- `MIGRATION_RUNBOOK.md` mentions a "prod_safety_snapshot" made by a Dagster job. It is not in that bucket today.
+- **The date of the last backup is unknown. Any copy that exists is somewhere other than the configured backend.** Even a backup there would sit on worker5's single disk.
+
+## Decision (proposed)
+
+### Shape: two releases, not one replicated cluster
+
+Run two separate installs of the upstream Weaviate chart, called `weaviate-a` and `weaviate-b` here. Each install has:
+
+- `replicas: 1`;
+- its own volume (local-path, so pinned to its node);
+- an explicit node: copy A and copy B on different nodes, and not on the node that carries LiteLLM's only copy;
+- the same Weaviate version and the same modules (`backup-s3` only, once item 8 removes `text2vec-transformers`).
+
+Weaviate's own replication (`replicas: 2` in one cluster) is **not** used:
+
+- It is one cluster. A schema or Raft fault reaches both members, and the ruling asks for *independent* copies.
+- A two-member Raft cluster loses its majority when one member dies. That is the very failure this is meant to survive.
+- Independent copies need nothing between them. The site writes nothing, so there is nothing to replicate.
+
+### The existing address
+
+- The Service the API's `WEAVIATE_URL` (and `WEAVIATE_GRPC_HOST`) names today keeps its name. It becomes a Service owned by the gya chart, not by either Weaviate install.
+- It selects the pods of **both** copies by a shared label, for example `gya/weaviate-serving: "true"`, on the HTTP port and the gRPC port 50051.
+- Each install keeps its own per-copy Service, used for ingest and testing. Visitors never go through it.
+- Each copy's readiness probe (`/v1/.well-known/ready`) removes a copy that is up but not ready.
+- Taking a copy out of service means setting that copy's label to `"false"` in its own values and upgrading it.
+
+**Assumed, not yet checked:**
+
+- The upstream chart names its StatefulSet and Services from values (`service.name`, `grpcService.name`, a fullname override), so two installs in one namespace need overrides or separate namespaces.
+- helm is not installed on the machine this was written on, so no render was made. This must be rendered before any pull request changes the chart.
+
+### What a node failure looks like with two copies
+
+- The health check that matters is the control plane's, not one run on the node.
+- A failed node stops reporting. After the node-monitor grace period (about 40–50 s by default), its pods are marked not ready, and the shared Service drops that copy.
+- Until then, requests routed to the dead copy fail.
+- **gRPC connections are long-lived.** kube-proxy spreads *connections*, not requests, so each API process stays on one copy for the life of its connection.
+- When that copy dies, the API must reconnect and retry once to reach the other copy. The same principle is item 5's for LiteLLM.
+- Whether the Weaviate v4 client reconnects by itself is **not verified**. It is the first thing the drill on the test site checks.
+
+So with two copies, a node loss costs tens of seconds of failed searches instead of days. It does not cost zero.
+
+### Levelling from one backup
+
+The two copies are made identical by restoring both from **one** backup, not by ingesting twice. Identity is then **checked, not assumed**:
+
+- `corpus_fingerprint.py` covers object counts, an order-independent content hash and a vector digest, all read-only.
+- Each copy is fingerprinted, and `compare()` must report identical before a copy is put in service.
+
+### Ingest procedure: update one, test it, level the other
+
+Before starting:
+
+- Both copies are in service, and their fingerprints match.
+- The last backup's id is written down. Backup ids are named by date and ingestion SHA.
+
+Steps:
+
+1. **Take B out.** Set B's serving label to false and upgrade B. Only A serves visitors.
+2. **Ingest into B** through B's own Service address, never the shared one.
+3. **Test B.**
+   - Fingerprint B, including the body-content hash that must not change across apparatus-only ingests.
+   - Run the search check (`/api/health/search` logic) and the eval questions against an API pointed at B.
+   - Chris reads the actual answers. If B fails, restore B from the last backup. A never changed, and visitors never saw B.
+4. **Swap.** Put B in, then take A out, in that order and within the same minute. In the seconds both serve, two visitors can get results from different corpora. The other order would leave no copy serving.
+5. **Back up B** to the backup backend: this is *the* backup for this corpus state.
+6. **Level A from that backup.** A Weaviate restore needs the target classes absent, so A's classes are deleted first, while A is out of service.
+   - **This is destructive on A.** It runs only when Chris has authorised that specific run.
+   - A restore onto a node with a different name may need the restore request's node mapping. Verify that on the test site.
+7. **Check A.** Fingerprint A; `compare(A, B)` must report identical. Then put A back in.
+
+Before the first run, step 0: **take a backup of today's live Weaviate and copy it off worker5.** Today there is none.
+
+### Placement and the backup's own single point
+
+- The backup bucket sits on MinIO's single disk on worker5. The backup needs a second home off that node. Which home is Chris's choice.
+- Which nodes carry A and B depends on which nodes are allowed to run site parts. That question is open with Chris.
+- Each copy needs its own 32Gi volume and the memory of today's single copy. Node capacity was not checked: this lane's service account cannot list nodes.
+
+### The test site first
+
+- The test site runs Weaviate 1.38.1; live runs 1.34.0. The modules differ too.
+- A drill passed on the test site proves less than it seems until the test site runs live's version and modules.
+- So the first pull request aligns the test site's Weaviate with live. Then this design is built and drilled there: kill one copy's node, measure failed searches and seconds to recovery, run one full ingest procedure.
+
+## Consequences
+
+- A Weaviate node loss stops being a site outage. Visitors see tens of seconds of failures (measured in the drill) instead of days.
+- Ingest becomes a procedure with a test step before visitors see the new corpus, and a rollback that never touches the serving copy.
+- Storage and memory for Weaviate double.
+- Ingest takes longer: one ingest, one backup, one restore and two fingerprints.
+
+## What this does NOT solve
+
+- **It is a design, not a change.** No chart is changed and nothing is rendered (helm is missing here). Every chart claim above is a claim to check in the render.
+- **Failover is not instant.** Node-monitor grace plus per-connection gRPC pinning means failed searches for tens of seconds. That number comes from the drill, not from here.
+- **Client reconnect is unverified.** If the Weaviate client does not reconnect by itself, the API needs a retry on a broken connection before two copies help at all.
+- **The swap window.** During step 4, for seconds, two visitors can see results from different corpora.
+- **The backup is still on one disk** until a second home is chosen.
+- **Other single points remain.** LiteLLM (item 5), the API and the pages (item 6), MinIO and Postgres are still single copies, each pinned to one disk. This ADR covers Weaviate only.
+- **No backup exists today.** Until step 0 is done, a lost worker6 disk loses the only copy of the corpus. Rebuilding it would mean a full re-ingest.
