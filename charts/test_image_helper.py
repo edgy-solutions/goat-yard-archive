@@ -469,9 +469,11 @@ def test_litellm_probes_use_the_process_checks_never_plain_health():
 
 
 def test_litellm_runs_two_copies_on_different_nodes():
-    """values-frontend (live) and values-test render two copies, a REQUIRED
-    anti-affinity on the node hostname whose selector matches the pod's own
-    label, and a PodDisruptionBudget of one over the same label. A selector
+    """values-frontend (live) and values-test render two copies, REQUIRED
+    anti-affinity on both the node hostname and the power-group label
+    (ruling 20261220h), each with a selector that matches the pod's own label,
+    a one-at-a-time rollout (no surge: two power groups leave no room for a
+    third pod), and a PodDisruptionBudget of one over the same label. A selector
     that matched nothing would let both copies share a node, so the match is
     checked against the pod template, not against a constant."""
     for v in ("values-frontend.yaml", "values-test.yaml"):
@@ -483,11 +485,16 @@ def test_litellm_runs_two_copies_on_different_nodes():
         terms = (dep["spec"]["template"]["spec"].get("affinity", {})
                  .get("podAntiAffinity", {})
                  .get("requiredDuringSchedulingIgnoredDuringExecution", []))
-        assert len(terms) == 1, (v, terms)
-        assert terms[0]["topologyKey"] == "kubernetes.io/hostname", (v, terms)
-        sel = terms[0]["labelSelector"]["matchLabels"]
-        assert sel and all(pod_labels.get(k) == val for k, val in sel.items()), (
-            v, sel, pod_labels)
+        assert len(terms) == 2, (v, terms)
+        assert sorted(t["topologyKey"] for t in terms) == [
+            "kubernetes.io/hostname", "power-group"], (v, terms)
+        for t in terms:
+            sel = t["labelSelector"]["matchLabels"]
+            assert sel and all(pod_labels.get(k) == val for k, val in sel.items()), (
+                v, sel, pod_labels)
+        ru = (dep["spec"].get("strategy") or {}).get("rollingUpdate") or {}
+        assert dep["spec"]["strategy"]["type"] == "RollingUpdate", (v, dep["spec"])
+        assert ru.get("maxSurge") == 0 and ru.get("maxUnavailable") == 1, (v, ru)
         pdb = _by_name(docs, "PodDisruptionBudget/litellm")
         assert pdb["spec"]["minAvailable"] == 1, (v, pdb["spec"])
         psel = pdb["spec"]["selector"]["matchLabels"]
@@ -509,6 +516,7 @@ def test_litellm_single_copy_renders_no_budget_and_no_anti_affinity():
     assert dep["spec"]["replicas"] == 1, dep["spec"]["replicas"]
     assert "affinity" not in dep["spec"]["template"]["spec"], (
         dep["spec"]["template"]["spec"].get("affinity"))
+    assert "strategy" not in dep["spec"], dep["spec"].get("strategy")
     assert "PodDisruptionBudget/litellm" not in _kinds(docs), _kinds(docs)
 
 

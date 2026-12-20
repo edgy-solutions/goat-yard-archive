@@ -7,6 +7,17 @@ metadata:
     app: litellm
 spec:
   replicas: {{ .Values.litellm.replicas }}
+  {{- if gt (int .Values.litellm.replicas) 1 }}
+  # Replace one copy at a time, removing the old one first. With one copy
+  # required in each power group there is no free group for a surge pod, so
+  # the default (start a new pod first) would leave the rollout stuck.
+  # During a rollout one copy serves.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  {{- end }}
   selector:
     matchLabels:
       app: litellm
@@ -22,9 +33,13 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/litellm-configmap.yaml") . | sha256sum }}
     spec:
       {{- if gt (int .Values.litellm.replicas) 1 }}
-      # Copies on different nodes, so the loss of one node leaves one serving.
-      # Required, not preferred: "different nodes" is the point. If no second
-      # node can take a copy it stays Pending and the first keeps serving.
+      # One copy in each power group (node label power-group=a|b, ruling
+      # 20261220h), so the loss of one power supply leaves one serving; and
+      # never two on one node. Both are required, not preferred. If no node
+      # in the other group can take a copy it stays Pending and the first
+      # keeps serving. The hostname term is kept because a node without the
+      # power-group label is not separated by the power-group term (see the
+      # Kubernetes note on inconsistent topology labels).
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -32,6 +47,10 @@ spec:
                 matchLabels:
                   app: litellm
               topologyKey: kubernetes.io/hostname
+            - labelSelector:
+                matchLabels:
+                  app: litellm
+              topologyKey: power-group
       {{- end }}
       # A pod on a node that stops answering is evicted after this many
       # seconds instead of Kubernetes' default 300, so its replacement is

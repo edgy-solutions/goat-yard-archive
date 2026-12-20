@@ -198,8 +198,9 @@ litellm:
   # configured AND the API sends it. Turning it off by itself stops the pod
   # from starting.
   permitWeakOrUnsetMasterKey: true
-  # Two copies, on different nodes (required pod anti-affinity), with a
-  # PodDisruptionBudget of one. LiteLLM here keeps no database and no state
+  # Two copies, one in each power group and never on one node (required pod
+  # anti-affinity on power-group and on the hostname), replaced one at a time,
+  # with a PodDisruptionBudget of one. LiteLLM here keeps no database and no state
   # between requests, so two copies behind the one Service are safe. With 1,
   # no anti-affinity and no budget are rendered.
   replicas: 2
