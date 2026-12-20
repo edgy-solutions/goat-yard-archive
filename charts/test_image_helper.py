@@ -55,11 +55,22 @@ VALUES_FILES = ["values.yaml", "values-test.yaml",
 # testing anything the day that config changed.
 NO_DIGEST = ["api.image.digest=", "ui.image.digest="]
 
+# The stored-Secret precondition, stated. Since the credentials change
+# (docs/notes/CHART_PLACEHOLDER_CREDENTIALS.md) the chart refuses to render unless
+# the install names the stored Secrets: minio.existingSecret and
+# postgres.auth.existingSecret are empty in every committed values file and are
+# given at install time. _render() gives them here, as an install would, so these
+# checks keep testing the image helper and the checksums. The names are test-only
+# and match no live Secret. The refusal itself is checked in
+# test_chart_credentials.py, not here.
+STORED_SECRET_NAMES = ["minio.existingSecret=test-only-minio-root",
+                       "postgres.auth.existingSecret=test-only-postgres"]
+
 
 def _render(values="values-test.yaml", sets=(), expect_ok=True):
     """Run `helm template` and return (rc, stdout, stderr)."""
     cmd = ["helm", "template", "rel", _CHART, "-f", os.path.join(_CHART, values)]
-    for s in sets:
+    for s in list(STORED_SECRET_NAMES) + list(sets):
         cmd += ["--set", s]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if expect_ok and p.returncode != 0:
@@ -125,7 +136,8 @@ def test_missing_repository_fails_loud():
 
 def test_every_committed_values_file_still_renders():
     """The inert half: all four shipped values files must render cleanly with
-    no digest set, since that is what every current deploy does."""
+    no digest set, since that is what every current deploy does -- once the
+    install names the stored Secrets (STORED_SECRET_NAMES)."""
     for v in VALUES_FILES:
         rc, out, err = _render(values=v, expect_ok=False)
         assert rc == 0, "%s no longer renders: %s" % (v, err)
