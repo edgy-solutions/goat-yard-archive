@@ -191,6 +191,14 @@ litellm:
   # configured AND the API sends it. Turning it off by itself stops the pod
   # from starting.
   permitWeakOrUnsetMasterKey: true
+  # Two copies, on different nodes (required pod anti-affinity), with a
+  # PodDisruptionBudget of one. LiteLLM here keeps no database and no state
+  # between requests, so two copies behind the one Service are safe. With 1,
+  # no anti-affinity and no budget are rendered.
+  replicas: 2
+  # Seconds before a pod on an unreachable or not-ready node is evicted and
+  # replaced (Kubernetes' default is 300).
+  nodeLossTolerationSeconds: 30
   ollamaNodes:
     - "http://192.168.1.179:11434"
     - "http://192.168.1.188:11434"
