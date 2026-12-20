@@ -194,6 +194,10 @@ def test_the_CHART_sets_both_limits_and_READ_exceeds_the_proxy_embed_timeout():
     assert 0 < connect <= 5, connect
     assert read > float(router["embedTimeoutS"]), (read, router["embedTimeoutS"])
     assert router["numRetries"] == 0, router
+    # Ruling 20261220h item 3: cool on the first failure, for 9 x the router
+    # timeout (a hung first server then holds at most ~1 request in 10).
+    assert router["allowedFails"] == 0, router
+    assert router["cooldownTimeS"] == 9 * router["routerTimeoutS"], router
     with open(os.path.join(chart, "templates", "configmap.yaml")) as f:
         cm = f.read()
     for key in ("LITELLM_EMBED_CONNECT_TIMEOUT_S", "LITELLM_EMBED_READ_TIMEOUT_S"):

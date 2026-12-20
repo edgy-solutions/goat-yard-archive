@@ -216,14 +216,28 @@ litellm:
   router:
     embedTimeoutS: 10
     routerTimeoutS: 254
-    # No retry of the same server inside one request. A failed server is left
-    # to failover (order, or weighted failover across a round-robin list).
+    # Retry and cooldown, set from the same load leg (ruling 20261220h item 3).
+    # No retry of the same server inside one request: B4 serves one request
+    # at a time, so a retry joins the back of that server's own queue (router
+    # median 72 s at 16 waiting). A failed server is left to failover (order,
+    # or weighted failover across a round-robin list).
     numRetries: 0
     # Cool a server down on its first failure (cooldown starts when fails in
-    # the window EXCEED this number), and keep it out long enough that
-    # visitors are not each paying a timeout to rediscover it.
+    # the minute EXCEED this number). Measured: 0 server errors in 2088 calls
+    # (soak 999 + load 1089), and no healthy call near either timeout (router
+    # max 84.5 s against 254, embedding max 2.0 s against 10). At those loads
+    # one failure is a fault, not load.
     allowedFails: 0
-    cooldownTimeS: 60
+    # 9 x routerTimeoutS. With priority order, a hung first server takes every
+    # request again each time its cooldown ends, until one times out: a share
+    # of about T / (cooldown + T) of requests waits out the timeout. 9 x T
+    # keeps that to 1 in 10 during an outage. The 10% is a chosen budget, not
+    # a measurement. Also above the slowest queue drain measured (84.5 s).
+    # Cost: a server that recovers stays unused for up to this long.
+    # (LiteLLM 1.82 source: a timeout starts a cooldown; a refused connection
+    # does not, and is skipped in milliseconds each time. Not re-read for the
+    # pinned 1.102.0.)
+    cooldownTimeS: 2286
     # With num_retries 0, a failure on a round-robin (string) entry would
     # otherwise end the request; this re-picks another server in the same
     # request, skipping the one that failed and any in cooldown.
