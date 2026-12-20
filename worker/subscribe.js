@@ -1,7 +1,7 @@
 // POST /api/updates/subscribe, answered by the Worker itself so sign-up works while the home cluster is down
 // (Chris, 2026-12-20: "Sign-up and 'tell me when it is back' endpoints run on the Cloudflare Worker").
 //
-// Body:    {"email": "<address>", "list": "updates" | "back_online"}
+// Body:    {"email": "<address>", "list": "updates" | "back_online" | "gathering"}
 // Replies (the interface agreed with Lane A1; the page shows a message for each):
 //   202 {"status":"check_your_email"}  the provider took the address and sends its confirmation email
 //   400 {"status":"invalid_email"}     the address does not look like one (or the provider refused it as one)
@@ -21,6 +21,9 @@
 //   KIT_API_KEY           secret; Chris creates the key and sets it himself.  Sent only in X-Kit-Api-Key.
 //   KIT_FORM_UPDATES      var, the numeric id of the Kit form for the updates list
 //   KIT_FORM_BACK_ONLINE  var, the numeric id of the Kit form for "tell me when it is back"
+//   KIT_FORM_GATHERING    var, the numeric id of the Kit form for the monthly gathering.  Its subscribers are on
+//                         the list (Chris: "a sign-up that adds the person to the list"); the call link goes to
+//                         them by email from Kit and is never in this repository or any reply.
 //   SUBSCRIBE_LIMITER     Workers rate-limiting binding, keyed on the visitor's network address
 // Any of them missing: 503 not_configured, and no call is made.
 //
@@ -33,7 +36,9 @@
 
 import { isEmail } from "./email.js";
 
-export const LISTS = ["updates", "back_online"];
+export const LISTS = ["updates", "back_online", "gathering"];
+// Which setting holds each list's Kit form id.
+export const KIT_FORM_VAR = { updates: "KIT_FORM_UPDATES", back_online: "KIT_FORM_BACK_ONLINE", gathering: "KIT_FORM_GATHERING" };
 export const BODY_MAX = 2048;
 export const KIT_BASE = "https://api.kit.com";
 const FORM_ID = /^\d{1,15}$/;
@@ -50,11 +55,11 @@ function reply(status, statusText) {
 const PROVIDERS = {
   kit: {
     configured(env, list) {
-      const form = list === "updates" ? env.KIT_FORM_UPDATES : env.KIT_FORM_BACK_ONLINE;
+      const form = env[KIT_FORM_VAR[list]];
       return Boolean(env.KIT_API_KEY) && typeof form === "string" && FORM_ID.test(form);
     },
     async subscribe(env, list, email) {
-      const form = list === "updates" ? env.KIT_FORM_UPDATES : env.KIT_FORM_BACK_ONLINE;
+      const form = env[KIT_FORM_VAR[list]];
       const headers = {
         "Content-Type": "application/json",
         Accept: "application/json",

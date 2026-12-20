@@ -16,7 +16,9 @@
     // endpoint answers 503 not_configured.  The API key is a secret, never here:
     // wrangler secret put KIT_API_KEY
     "KIT_FORM_UPDATES": "",
-    "KIT_FORM_BACK_ONLINE": ""
+    "KIT_FORM_BACK_ONLINE": "",
+    // The monthly gathering's form.  Kit emails the call link to its subscribers; the link is never here.
+    "KIT_FORM_GATHERING": ""
   },
   // POST /api/feedback (worker/feedback.js): at most 5 reports a minute from one network address,
   // counted per Cloudflare location.  Needs wrangler 4.36.0 or later.
