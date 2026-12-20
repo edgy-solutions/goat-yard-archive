@@ -4,7 +4,7 @@ import Header from './components/Header';
 import { useAuth } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
 import { Toaster, toast } from 'sonner';
-import ReportModal from './components/ReportModal';
+import ReportModal, { type ReportContextKind } from './components/ReportModal';
 import ResponseActions from './components/ResponseActions';
 import About from './pages/About';
 import Contact from './pages/Contact';
@@ -137,17 +137,26 @@ function App() {
 
     // User Feedback State
     const [reportModalOpen, setReportModalOpen] = useState(false);
-    const [reportContext, setReportContext] = useState<{ query: string, evidenceIds: string[] } | null>(null);
+    const [reportContext, setReportContext] = useState<{
+        query: string, evidenceIds: string[], kind: ReportContextKind, traceId: string | null
+    } | null>(null);
 
-    const handleReportOpen = () => {
+    // A report can be made from an answer, before any search, or after a failed one (Chris, 2026-12-20).
+    // Opened from anywhere but an answer, the kind is read from what the page is showing.
+    const handleReportOpen = (from?: ReportContextKind) => {
+        const kind: ReportContextKind = from ?? (error ? 'after_failure' : response ? 'answer' : 'before_search');
         setReportContext({
-            query: lastSearchedQuery,
-            evidenceIds: response?.evidence.map(e => e.chunk_id) || []
+            query: kind === 'before_search' ? '' : lastSearchedQuery,
+            evidenceIds: kind === 'answer' ? (response?.evidence.map(e => e.chunk_id) || []) : [],
+            kind,
+            traceId: kind === 'answer' ? currentTraceId : null,
         });
         setReportModalOpen(true);
     };
 
-    const handleReportSubmit = async (issueType: string, description: string) => {
+    // Resolves true only when the server says the report was received and stored; the modal shows
+    // "thank you" only then (Chris, 2026-12-20: success shows only when the server confirms it).
+    const handleReportSubmit = async (issueType: string, description: string): Promise<boolean> => {
         posthog.capture('user_feedback_submitted', {
             issue_type: issueType,
             description: description,
@@ -156,27 +165,27 @@ function App() {
             $set: { has_reported_issue: true }
         });
 
-        // Also send to backend feedback endpoint
         try {
-            const token = await getToken();
-            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            if (token) headers['Authorization'] = `Bearer ${token}`;
-
-            await fetch('/api/feedback', {
+            const res = await fetch('/api/feedback', {
                 method: 'POST',
-                headers,
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    trace_id: currentTraceId,
-                    score: 0,
                     issue_type: issueType,
-                    comment: description
+                    comment: description,
+                    query: reportContext?.query || null,
+                    trace_id: reportContext?.traceId || null,
+                    context: reportContext?.kind ?? 'before_search',
                 })
             });
+            const body = await res.json().catch(() => null);
+            if (res.status === 202 && body?.status === 'received') {
+                toast.success("Report received. Thank you for helping improve the library.");
+                return true;
+            }
         } catch (e) {
-            console.error('Failed to send feedback to backend:', e);
+            console.error('Report did not reach the server:', e);
         }
-
-        toast.success("Report submitted. Thank you for helping improve the library.");
+        return false;
     };
 
     // Track the query that ACTUALLY produced the results, for highlighting
@@ -472,6 +481,7 @@ function App() {
 
             <ReportModal
                 isOpen={reportModalOpen}
+                kind={reportContext?.kind ?? 'before_search'}
                 onClose={() => setReportModalOpen(false)}
                 onSubmit={handleReportSubmit}
             />
@@ -565,6 +575,12 @@ function App() {
                                 >
                                     Project on GitHub
                                 </a>
+                                <button
+                                    onClick={() => handleReportOpen('after_failure')}
+                                    className="underline text-stone-600 hover:text-stone-800"
+                                >
+                                    Report a problem
+                                </button>
                             </div>
                             <details className="mt-3 text-xs text-stone-500">
                                 <summary className="cursor-pointer hover:text-stone-700">Technical detail</summary>
@@ -576,6 +592,12 @@ function App() {
                     {error && (errorKind === 'bad_request' || errorKind === 'other') && (
                         <div className="bg-red-50/50 border-l-4 border-red-800/50 text-red-900 p-4 rounded-r shadow-sm text-sm backdrop-blur-sm">
                             <strong>Error:</strong> {error}
+                            <button
+                                onClick={() => handleReportOpen('after_failure')}
+                                className="ml-3 underline text-red-900/80 hover:text-red-950"
+                            >
+                                Report a problem
+                            </button>
                         </div>
                     )}
 
@@ -779,7 +801,7 @@ function App() {
                                         <ResponseActions
                                             responseId={lastSearchedQuery}
                                             traceId={currentTraceId}
-                                            onReport={handleReportOpen}
+                                            onReport={() => handleReportOpen('answer')}
                                         />
                                     </div>
                                 </div>
@@ -902,7 +924,7 @@ function App() {
 
                         {/* Mobile-only: Copyright, Privacy, Terms footer */}
                         <div className="md:hidden mt-2">
-                            <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} />
+                            <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
                         </div>
                     </div>
                 </div>
@@ -963,7 +985,7 @@ function App() {
                         </div>
                         {/* Desktop: Full footer with copyright, privacy, terms, powered by, text via */}
                         <div className="hidden md:block">
-                            <Footer variant="full" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} />
+                            <Footer variant="full" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
                         </div>
                     </div>
                 </div>

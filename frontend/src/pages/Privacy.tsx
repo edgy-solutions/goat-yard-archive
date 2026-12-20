@@ -72,6 +72,9 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                                     <li>Improve the accuracy of the theological engine.</li>
                                 </ul>
                             </li>
+                            <li>
+                                <strong>Problem Reports:</strong> When you use "Report a problem," what you write, the type of problem, the search it concerns (if any), and the time are stored in a database we control on Cloudflare (D1). A copy is sent to our private Slack channel so we see it promptly. We do not store your IP address, account, or email with a report.
+                            </li>
                         </ul>
                     </div>
                     {/* ----------------------------------- */}

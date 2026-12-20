@@ -1,30 +1,57 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+
+// Where the report was made from; the server accepts exactly these (worker/feedback.js CONTEXTS).
+export type ReportContextKind = 'answer' | 'before_search' | 'after_failure' | 'who_we_are';
 
 interface ReportModalProps {
     isOpen: boolean;
+    kind: ReportContextKind;
     onClose: () => void;
-    onSubmit: (issueType: string, description: string) => void;
+    // Resolves true only when the server confirmed the report was received.
+    onSubmit: (issueType: string, description: string) => Promise<boolean>;
 }
 
-const ISSUE_TYPES = [
+const ANSWER_TYPES = [
     { id: 'hallucination', label: 'Hallucination / Incorrect Info' },
     { id: 'bad_citation', label: 'Bad Citation / Wrong Page' },
     { id: 'formatting', label: 'Formatting Issue' },
-    { id: 'other', label: 'Other' }
 ];
+const SITE_TYPE = { id: 'site_problem', label: "The site isn't working" };
+const OTHER_TYPE = { id: 'other', label: 'Other' };
+const MAX_DETAILS = 4000;
 
-const ReportModal: React.FC<ReportModalProps> = ({ isOpen, onClose, onSubmit }) => {
-    const [issueType, setIssueType] = useState('hallucination');
+const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubmit }) => {
+    const types = (kind === 'answer' || kind === 'who_we_are') ? [...ANSWER_TYPES, SITE_TYPE, OTHER_TYPE] : [SITE_TYPE, OTHER_TYPE];
+    const firstType = types[0].id;
+    const [issueType, setIssueType] = useState(firstType);
     const [description, setDescription] = useState('');
+    const [sending, setSending] = useState(false);
+    const [failed, setFailed] = useState(false);
+
+    // Each opening starts from the first type that fits where it was opened.
+    useEffect(() => {
+        if (isOpen) {
+            setIssueType(firstType);
+            setFailed(false);
+        }
+    }, [isOpen, firstType]);
 
     if (!isOpen) return null;
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        onSubmit(issueType, description);
-        setDescription('');
-        setIssueType('hallucination');
-        onClose();
+        if (sending) return;
+        setSending(true);
+        setFailed(false);
+        const ok = await onSubmit(issueType, description);
+        setSending(false);
+        if (ok) {
+            setDescription('');
+            onClose();
+        } else {
+            // Keep what they wrote; say plainly that it did not arrive.
+            setFailed(true);
+        }
     };
 
     return (
@@ -39,7 +66,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, onClose, onSubmit }) 
                     <div>
                         <label className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">What's wrong?</label>
                         <div className="grid grid-cols-1 gap-2">
-                            {ISSUE_TYPES.map(type => (
+                            {types.map(type => (
                                 <label key={type.id} className={`
                                     flex items-center p-3 rounded border cursor-pointer transition-all
                                     ${issueType === type.id
@@ -67,9 +94,16 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, onClose, onSubmit }) 
                             className="w-full p-3 border border-[#BCAAA4] rounded bg-white text-[#3E2723] placeholder-[#A1887F] focus:outline-none focus:ring-2 focus:ring-[#8D6E63] focus:border-transparent font-serif shadow-inner resize-none h-24 text-sm"
                             placeholder="Tell us more about what happened..."
                             value={description}
+                            maxLength={MAX_DETAILS}
                             onChange={(e) => setDescription(e.target.value)}
                         />
                     </div>
+
+                    {failed && (
+                        <p role="alert" className="text-sm text-red-800 font-serif">
+                            Your report did not reach us. Please try again in a moment.
+                        </p>
+                    )}
 
                     <div className="flex justify-end gap-3 pt-2">
                         <button
@@ -81,9 +115,10 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, onClose, onSubmit }) 
                         </button>
                         <button
                             type="submit"
-                            className="bg-wood text-gold px-6 py-2 rounded font-bold uppercase tracking-wide hover:bg-[#2D1B18] transition-colors shadow-md border border-[#2D1B18] text-sm"
+                            disabled={sending}
+                            className="disabled:opacity-60 bg-wood text-gold px-6 py-2 rounded font-bold uppercase tracking-wide hover:bg-[#2D1B18] transition-colors shadow-md border border-[#2D1B18] text-sm"
                         >
-                            Submit Report
+                            {sending ? 'Sending…' : 'Submit Report'}
                         </button>
                     </div>
                 </form>

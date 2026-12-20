@@ -10,5 +10,20 @@
   },
   "vars": {
     "TUNNEL_HOST": "origin.goatyardarchive.org"
-  }
+  },
+  // POST /api/feedback (worker/feedback.js): at most 5 reports a minute from one network address,
+  // counted per Cloudflare location.  Needs wrangler 4.36.0 or later.
+  "ratelimits": [
+    {
+      "name": "FEEDBACK_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 5, "period": 60 }
+    }
+  ]
+  // The reports store.  Until it is added the endpoint answers 503 not_configured.  Chris creates the
+  // database (wrangler d1 create gya-feedback), applies migrations/0001_feedback.sql, and adds:
+  //   "d1_databases": [
+  //     { "binding": "FEEDBACK_DB", "database_name": "gya-feedback", "database_id": "<from d1 create>" }
+  //   ]
+  // The Slack webhook is a secret, never here: wrangler secret put SLACK_FEEDBACK_WEBHOOK_URL
 }

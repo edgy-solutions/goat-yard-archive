@@ -1,0 +1,219 @@
+// Tests for worker/feedback.js and the Worker's routing.  No packages needed:
+//   node --test worker/
+// Every outside service is a fake: no network call is made.
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { handleFeedback, escapeSlack, slackPayload, LIMITS } from "./feedback.js";
+import worker from "../worker.js";
+
+const HOOK = "https://hooks.example.invalid/feedback";
+let calls, env, waits, realFetch;
+
+function fakeDb({ failInsert = false } = {}) {
+  const db = { rows: [], updates: [] };
+  db.prepare = (sql) => ({
+    bind: (...args) => ({
+      run: async () => {
+        if (sql.startsWith("INSERT")) {
+          if (failInsert) throw new Error("SECRET_DETAIL from the database");
+          db.rows.push(args);
+        } else if (sql.startsWith("UPDATE")) {
+          db.updates.push(args);
+        }
+        return { success: true };
+      },
+    }),
+  });
+  return db;
+}
+
+function req(body, { method = "POST", headers = {} } = {}) {
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  return new Request("https://site.example.invalid/api/feedback", {
+    method,
+    headers: { "Content-Type": "application/json", "CF-Connecting-IP": "192.0.2.1", ...headers },
+    body: method === "POST" ? text : undefined,
+  });
+}
+
+const ctx = { waitUntil: (p) => waits.push(p) };
+const good = { issue_type: "site_problem", comment: "Search said unavailable", context: "after_failure" };
+
+beforeEach(() => {
+  calls = [];
+  waits = [];
+  realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: typeof url === "string" ? url : url.url, init });
+    return new Response("ok", { status: 200 });
+  };
+  env = {
+    FEEDBACK_DB: fakeDb(),
+    FEEDBACK_LIMITER: { limit: async () => ({ success: true }) },
+    SLACK_FEEDBACK_WEBHOOK_URL: HOOK,
+    TUNNEL_HOST: "backend.example.invalid",
+  };
+});
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+test("stores before it answers, then forwards to Slack", async () => {
+  const r = await handleFeedback(req(good), env, ctx);
+  assert.equal(r.status, 202);
+  const body = await r.json();
+  assert.equal(body.status, "received");
+  assert.equal(env.FEEDBACK_DB.rows.length, 1, "row stored by the time the reply exists");
+  assert.equal(env.FEEDBACK_DB.rows[0][0], body.id);
+  await Promise.all(waits);
+  const slack = calls.filter((c) => c.url === HOOK);
+  assert.equal(slack.length, 1);
+  assert.deepEqual(env.FEEDBACK_DB.updates, [["sent", body.id]]);
+  assert.equal(calls.filter((c) => c.url.includes("backend.example.invalid")).length, 0, "no trace, no Langfuse call");
+});
+
+test("no database binding: 503 not_configured, nothing sent", async () => {
+  delete env.FEEDBACK_DB;
+  const r = await handleFeedback(req(good), env, ctx);
+  assert.equal(r.status, 503);
+  assert.deepEqual(await r.json(), { error: "not_configured" });
+  assert.equal(calls.length, 0);
+});
+
+test("no rate limiter: 503 not_configured", async () => {
+  delete env.FEEDBACK_LIMITER;
+  const r = await handleFeedback(req(good), env, ctx);
+  assert.equal(r.status, 503);
+  assert.equal(env.FEEDBACK_DB.rows.length, 0);
+});
+
+test("store fails: 503 not_stored, no Slack, no exception text", async () => {
+  env.FEEDBACK_DB = fakeDb({ failInsert: true });
+  const r = await handleFeedback(req(good), env, ctx);
+  assert.equal(r.status, 503);
+  const t = await r.text();
+  assert.ok(!t.includes("SECRET_DETAIL"));
+  assert.deepEqual(JSON.parse(t), { error: "not_stored" });
+  await Promise.all(waits);
+  assert.equal(calls.length, 0);
+});
+
+test("rate limited: 429 slow_down, nothing stored", async () => {
+  env.FEEDBACK_LIMITER = { limit: async () => ({ success: false }) };
+  const r = await handleFeedback(req(good), env, ctx);
+  assert.equal(r.status, 429);
+  assert.deepEqual(await r.json(), { error: "slow_down" });
+  assert.equal(env.FEEDBACK_DB.rows.length, 0);
+});
+
+test("limiter key is the network address, which is not stored", async () => {
+  let seen;
+  env.FEEDBACK_LIMITER = { limit: async ({ key }) => ((seen = key), { success: true }) };
+  await handleFeedback(req(good), env, ctx);
+  assert.equal(seen, "192.0.2.1");
+  assert.ok(!JSON.stringify(env.FEEDBACK_DB.rows).includes("192.0.2.1"));
+});
+
+test("Slack failure still answers received and records the failure", async () => {
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: typeof url === "string" ? url : url.url, init });
+    return new Response("no", { status: 500 });
+  };
+  const r = await handleFeedback(req(good), env, ctx);
+  assert.equal(r.status, 202);
+  const { id } = await r.json();
+  await Promise.all(waits);
+  assert.deepEqual(env.FEEDBACK_DB.updates, [["failed_500", id]]);
+});
+
+test("no webhook set: stored, forward recorded as skipped", async () => {
+  delete env.SLACK_FEEDBACK_WEBHOOK_URL;
+  const r = await handleFeedback(req(good), env, ctx);
+  assert.equal(r.status, 202);
+  const { id } = await r.json();
+  await Promise.all(waits);
+  assert.deepEqual(env.FEEDBACK_DB.updates, [["skipped_no_webhook", id]]);
+  assert.equal(calls.length, 0);
+});
+
+test("a trace id also goes to the backend's Langfuse score", async () => {
+  const r = await handleFeedback(req({ ...good, issue_type: "bad_citation", context: "answer", trace_id: "abc-123" }), env, ctx);
+  assert.equal(r.status, 202);
+  await Promise.all(waits);
+  const back = calls.filter((c) => c.url === "https://backend.example.invalid/api/feedback");
+  assert.equal(back.length, 1);
+  assert.equal(JSON.parse(back[0].init.body).trace_id, "abc-123");
+});
+
+test("refusals: bad type, bad context, bad trace, too long, oversize body, not JSON, GET", async () => {
+  const cases = [
+    [{ ...good, issue_type: "praise" }, 400],
+    [{ ...good, context: "elsewhere" }, 400],
+    [{ ...good, trace_id: "../../etc" }, 400],
+    [{ ...good, comment: "x".repeat(LIMITS.comment + 1) }, 413],
+    [{ ...good, query: "q".repeat(LIMITS.query + 1) }, 413],
+    [{ issue_type: "other", comment: "   ", context: "before_search" }, 400],
+    ["{not json", 400],
+    ['"just a string"', 400],
+  ];
+  for (const [body, status] of cases) {
+    const r = await handleFeedback(req(body), env, ctx);
+    assert.equal(r.status, status, JSON.stringify(body).slice(0, 60));
+  }
+  const big = await handleFeedback(req("x".repeat(LIMITS.bodyBytes + 1)), env, ctx);
+  assert.equal(big.status, 413);
+  const get = await handleFeedback(req(null, { method: "GET" }), env, ctx);
+  assert.equal(get.status, 405);
+  assert.equal(env.FEEDBACK_DB.rows.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test("the comment limit admits exactly the limit", async () => {
+  const r = await handleFeedback(req({ ...good, comment: "x".repeat(LIMITS.comment) }), env, ctx);
+  assert.equal(r.status, 202);
+});
+
+test("Slack escaping: no mention or link survives from visitor text", () => {
+  assert.equal(escapeSlack("a & <b> c"), "a &amp; &lt;b&gt; c");
+  const p = slackPayload("id-1", {
+    issue_type: "other",
+    context: "before_search",
+    comment: "<!channel> look <https://evil.example|click> & more",
+    query: "<@U123>",
+    trace_id: null,
+  });
+  assert.ok(!/<[!@#h]/.test(p.text), p.text);
+  assert.ok(p.text.includes("&lt;!channel&gt;"));
+  assert.ok(p.text.includes("&amp; more"));
+});
+
+test("routing: /api/feedback is answered by the Worker, other /api/ goes to the tunnel", async () => {
+  const assets = { fetch: async () => new Response("asset") };
+  const e = { ...env, ASSETS: assets };
+  const r1 = await worker.fetch(req(good), e, ctx);
+  assert.equal(r1.status, 202);
+  assert.equal(calls.filter((c) => c.url.includes("/api/feedback") && c.url.includes("backend")).length, 0);
+  await worker.fetch(new Request("https://site.example.invalid/api/search?q=x"), e, ctx);
+  assert.ok(calls.some((c) => c.url === "https://backend.example.invalid/api/search?q=x"), "search forwarded to the tunnel");
+  const r3 = await worker.fetch(new Request("https://site.example.invalid/"), e, ctx);
+  assert.equal(await r3.text(), "asset");
+});
+
+test("Helpful (positive_feedback) goes on to the backend unchanged, not stored, even with no store", async () => {
+  delete env.FEEDBACK_DB;
+  delete env.FEEDBACK_LIMITER;
+  const body = { trace_id: "t-1", score: 1, issue_type: "positive_feedback", comment: "" };
+  const r = await handleFeedback(req(body), env, ctx);
+  assert.equal(r.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://backend.example.invalid/api/feedback");
+  assert.deepEqual(JSON.parse(calls[0].init.body), body);
+});
+
+test("Helpful with no backend setting: 503, nothing sent", async () => {
+  delete env.TUNNEL_HOST;
+  const r = await handleFeedback(req({ trace_id: "t-1", score: 1, issue_type: "positive_feedback", comment: "" }), env, ctx);
+  assert.equal(r.status, 503);
+  assert.equal(calls.length, 0);
+  assert.equal(env.FEEDBACK_DB.rows.length, 0);
+});

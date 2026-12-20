@@ -3,10 +3,11 @@
 interface FooterProps {
     onOpenPrivacy?: () => void;
     onOpenTerms?: () => void;
+    onReport?: () => void;
     variant?: 'main' | 'gallery' | 'full'; // Main = copyright/privacy/terms, Gallery = powered by/text via, Full = all
 }
 
-const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, variant = 'full' }) => {
+const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, variant = 'full' }) => {
     if (variant === 'main') {
         // Main screen footer (mobile only): Copyright, Privacy, Terms
         return (
@@ -29,6 +30,14 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, variant = '
                             className="text-[#8D6E63] hover:text-[#5D4037] underline decoration-dotted transition-colors"
                         >
                             Terms
+                        </button>
+                    )}
+                    {onReport && (
+                        <button
+                            onClick={onReport}
+                            className="text-[#8D6E63] hover:text-[#5D4037] underline decoration-dotted transition-colors"
+                        >
+                            Report a problem
                         </button>
                     )}
                 </div>
@@ -74,6 +83,14 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, variant = '
                         className="text-[#8D6E63] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
                     >
                         Terms
+                    </button>
+                )}
+                {onReport && (
+                    <button
+                        onClick={onReport}
+                        className="text-[#8D6E63] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
+                    >
+                        Report a problem
                     </button>
                 )}
                 <span className="text-[#5D4037]">|</span>
