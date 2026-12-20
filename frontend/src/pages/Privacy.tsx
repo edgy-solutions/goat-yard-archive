@@ -134,7 +134,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                             <p>Rogersville, AL 35652</p>
                             <p>United States</p>
                             <p className="mt-4"><strong>Email:</strong> privacy@goatyardarchive.org</p>
-                            <p><strong>Support:</strong> <button onClick={onOpenContact} className="text-amber-800 underline hover:text-[#3E2723] bg-transparent border-0 p-0 cursor-pointer">Contact Form</button></p>
+                            <p><strong>Support:</strong> <button onClick={onOpenContact} className="text-amber-800 underline hover:text-[#3E2723] bg-transparent border-0 p-0 cursor-pointer">Who We Are</button></p>
                         </div>
                     </section>
 
