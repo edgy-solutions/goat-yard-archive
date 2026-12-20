@@ -7,14 +7,11 @@ data:
   config.yaml: |
     model_list:
       # --- EMBEDDING MODELS ---
-      # Round-robin across all Ollama nodes for redundancy. The 7900 XTX
-      # matched-pair characterization (2026-06-21 evals/peter_role_smoke)
-      # showed .179 and .188 produce byte-identical first-run gemma output
-      # in 4 of 6 configs and similar embeddings — the same-GPU-architecture
-      # property. Cross-node variance for matched hardware is below the
-      # threshold that changes Weaviate hybrid retrieval. Other-architecture
-      # nodes (Strix Halo) should NOT be added to this list without separate
-      # determinism characterization.
+      # One entry per node in .Values.litellm.ollamaNodes (E alone since
+      # 2026-12-19). The older note here called .179 and .188 a matched pair;
+      # they share a card but not software (Ollama 0.32.6 on .179, 0.30.7 on
+      # .188 when measured on 2026-12-20). Do not add a node without
+      # measuring its embeddings and router output against E first.
 {{- range .Values.litellm.ollamaNodes }}
       - model_name: qwen3-embedding
         litellm_params:
@@ -24,9 +21,8 @@ data:
           num_ctx: 4096
 {{- end }}
       # --- BAML ROUTER MODELS (Gemma 4 Edge) ---
-      # Round-robin across all Ollama nodes for redundancy. seed=0 +
-      # temperature=0 + num_ctx=16384 + keep_alive=-1 set explicitly to
-      # achieve byte-stable output for the matched 7900 XTX pair.
+      # One entry per node in ollamaNodes. seed=0 + temperature=0 +
+      # num_ctx=16384 + keep_alive=-1 set explicitly for byte-stable output.
       # keep_alive duplicated into extra_body because litellm historically
       # only forwards the top-level field on /api/embeddings, not /api/chat
       # — Ollama then drops it back to its 5-min default for chat models.

@@ -160,9 +160,12 @@ minio:
 
 litellm:
   enabled: true
+  # Live and test run on E alone. F (.188) is no longer a LiteLLM backend: it is
+  # given to the reading lanes. Do not add a node here without the embedding and
+  # router comparison against E that the 2026-12-19 tests use (no worse against E
+  # than F was). values-test.yaml has no override, so test inherits this list.
   ollamaNodes:
     - "http://192.168.1.179:11434"
-    - "http://192.168.1.188:11434"
   langfuse:
     publicKey: ""
     secretKey: ""
