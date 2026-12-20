@@ -216,31 +216,33 @@ litellm:
     - "http://192.168.1.179:11434"
     - "http://192.168.1.188:11434"
   # Failure handling (ruling 20f). Timeouts are per attempt, in seconds.
-  # Measured in the B4 load leg (LOCK_GPU20C, dv body_shadow/fullrun_20261116/scores/gpu20c_20261220/load_20261220T195802Z.json).
+  # Measured in the B4 load leg (LOCK_GPU20C, dv body_shadow/fullrun_20261116/scores/gpu20c_20261220/),
+  # run twice: load_20261220T195802Z.json with no parallel setting, and
+  # load_20261220T213211Z.json after OLLAMA_NUM_PARALLEL=4 (ruling 20261220j).
   # Embedding: 3 x the p99 at 16 simultaneous requests, floor 10 s. Measured
-  # p99 1.94 s (3x = 5.8), so the floor.
+  # p99 1.94 s, then 1.92 s (3x = 5.8), so the floor both times.
   # Router: 60 s by ruling 20261220i, so a hung router fails over inside the
   # page's own 90 s wait. (The published rule, 3 x p99 at 16, gave 254 s,
-  # above that wait.) In the load leg no router call reached 60 s at up to 8
-  # simultaneous requests (max 47.2 s at 8); at 16 the median was 72 s. Above
-  # about 8 at once, requests that are only waiting will time out and spill
-  # to the backup: accepted in the same ruling.
-  # In that run B4 served one request at a time. Whether that is its
-  # parallel setting is an open question (ruling 20261220i); none of the
-  # values below depends on it being fixed. Re-run the load leg if the
-  # setting changes.
+  # then 205 s: above that wait both times.) In both runs no router call
+  # reached 60 s at up to 8 simultaneous requests (max 47.2 s, then 45.4 s).
+  # At 16, calls over 60 s fell from 34 of 45 to 4 of 45 with parallel 4
+  # (median 72 s -> 49 s). Those requests are only waiting; they time out
+  # and spill to the backup, which the same ruling accepts.
+  # Parallel 4 raised router throughput about 1.4x (0.21 -> 0.30 calls/s);
+  # embedding stayed about 10 calls/s. None of the values below changed.
   router:
     embedTimeoutS: 10
     routerTimeoutS: 60
     # Retry and cooldown, set from the same load leg (ruling 20261220h item 3).
     # No retry of the same server inside one request. A retry would wait out
     # the same server again (in the run, behind its own queue: router median
-    # 72 s at 16 waiting). A failed server is left to failover (order, or
+    # 49 s at 16 waiting, with parallel 4). A failed server is left to failover (order, or
     # weighted failover across a round-robin list).
     numRetries: 0
     # Cool a server down on its first failure (cooldown starts when fails in
     # the minute EXCEED this number). Measured: 0 server errors in 2088 calls
-    # (soak 999 + load 1089). At up to 8 simultaneous router requests no
+    # (soak 999 + load 1089), then 0 in a second load leg of 1089 with
+    # parallel 4. At up to 8 simultaneous router requests no
     # healthy call reached either timeout (router max 47.2 s against 60,
     # embedding max 2.0 s at 16 against 10). Above that, a busy server can be
     # cooled down by its own queue; its requests then go to the backup for
