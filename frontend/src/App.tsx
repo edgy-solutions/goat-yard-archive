@@ -10,6 +10,7 @@ import About from './pages/About';
 import Contact from './pages/Contact';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
+import Updates from './pages/Updates';
 import Footer from './components/Footer';
 import AnalyticsManager from './components/AnalyticsManager';
 import HighlightedContent from './components/HighlightedContent';
@@ -133,6 +134,7 @@ function App() {
         if (viewParam === 'privacy') setView('privacy');
         if (viewParam === 'terms') setView('terms');
         if (viewParam === 'contact') setView('contact');
+        if (viewParam === 'updates') setView('updates');
     }, []);
 
     // User Feedback State
@@ -416,7 +418,7 @@ function App() {
     const [showMobileGallery, setShowMobileGallery] = useState(false);
 
     // Navigation State
-    const [view, setView] = useState<'chat' | 'about' | 'contact' | 'privacy' | 'terms'>('chat');
+    const [view, setView] = useState<'chat' | 'about' | 'contact' | 'privacy' | 'terms' | 'updates'>('chat');
 
     // Dynamic Book Availability
     const [availableBooks, setAvailableBooks] = useState<string[]>([]);
@@ -493,7 +495,7 @@ function App() {
             />
 
             {/* Modal Backdrop & Container */}
-            {(view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms') && (
+            {(view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms' || view === 'updates') && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#2C241B]/40 backdrop-blur-sm p-4 animate-in fade-in duration-200">
                     <div className="w-full max-w-4xl max-h-[85vh] overflow-hidden rounded-xl shadow-2xl border border-[#D7CCC8] bg-[#FDFBF7] animate-in zoom-in-95 duration-200 flex flex-col">
                         <div className="flex-1 overflow-y-auto custom-scrollbar">
@@ -501,6 +503,7 @@ function App() {
                             {view === 'contact' && <Contact onClose={closeOverlay} />}
                             {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => setView('contact')} />}
                             {view === 'terms' && <Terms onClose={closeOverlay} />}
+                            {view === 'updates' && <Updates onClose={closeOverlay} />}
                         </div>
                     </div>
                 </div>
@@ -930,7 +933,7 @@ function App() {
 
                         {/* Mobile-only: Copyright, Privacy, Terms footer */}
                         <div className="md:hidden mt-2">
-                            <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
+                            <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} onOpenUpdates={() => setView('updates')} />
                         </div>
                     </div>
                 </div>
@@ -991,7 +994,7 @@ function App() {
                         </div>
                         {/* Desktop: Full footer with copyright, privacy, terms, powered by, text via */}
                         <div className="hidden md:block">
-                            <Footer variant="full" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
+                            <Footer variant="full" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} onOpenUpdates={() => setView('updates')} />
                         </div>
                     </div>
                 </div>
