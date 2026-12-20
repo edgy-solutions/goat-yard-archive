@@ -1,5 +1,11 @@
-# Weaviate CPU Configuration (Transformers)
-# This file overrides the default Weaviate Helm chart values.
+# Weaviate production overrides (no vectorizer module).
+# This file overrides the default Weaviate Helm chart values. The file name is
+# kept so existing deploy commands still find it; it no longer turns on the
+# Transformers module (see docs/notes/WEAVIATE_NO_VECTORIZER_MODULE.md).
+#
+# Weaviate vectorizes nothing for this project: both collections are created
+# with Vectorizer.none(), ingest and the API supply their own vectors, and no
+# code runs a near_text query. charts/test_weaviate_modules.py asserts this.
 #
 # Prerequisite for backups (one-time, per cluster):
 #   kubectl -n gya-backend create secret generic weaviate-backup-s3-creds \
@@ -12,25 +18,19 @@
 #   helm upgrade --install weaviate weaviate/weaviate \
 #     -n gya-backend -f charts/weaviate-overrides/values-transformers-cpu.yaml
 
-default_vectorizer_module: "text2vec-transformers"
+default_vectorizer_module: "none"
 
-# 1. Enable the built-in CPU Transformers inference pod
+# 1. No built-in Transformers inference pod. While this module was enabled,
+#    Weaviate waited for that pod at start-up, so a Weaviate restart while it
+#    was down failed every search, for a module no collection used.
 modules:
   text2vec-transformers:
-    enabled: true
-    tag: "sentence-transformers-all-mpnet-base-v2"
-    replicas: 2
-    resources:
-      requests:
-        cpu: "1"
-        memory: "1Gi"
-      limits:
-        cpu: "2"
-        memory: "2Gi"
+    enabled: false
 
-# 2. Add the environment variables needed for Transformers + S3 backup module
+# 2. Modules: S3 backup only. Listed explicitly so the module list does not
+#    depend on how the chart merges backups.s3.enabled with env.ENABLE_MODULES.
 env:
-  ENABLE_MODULES: "text2vec-transformers,text2vec-cohere,text2vec-huggingface,text2vec-openai,backup-s3"
+  ENABLE_MODULES: "backup-s3"
 
 # 3. S3 backup config. Points at the frontend-namespace MinIO; AWS_*
 # credentials come from the weaviate-backup-s3-creds Secret (see header).

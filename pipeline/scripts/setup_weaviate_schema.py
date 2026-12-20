@@ -138,7 +138,7 @@ def setup_weaviate_schema():
             client.collections.create(
                 name="CommentaryChunk",
                 description="Commentary content for a specific verse",
-                # Configure Vectorizer (assuming using text2vec-transformers or openai)
+                # No Weaviate vectorizer: ingest and the API supply their own vectors.
                 vectorizer_config=Configure.Vectorizer.none(),
                 properties=[
                     Property(
