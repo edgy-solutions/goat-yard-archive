@@ -15,6 +15,11 @@
 // kept a report it could not keep, and never takes reports without a limit.
 //
 // Replies never carry provider or exception text.
+//
+// The optional reply_email ("Your email, if you would like a reply", Chris 2026-12-20) is stored with the
+// report and shown in Slack, and goes nowhere else: not to the backend, not to the email list.
+
+import { isEmail } from "./email.js";
 
 export const LIMITS = { bodyBytes: 16384, comment: 4000, query: 1000 };
 export const ISSUE_TYPES = ["hallucination", "bad_citation", "formatting", "site_problem", "other"];
@@ -38,13 +43,16 @@ export function escapeSlack(text) {
 // Returns {ok: true, report} or {ok: false, status, error}.
 export function validate(raw) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, status: 400, error: "invalid" };
-  const { issue_type, comment = "", query = null, trace_id = null, context } = raw;
+  const { issue_type, comment = "", query = null, trace_id = null, context, reply_email = null } = raw;
   if (!ISSUE_TYPES.includes(issue_type)) return { ok: false, status: 400, error: "invalid" };
   if (!CONTEXTS.includes(context)) return { ok: false, status: 400, error: "invalid" };
   if (typeof comment !== "string") return { ok: false, status: 400, error: "invalid" };
   if (query !== null && typeof query !== "string") return { ok: false, status: 400, error: "invalid" };
   if (trace_id !== null && (typeof trace_id !== "string" || !TRACE_ID.test(trace_id)))
     return { ok: false, status: 400, error: "invalid" };
+  if (reply_email !== null && typeof reply_email !== "string") return { ok: false, status: 400, error: "invalid" };
+  const reply = reply_email === null ? "" : reply_email.trim();
+  if (reply !== "" && !isEmail(reply)) return { ok: false, status: 400, error: "invalid_reply_email" };
   if (comment.length > LIMITS.comment || (query !== null && query.length > LIMITS.query))
     return { ok: false, status: 413, error: "too_long" };
   // A report with no words and nothing to point at says nothing.
@@ -52,7 +60,8 @@ export function validate(raw) {
     return { ok: false, status: 400, error: "invalid" };
   return {
     ok: true,
-    report: { issue_type, comment, query: query || null, trace_id: trace_id || null, context },
+    report: { issue_type, comment, query: query || null, trace_id: trace_id || null, context,
+              reply_email: reply || null },
   };
 }
 
@@ -63,6 +72,7 @@ export function slackPayload(id, report) {
   ];
   if (report.query) lines.push("Query: " + escapeSlack(report.query));
   if (report.trace_id) lines.push("Trace: " + report.trace_id);
+  lines.push(report.reply_email ? "Reply to: " + escapeSlack(report.reply_email) : "No reply address given.");
   return { text: lines.join("\n") };
 }
 
@@ -150,10 +160,10 @@ export async function handleFeedback(request, env, ctx) {
   const r = v.report;
   try {
     await env.FEEDBACK_DB.prepare(
-      "INSERT INTO feedback (id, received_at, issue_type, comment, query, trace_id, context, slack_status) " +
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')"
+      "INSERT INTO feedback (id, received_at, issue_type, comment, query, trace_id, context, reply_email, " +
+        "slack_status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending')"
     )
-      .bind(id, receivedAt, r.issue_type, r.comment, r.query, r.trace_id, r.context)
+      .bind(id, receivedAt, r.issue_type, r.comment, r.query, r.trace_id, r.context, r.reply_email)
       .run();
   } catch {
     return reply(503, { error: "not_stored" });

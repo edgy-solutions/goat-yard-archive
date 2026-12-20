@@ -1,9 +1,10 @@
 // Tests for worker/feedback.js and the Worker's routing.  No packages needed:
-//   node --test worker/
+//   node --test worker/feedback.test.mjs   (run the file by name; count the tests)
 // Every outside service is a fake: no network call is made.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { handleFeedback, escapeSlack, slackPayload, LIMITS } from "./feedback.js";
+import { isEmail } from "./email.js";
 import worker from "../worker.js";
 
 const HOOK = "https://hooks.example.invalid/feedback";
@@ -216,4 +217,56 @@ test("Helpful with no backend setting: 503, nothing sent", async () => {
   assert.equal(r.status, 503);
   assert.equal(calls.length, 0);
   assert.equal(env.FEEDBACK_DB.rows.length, 0);
+});
+
+test("reply email: stored with the report and shown in Slack, escaped; never sent to the backend", async () => {
+  const email = "reader@example.org";
+  const body = { ...good, trace_id: "abc123", reply_email: "  " + email + " " };
+  const r = await handleFeedback(req(body), env, ctx);
+  assert.equal(r.status, 202);
+  assert.equal(env.FEEDBACK_DB.rows[0][7], email, "stored trimmed, in the reply_email column");
+  await Promise.all(waits);
+  const slack = calls.filter((c) => c.url === HOOK);
+  assert.equal(slack.length, 1);
+  assert.match(JSON.parse(slack[0].init.body).text, /Reply to: reader@example\.org/);
+  const backend = calls.filter((c) => c.url.includes("backend.example.invalid"));
+  assert.equal(backend.length, 1, "the trace still goes to Langfuse");
+  assert.ok(!backend[0].init.body.includes(email), "the email does not go to the backend");
+  assert.ok(!("reply_email" in JSON.parse(backend[0].init.body)));
+});
+
+test("reply email absent or empty: stored as null, Slack says none given", async () => {
+  for (const extra of [{}, { reply_email: "" }, { reply_email: "   " }, { reply_email: null }]) {
+    env.FEEDBACK_DB = fakeDb();
+    calls = [];
+    waits = [];
+    const r = await handleFeedback(req({ ...good, ...extra }), env, ctx);
+    assert.equal(r.status, 202, JSON.stringify(extra));
+    assert.equal(env.FEEDBACK_DB.rows[0][7], null, JSON.stringify(extra));
+    await Promise.all(waits);
+    assert.match(JSON.parse(calls.find((c) => c.url === HOOK).init.body).text, /No reply address given\./);
+  }
+});
+
+test("reply email refused when malformed: 400 invalid_reply_email, nothing stored or sent", async () => {
+  for (const bad of ["not-an-email", "a@b", "a b@example.org", "<!channel>@example.org", "x@example.org>",
+                     "a".repeat(250) + "@e.org"]) {
+    const r = await handleFeedback(req({ ...good, reply_email: bad }), env, ctx);
+    assert.equal(r.status, 400, bad);
+    assert.deepEqual(await r.json(), { error: "invalid_reply_email" }, bad);
+  }
+  const r = await handleFeedback(req({ ...good, reply_email: 42 }), env, ctx);
+  assert.equal(r.status, 400);
+  assert.equal(env.FEEDBACK_DB.rows.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test("isEmail: plain addresses pass, the 254-character limit is exact", () => {
+  for (const ok of ["a@b.co", "first.last+tag@sub.example.org"]) assert.ok(isEmail(ok), ok);
+  const at254 = "a".repeat(254 - "@example.org".length) + "@example.org";
+  assert.equal(at254.length, 254);
+  assert.ok(isEmail(at254));
+  assert.ok(!isEmail("a" + at254));
+  for (const no of ["", "@example.org", "a@", "a@.org", "a@example.", "a@@example.org", 7, null])
+    assert.ok(!isEmail(no), String(no));
 });

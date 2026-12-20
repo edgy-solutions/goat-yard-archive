@@ -4,7 +4,7 @@ import Header from './components/Header';
 import { useAuth } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
 import { Toaster, toast } from 'sonner';
-import ReportModal, { type ReportContextKind } from './components/ReportModal';
+import ReportModal, { type ReportContextKind, type ReportResult } from './components/ReportModal';
 import ResponseActions from './components/ResponseActions';
 import About from './pages/About';
 import Contact from './pages/Contact';
@@ -154,9 +154,11 @@ function App() {
         setReportModalOpen(true);
     };
 
-    // Resolves true only when the server says the report was received and stored; the modal shows
+    // Resolves 'received' only when the server says the report was received and stored; the modal shows
     // "thank you" only then (Chris, 2026-12-20: success shows only when the server confirms it).
-    const handleReportSubmit = async (issueType: string, description: string): Promise<boolean> => {
+    // The reply address goes only to /api/feedback, never to analytics (Chris, choice 4: used only to
+    // answer that person).
+    const handleReportSubmit = async (issueType: string, description: string, replyEmail: string): Promise<ReportResult> => {
         posthog.capture('user_feedback_submitted', {
             issue_type: issueType,
             description: description,
@@ -175,17 +177,21 @@ function App() {
                     query: reportContext?.query || null,
                     trace_id: reportContext?.traceId || null,
                     context: reportContext?.kind ?? 'before_search',
+                    reply_email: replyEmail.trim() || null,
                 })
             });
             const body = await res.json().catch(() => null);
             if (res.status === 202 && body?.status === 'received') {
                 toast.success("Report received. Thank you for helping improve the library.");
-                return true;
+                return 'received';
+            }
+            if (res.status === 400 && body?.error === 'invalid_reply_email') {
+                return 'invalid_reply_email';
             }
         } catch (e) {
             console.error('Report did not reach the server:', e);
         }
-        return false;
+        return 'failed';
     };
 
     // Track the query that ACTUALLY produced the results, for highlighting

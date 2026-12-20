@@ -7,9 +7,12 @@ interface ReportModalProps {
     isOpen: boolean;
     kind: ReportContextKind;
     onClose: () => void;
-    // Resolves true only when the server confirmed the report was received.
-    onSubmit: (issueType: string, description: string) => Promise<boolean>;
+    // 'received' only when the server confirmed the report was stored; 'invalid_reply_email' when the
+    // server refused the reply address (nothing was stored); 'failed' for anything else.
+    onSubmit: (issueType: string, description: string, replyEmail: string) => Promise<ReportResult>;
 }
+
+export type ReportResult = 'received' | 'invalid_reply_email' | 'failed';
 
 const ANSWER_TYPES = [
     { id: 'hallucination', label: 'Hallucination / Incorrect Info' },
@@ -19,6 +22,7 @@ const ANSWER_TYPES = [
 const SITE_TYPE = { id: 'site_problem', label: "The site isn't working" };
 const OTHER_TYPE = { id: 'other', label: 'Other' };
 const MAX_DETAILS = 4000;
+const MAX_EMAIL = 254; // worker/email.js EMAIL_MAX
 
 const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubmit }) => {
     const types = (kind === 'answer' || kind === 'who_we_are') ? [...ANSWER_TYPES, SITE_TYPE, OTHER_TYPE] : [SITE_TYPE, OTHER_TYPE];
@@ -27,12 +31,15 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
     const [description, setDescription] = useState('');
     const [sending, setSending] = useState(false);
     const [failed, setFailed] = useState(false);
+    const [replyEmail, setReplyEmail] = useState('');
+    const [badEmail, setBadEmail] = useState(false);
 
     // Each opening starts from the first type that fits where it was opened.
     useEffect(() => {
         if (isOpen) {
             setIssueType(firstType);
             setFailed(false);
+            setBadEmail(false);
         }
     }, [isOpen, firstType]);
 
@@ -43,11 +50,16 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
         if (sending) return;
         setSending(true);
         setFailed(false);
-        const ok = await onSubmit(issueType, description);
+        setBadEmail(false);
+        const result = await onSubmit(issueType, description, replyEmail);
         setSending(false);
-        if (ok) {
+        if (result === 'received') {
             setDescription('');
+            setReplyEmail('');
             onClose();
+        } else if (result === 'invalid_reply_email') {
+            // Nothing was stored; keep what they wrote and point at the address.
+            setBadEmail(true);
         } else {
             // Keep what they wrote; say plainly that it did not arrive.
             setFailed(true);
@@ -97,6 +109,30 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                             maxLength={MAX_DETAILS}
                             onChange={(e) => setDescription(e.target.value)}
                         />
+                    </div>
+
+                    <div>
+                        <label htmlFor="report-reply-email" className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">Your email, if you would like a reply (Optional)</label>
+                        <input
+                            id="report-reply-email"
+                            type="email"
+                            autoComplete="email"
+                            className="w-full p-3 border border-[#BCAAA4] rounded bg-white text-[#3E2723] placeholder-[#A1887F] focus:outline-none focus:ring-2 focus:ring-[#8D6E63] focus:border-transparent font-serif shadow-inner text-sm"
+                            value={replyEmail}
+                            maxLength={MAX_EMAIL}
+                            aria-describedby="report-reply-email-note"
+                            aria-invalid={badEmail}
+                            onChange={(e) => { setReplyEmail(e.target.value); setBadEmail(false); }}
+                        />
+                        <p id="report-reply-email-note" className="mt-1 text-xs text-[#6D4C41] font-serif">
+                            Used only to answer you about this report. It is stored with your report and shown to us
+                            in our private Slack channel. It is never added to our email list.
+                        </p>
+                        {badEmail && (
+                            <p role="alert" className="mt-1 text-sm text-red-800 font-serif">
+                                That email address doesn't look right. Correct it, or leave it empty.
+                            </p>
+                        )}
                     </div>
 
                     {failed && (
