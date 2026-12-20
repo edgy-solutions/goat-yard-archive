@@ -35,11 +35,12 @@
       "namespace_id": "1002",
       "simple": { "limit": 3, "period": 60 }
     }
+  ],
+  // The reports store, created by Chris on 2026-12-20.  Until migrations/0001 and 0002 are applied
+  // (wrangler d1 migrations apply gya-feedback --remote) an insert fails and the endpoint answers
+  // 503 not_stored, so the form never shows success for a report that was not kept.
+  "d1_databases": [
+    { "binding": "FEEDBACK_DB", "database_name": "gya-feedback", "database_id": "52deb99d-f978-4572-9f4e-db3f1c3b5d54" }
   ]
-  // The reports store.  Until it is added the endpoint answers 503 not_configured.  Chris creates the
-  // database (wrangler d1 create gya-feedback), applies migrations/0001_feedback.sql, and adds:
-  //   "d1_databases": [
-  //     { "binding": "FEEDBACK_DB", "database_name": "gya-feedback", "database_id": "<from d1 create>" }
-  //   ]
   // The Slack webhook is a secret, never here: wrangler secret put SLACK_FEEDBACK_WEBHOOK_URL
 }
