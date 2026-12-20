@@ -234,9 +234,9 @@ litellm:
     # keeps that to 1 in 10 during an outage. The 10% is a chosen budget, not
     # a measurement. Also above the slowest queue drain measured (84.5 s).
     # Cost: a server that recovers stays unused for up to this long.
-    # (LiteLLM 1.82 source: a timeout starts a cooldown; a refused connection
-    # does not, and is skipped in milliseconds each time. Not re-read for the
-    # pinned 1.102.0.)
+    # (Pinned build 1.102.0, router_utils/cooldown_handlers.py:223 and :243:
+    # a timeout (408) starts a cooldown; a connection error does not, so a
+    # server that refuses connections is skipped in milliseconds each time.)
     cooldownTimeS: 2286
     # With num_retries 0, a failure on a round-robin (string) entry would
     # otherwise end the request; this re-picks another server in the same
