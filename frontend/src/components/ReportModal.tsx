@@ -14,19 +14,28 @@ interface ReportModalProps {
 
 export type ReportResult = 'received' | 'invalid_reply_email' | 'failed';
 
-const ANSWER_TYPES = [
-    { id: 'hallucination', label: 'Hallucination / Incorrect Info' },
-    { id: 'bad_citation', label: 'Bad Citation / Wrong Page' },
-    { id: 'formatting', label: 'Formatting Issue' },
+// The choices under "What's wrong?" (Chris, 2026-12-20), in his order.  The server accepts exactly these ids
+// (worker/feedback.js ISSUE_LABELS, which carries the same words for the Slack message).
+const TYPES = [
+    { id: 'site_problem', label: "The site isn't working" },
+    { id: 'gill_text', label: "A mistake in Gill's text" },
+    { id: 'answer_problem', label: 'A wrong or odd answer' },
+    { id: 'question_or_hello', label: 'A question, or just to say hello' },
+    { id: 'other', label: 'Other' },
 ];
-const SITE_TYPE = { id: 'site_problem', label: "The site isn't working" };
-const OTHER_TYPE = { id: 'other', label: 'Other' };
+// Which choice starts selected, by where the form was opened from.  The visitor can change it.
+const FIRST_TYPE: Record<ReportContextKind, string> = {
+    answer: 'answer_problem',
+    before_search: 'site_problem',
+    after_failure: 'site_problem',
+    who_we_are: 'question_or_hello',
+};
 const MAX_DETAILS = 4000;
 const MAX_EMAIL = 254; // worker/email.js EMAIL_MAX
 
 const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubmit }) => {
-    const types = (kind === 'answer' || kind === 'who_we_are') ? [...ANSWER_TYPES, SITE_TYPE, OTHER_TYPE] : [SITE_TYPE, OTHER_TYPE];
-    const firstType = types[0].id;
+    const types = TYPES;
+    const firstType = FIRST_TYPE[kind];
     const [issueType, setIssueType] = useState(firstType);
     const [description, setDescription] = useState('');
     const [sending, setSending] = useState(false);
@@ -70,7 +79,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
             <div className="bg-[#FFFDF5] w-full max-w-md rounded-lg shadow-2xl border border-[#8D6E63] overflow-hidden animate-in zoom-in-95 duration-200">
                 <div className="bg-[#EFEBE9] px-6 py-4 border-b border-[#D7CCC8] flex justify-between items-center">
-                    <h3 className="text-[#3E2723] font-bold uppercase tracking-wide">Report Issue</h3>
+                    <h3 className="text-[#3E2723] font-bold uppercase tracking-wide">Write to us</h3>
                     <button onClick={onClose} className="text-[#8D6E63] hover:text-[#3E2723] transition-colors">✕</button>
                 </div>
 
@@ -101,10 +110,10 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                     </div>
 
                     <div>
-                        <label className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">Details (Optional)</label>
+                        <label className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">Your message (Optional)</label>
                         <textarea
                             className="w-full p-3 border border-[#BCAAA4] rounded bg-white text-[#3E2723] placeholder-[#A1887F] focus:outline-none focus:ring-2 focus:ring-[#8D6E63] focus:border-transparent font-serif shadow-inner resize-none h-24 text-sm"
-                            placeholder="Tell us more about what happened..."
+                            placeholder="Tell us what happened, or what is on your mind..."
                             value={description}
                             maxLength={MAX_DETAILS}
                             onChange={(e) => setDescription(e.target.value)}
@@ -125,7 +134,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                             onChange={(e) => { setReplyEmail(e.target.value); setBadEmail(false); }}
                         />
                         <p id="report-reply-email-note" className="mt-1 text-xs text-[#6D4C41] font-serif">
-                            Used only to answer you about this report. It is stored with your report and shown to us
+                            Used only to answer you about this message. It is stored with your message and shown to us
                             in our private Slack channel. It is never added to our email list.
                         </p>
                         {badEmail && (
@@ -135,9 +144,14 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                         )}
                     </div>
 
+                    <p className="text-xs text-[#6D4C41] font-serif">
+                        With your message we also send the page you were on, the passage on screen, and your search,
+                        if there are any. Nothing else about you.
+                    </p>
+
                     {failed && (
                         <p role="alert" className="text-sm text-red-800 font-serif">
-                            Your report did not reach us. Please try again in a moment.
+                            Your message did not reach us. Please try again in a moment.
                         </p>
                     )}
 
@@ -154,7 +168,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                             disabled={sending}
                             className="disabled:opacity-60 bg-wood text-gold px-6 py-2 rounded font-bold uppercase tracking-wide hover:bg-[#2D1B18] transition-colors shadow-md border border-[#2D1B18] text-sm"
                         >
-                            {sending ? 'Sending…' : 'Submit Report'}
+                            {sending ? 'Sending…' : 'Send'}
                         </button>
                     </div>
                 </form>
