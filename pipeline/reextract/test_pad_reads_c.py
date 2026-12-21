@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 import pad_reads_c as R  # noqa: E402
 import localizer45_run as L  # noqa: E402
 
-EXPECTED = 48
+EXPECTED = 50
 N, FAILS = 0, []
 ORIG_LOCKFILE, ORIG_ENV = R.SERVER_C_LOCKFILE, os.environ.get("GYA_DATA_ROOT")
 ORIG_STDOUT = sys.stdout
@@ -86,6 +86,8 @@ def make_lock(spans=("s1", "s2", "s3"), mutate=None):
             "server": {"version": VERSION, "model_digest_prefix": DIGEST[:12]},
             "read": {"model": MODEL, "prompt_sha16": hashlib.sha256(L.PROMPT.encode("utf-8")).hexdigest()[:16],
                      "keep_alive": "30m", "options": {"temperature": 0, "num_predict": 1150}}}
+    lock["code"] = {"runner_sha256": hashlib.sha256((HERE / "pad_reads_c.py").read_bytes()).hexdigest(),
+                    "edge_gate_sha256": hashlib.sha256((HERE / "edge_gate.py").read_bytes()).hexdigest()}
     if mutate:
         mutate(lock)
     lock["self_sha16"] = R.s16(lock)
@@ -268,6 +270,10 @@ lk["self_sha16"] = R.s16(lk)  # a self-consistent lock, never committed
 lockp.write_text(json.dumps(lk, ensure_ascii=False, sort_keys=True, indent=1) + "\n", encoding="utf-8")
 code = refused(lambda: R.load_lock(str(lockp)))
 check("a lock that is not the committed bytes is refused", isinstance(code, str) and "committed" in code, code)
+lockp = make_lock()
+for key, name in (("runner_sha256", "pad_reads_c.py"), ("edge_gate_sha256", "edge_gate.py")):
+    code = refused(lambda: R.load_lock(str(make_lock(mutate=lambda l: l["code"].update({key: "0" * 64})))))
+    check("a lock pinning other bytes for %s is refused" % name, isinstance(code, str) and name in code, code)
 lockp = make_lock()
 code = refused(lambda: R.prompt_bytes(R.load_lock(str(make_lock(mutate=lambda l: l["read"].update(prompt_sha16="0" * 16))))))
 check("a prompt sha16 the module's PROMPT does not have is refused", isinstance(code, str) and "PROMPT" in code, code)

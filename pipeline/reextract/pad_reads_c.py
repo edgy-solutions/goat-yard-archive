@@ -86,6 +86,10 @@ def load_lock(path):
         raise SystemExit("REFUSED: the lock is not the bytes committed at HEAD of %s" % top)
     if lock.get("kind") != "run_lock" or lock.get("record") != "PADREADS_C":
         raise SystemExit("REFUSED: not a PADREADS_C run lock")
+    here = Path(__file__).resolve().parent
+    for key, name in (("runner_sha256", "pad_reads_c.py"), ("edge_gate_sha256", "edge_gate.py")):
+        if hashlib.sha256((here / name).read_bytes()).hexdigest() != lock["code"][key]:
+            raise SystemExit("REFUSED: %s is not the bytes the lock pins (hold and report)" % name)
     return lock
 
 
