@@ -15,10 +15,13 @@ parenthetical caveat (p404's "a at ChI top, not cropped") is reported UNASSERTAB
 
 This module holds no expectations about passing. See test_born_fixtures.py for the expected-red status.
 """
+import importlib.util as _ilu, pathlib as _pl  # the paths setting: pipeline/common/paths_reader.py reads the dv roots file through GYA_DV_WORKTREE
+_prs = _ilu.spec_from_file_location('paths_reader', next(d for d in _pl.Path(__file__).resolve().parents if (d / '.git').exists()) / 'pipeline/common/paths_reader.py')
+_prm = _ilu.module_from_spec(_prs); _prs.loader.exec_module(_prm); _R = _prm.for_file(__file__)
 import json, re
 from pathlib import Path
 
-RESETS = Path("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits/marker_resets_observed.json")
+RESETS = Path(_R("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/audits/marker_resets_observed.json"))
 
 
 def load_records(path=RESETS):

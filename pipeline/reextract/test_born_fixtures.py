@@ -18,12 +18,15 @@ sub-crop per note, replacing the whole-band read. Read stability (p129/p393/p660
 letter) says re-reading at the band aperture will not move these. If this test goes green for any other
 reason, that reason needs explaining before it is believed.
 """
+import importlib.util as _ilu, pathlib as _pl  # the paths setting: pipeline/common/paths_reader.py reads the dv roots file through GYA_DV_WORKTREE
+_prs = _ilu.spec_from_file_location('paths_reader', next(d for d in _pl.Path(__file__).resolve().parents if (d / '.git').exists()) / 'pipeline/common/paths_reader.py')
+_prm = _ilu.module_from_spec(_prs); _prs.loader.exec_module(_prm); _R = _prm.for_file(__file__)
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture_assert as FA
 
-DEFAULT_RUN = Path("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/born_test_baml.jsonl")
+DEFAULT_RUN = Path(_R("C:/Users/cnogr/git/dr-voluminous/reextract_vol1/born_test_baml.jsonl"))
 FIXTURES = [90, 403]
 EXPECTED_RED = {90, 403}          # known-failing today; see module docstring
 
