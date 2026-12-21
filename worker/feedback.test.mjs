@@ -3,7 +3,7 @@
 // Every outside service is a fake: no network call is made.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { handleFeedback, escapeSlack, slackPayload, LIMITS } from "./feedback.js";
+import { handleFeedback, escapeSlack, slackPayload, sitePage, LIMITS, ISSUE_TYPES } from "./feedback.js";
 import { isEmail } from "./email.js";
 import worker from "../worker.js";
 
@@ -138,7 +138,7 @@ test("no webhook set: stored, forward recorded as skipped", async () => {
 });
 
 test("a trace id also goes to the backend's Langfuse score", async () => {
-  const r = await handleFeedback(req({ ...good, issue_type: "bad_citation", context: "answer", trace_id: "abc-123" }), env, ctx);
+  const r = await handleFeedback(req({ ...good, issue_type: "answer_problem", context: "answer", trace_id: "abc-123" }), env, ctx);
   assert.equal(r.status, 202);
   await Promise.all(waits);
   const back = calls.filter((c) => c.url === "https://backend.example.invalid/api/feedback");
@@ -269,4 +269,85 @@ test("isEmail: plain addresses pass, the 254-character limit is exact", () => {
   assert.ok(!isEmail("a" + at254));
   for (const no of ["", "@example.org", "a@", "a@.org", "a@example.", "a@@example.org", 7, null])
     assert.ok(!isEmail(no), String(no));
+});
+
+// Chris, 2026-12-20: five choices under "What's wrong?", and where the visitor was.
+test("the five choices are accepted, in Chris's order; the old ones are refused", async () => {
+  assert.deepEqual(ISSUE_TYPES, ["site_problem", "gill_text", "answer_problem", "question_or_hello", "other"]);
+  for (const t of ISSUE_TYPES) {
+    env.FEEDBACK_DB = fakeDb();
+    const r = await handleFeedback(req({ ...good, issue_type: t, comment: "words" }), env, ctx);
+    assert.equal(r.status, 202, t);
+  }
+  for (const t of ["hallucination", "bad_citation", "formatting", "constructor", "toString"]) {
+    const r = await handleFeedback(req({ ...good, issue_type: t }), env, ctx);
+    assert.equal(r.status, 400, t);
+  }
+});
+
+test("a question or hello needs words; a site problem does not", async () => {
+  const hello = { issue_type: "question_or_hello", comment: "  ", context: "before_search" };
+  assert.equal((await handleFeedback(req(hello), env, ctx)).status, 400);
+  assert.equal((await handleFeedback(req({ ...hello, comment: "Hello" }), env, ctx)).status, 202);
+  assert.equal((await handleFeedback(req({ ...hello, issue_type: "site_problem" }), env, ctx)).status, 202);
+});
+
+test("where the visitor was: stored and shown in Slack; the address keeps only its view", async () => {
+  const body = {
+    ...good, query: "who is the angel\nof the covenant",
+    page_url: "https://site.example.invalid/?utm_source=x&view=about&__clerk_db_jwt=tok#frag",
+    page_view: "about", passage: "Mark 1:2\n— Vol. 7, page 451 <b>",
+  };
+  const r = await handleFeedback(req(body), env, ctx);
+  assert.equal(r.status, 202);
+  const row = env.FEEDBACK_DB.rows[0];
+  assert.equal(row[8], "https://site.example.invalid/?view=about");
+  assert.equal(row[9], "about");
+  assert.equal(row[10], "Mark 1:2 — Vol. 7, page 451 <b>");
+  await Promise.all(waits);
+  const text = JSON.parse(calls.find((c) => c.url === HOOK).init.body).text;
+  assert.match(text, /^\*Write to us:\* The site isn't working \(after_failure\)/);
+  assert.match(text, /\nPage: https:\/\/site\.example\.invalid\/\?view=about \(showing: about\)\n/);
+  assert.match(text, /\nPassage on screen: Mark 1:2 — Vol\. 7, page 451 &lt;b&gt;\n/);
+  assert.match(text, /\nSearch: who is the angel of the covenant\n/);
+  assert.ok(!text.includes("tok") && !text.includes("utm") && !text.includes("frag"));
+  assert.ok(!text.includes("192.0.2.1") && !row.includes("192.0.2.1"), "the network address goes nowhere");
+});
+
+test("where the visitor was, absent: stored as null and no Page line", async () => {
+  const r = await handleFeedback(req({ ...good, page_url: "", passage: "  " }), env, ctx);
+  assert.equal(r.status, 202);
+  assert.deepEqual(env.FEEDBACK_DB.rows[0].slice(8, 11), [null, null, null]);
+  await Promise.all(waits);
+  const text = JSON.parse(calls.find((c) => c.url === HOOK).init.body).text;
+  assert.ok(!/Page:|Passage on screen:|Search:/.test(text));
+});
+
+test("page fields refused: not http(s), unparsable, odd view, wrong types, too long", async () => {
+  const cases = [
+    [{ page_url: "javascript:alert(1)" }, 400],
+    [{ page_url: "not a url" }, 400],
+    [{ page_url: 7 }, 400],
+    [{ page_view: "Bad View" }, 400],
+    [{ page_view: "a".repeat(31) }, 400],
+    [{ passage: ["x"] }, 400],
+    [{ passage: "x".repeat(LIMITS.passage + 1) }, 413],
+    [{ page_url: "https://site.example.invalid/" + "a".repeat(LIMITS.pageUrl) }, 413],
+  ];
+  for (const [extra, status] of cases) {
+    env.FEEDBACK_DB = fakeDb();
+    const r = await handleFeedback(req({ ...good, ...extra }), env, ctx);
+    assert.equal(r.status, status, JSON.stringify(extra).slice(0, 60));
+    assert.equal(env.FEEDBACK_DB.rows.length, 0);
+  }
+  const ok = await handleFeedback(req({ ...good, passage: "x".repeat(LIMITS.passage) }), env, ctx);
+  assert.equal(ok.status, 202, "the passage limit admits exactly the limit");
+});
+
+test("sitePage drops every parameter but a well-formed view", () => {
+  assert.equal(sitePage("http://localhost:5173/x?q=secret"), "http://localhost:5173/x");
+  assert.equal(sitePage("https://a.example.invalid/?view=privacy"), "https://a.example.invalid/?view=privacy");
+  assert.equal(sitePage("https://a.example.invalid/?view=<x>"), "https://a.example.invalid/");
+  assert.equal(sitePage("https://user:pw@a.example.invalid/"), "https://a.example.invalid/");
+  assert.equal(sitePage("ftp://a.example.invalid/"), undefined);
 });

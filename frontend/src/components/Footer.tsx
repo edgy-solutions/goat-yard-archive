@@ -38,7 +38,7 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, o
                             onClick={onReport}
                             className="text-[#8D6E63] hover:text-[#5D4037] underline decoration-dotted transition-colors"
                         >
-                            Report a problem
+                            Write to us
                         </button>
                     )}
                     {onOpenUpdates && (
@@ -99,7 +99,7 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, o
                         onClick={onReport}
                         className="text-[#8D6E63] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
                     >
-                        Report a problem
+                        Write to us
                     </button>
                 )}
                 {onOpenUpdates && (

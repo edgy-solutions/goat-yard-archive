@@ -112,6 +112,16 @@ function extractCitedSids(answer: string): Set<string> {
     return sids;
 }
 
+// worker/feedback.js LIMITS.passage; longer would be refused, losing the message.
+const MAX_PASSAGE = 300;
+
+// The page address sent with a message: origin and path, plus the `view` parameter if present.  Every other
+// parameter and the fragment stay behind (the server drops them too), so no sign-in or tracking value is sent.
+function siteAddress(): string {
+    const view = new URLSearchParams(window.location.search).get('view');
+    return window.location.origin + window.location.pathname + (view && /^[a-z_]{1,30}$/.test(view) ? `?view=${view}` : '');
+}
+
 function App() {
     const [query, setQuery] = useState("");
     const [loading, setLoading] = useState(false);
@@ -140,7 +150,8 @@ function App() {
     // User Feedback State
     const [reportModalOpen, setReportModalOpen] = useState(false);
     const [reportContext, setReportContext] = useState<{
-        query: string, evidenceIds: string[], kind: ReportContextKind, traceId: string | null
+        query: string, evidenceIds: string[], kind: ReportContextKind, traceId: string | null,
+        pageView: string, passage: string | null
     } | null>(null);
 
     // A report can be made from an answer, before any search, or after a failed one (Chris, 2026-12-20).
@@ -152,6 +163,12 @@ function App() {
             evidenceIds: kind === 'answer' ? (response?.evidence.map(e => e.chunk_id) || []) : [],
             kind,
             traceId: kind === 'answer' ? currentTraceId : null,
+            // Where the visitor was (Chris, 2026-12-20), read when the form opens: the part of the site
+            // showing, and the passage in the scan panel labelled as the panel labels it.
+            pageView: view,
+            passage: activeEvidence
+                ? `${activeEvidence.verse_ref || activeEvidence.citation} · Vol. ${activeEvidence.vol} — Page ${visiblePage || activeEvidence.page}`.slice(0, MAX_PASSAGE)
+                : null,
         });
         setReportModalOpen(true);
     };
@@ -180,11 +197,14 @@ function App() {
                     trace_id: reportContext?.traceId || null,
                     context: reportContext?.kind ?? 'before_search',
                     reply_email: replyEmail.trim() || null,
+                    page_url: siteAddress(),
+                    page_view: reportContext?.pageView ?? null,
+                    passage: reportContext?.passage ?? null,
                 })
             });
             const body = await res.json().catch(() => null);
             if (res.status === 202 && body?.status === 'received') {
-                toast.success("Report received. Thank you for helping improve the library.");
+                toast.success("Message received. Thank you for writing to us.");
                 return 'received';
             }
             if (res.status === 400 && body?.error === 'invalid_reply_email') {
