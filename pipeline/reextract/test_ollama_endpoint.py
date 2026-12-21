@@ -169,26 +169,18 @@ HOSTED_ROUTED_VIA = {"score45_run.py": ("hebrew_frontier_or", "H")}
 # not name.  That is reported to Chris, and the scanner is proved on it below.
 KEY_FROM_ROUTE_ONLY = ("cost_recompute.py", "hebrew_aperture_frontier.py",
                        "hebrew_frontier_or.py", "score45_run.py")
+# escalation_tier.py, 2026-12-21 by Lane B, on Chris's word ("No tier run until every hosted caller
+# goes through the guard's route. Fix the one that does not, with a test that fails if a new caller
+# bypasses it."): it posts only through the pinned guard's hosted_route and takes no key argument.
+# It was the one file in HOSTED_UNROUTED.  That class is gone: a hosted caller now has no list to
+# stand on except a routed one, and t_every_file_naming_a_hosted_host_is_routed derives the
+# population from the code rather than from these lists.
+HOSTED_ROUTED += ("escalation_tier.py",)
+KEY_FROM_ROUTE_ONLY += ("escalation_tier.py",)
 # SOCKET_BLOCKING_TESTS: tests that import socket only to REPLACE its egress primitives, so that a
 # send is recorded and refused.  Asserted by the assignment to socket.socket.connect.
 SOCKET_BLOCKING_TESTS = ("test_endpoint_in_request_path.py", "test_localizer45_tiersend.py")
 
-# escalation_tier.py also imports httpx, and is listed apart from the four above because it is
-# a different case, not a send layer with a host parameter: it POSTs to
-# https://openrouter.ai/api/v1/chat/completions directly. That is a hosted endpoint, and the
-# guard has a sanctioned hosted route for exactly this (refused by default; allowed only when
-# the caller names an approval record and a key-file path outside every repo; key read at call
-# time, never logged). This file does not go through it.
-#
-# Pinned, not fixed. Rerouting a hosted call is governed by Chris's ruling of 2026-11-30 and
-# is a change to make deliberately, with the approval record named, rather than as a line in a
-# commit about removing .179 defaults. It is here so the fact is recorded in executable form
-# and so a reader of this suite is not told the census is clean when it is not.
-HOSTED_UNROUTED = ("escalation_tier.py",)
-# The four Lane B recorded here on 2026-12-17 under RULING c414ef89 were routed the same day
-# under RULING d9e5cff1 item B ("move the four hosted callers onto the approved route. Code
-# only"), and moved to HOSTED_ROUTED / HOSTED_ROUTED_VIA above.  escalation_tier.py was not
-# named by that ruling and stays.
 
 NEW_CD_HOST = "192.168.1.213"
 OLD_CD_HOST = "192.168.1.169"
@@ -724,14 +716,14 @@ def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
     present = sorted(f for f in os.listdir(HERE) if f.endswith(".py"))
     assert len(present) > 20, "only %d .py found -- the scan is not looking at the directory"
     senders = {f for f in present if imported_modules(read(f)) & CLIENT_LIBRARIES}
-    classes = (set(CONSUMERS) | set(SEND_LAYERS) | set(HOSTED_UNROUTED) | set(ENTRY_BY_ID)
+    classes = (set(CONSUMERS) | set(SEND_LAYERS) | set(ENTRY_BY_ID)
                | set(HOSTED_ROUTED) | set(HOSTED_ROUTED_VIA) | set(SOCKET_BLOCKING_TESTS))
     declared = classes | {"ollama_endpoint.py", os.path.basename(__file__)}
     undeclared = sorted(senders - declared)
     assert not undeclared, (
         "these reach a client library and are in no class: %s -- put each in THIRTEEN if it "
         "obtains an address, SEND_LAYERS if its caller supplies one, ENTRY_BY_ID if it takes an "
-        "endpoint ID, HOSTED_ROUTED, HOSTED_ROUTED_VIA or HOSTED_UNROUTED, or "
+        "endpoint ID, HOSTED_ROUTED or HOSTED_ROUTED_VIA if it goes to a hosted service, or "
         "SOCKET_BLOCKING_TESTS, and say which "
         "in the commit" % undeclared)
     gone = sorted((classes | set(GUARD_SIDE)) - set(present))
@@ -739,10 +731,10 @@ def t_the_remainder_is_empty_and_the_directory_census_is_pinned():
     (exc_file, exc_addrs), = ADDRESS_EXCEPTIONS.items()
     return ("no address in %d .py files outside %d guard-side and 1 named exception (%s: %s); "
             "%d senders declared (%d entry points, %d by id, %d send layers, %d hosted-routed, "
-            "%d hosted-unrouted, %d socket-blocking tests)"
+            "%d socket-blocking tests)"
             % (len(present), len(GUARD_SIDE), exc_file, ", ".join(exc_addrs), len(senders),
                len(THIRTEEN), len(ENTRY_BY_ID), len(SEND_LAYERS), len(HOSTED_ROUTED),
-               len(HOSTED_UNROUTED), len(SOCKET_BLOCKING_TESTS)))
+               len(SOCKET_BLOCKING_TESTS)))
 
 
 def _assigns_to(src, dotted):
@@ -796,14 +788,60 @@ def t_every_declared_class_has_its_property():
         assert f.startswith("test_"), "%s is not a test" % f
         assert _assigns_to(read(f), "socket.socket.connect"), (
             "%s is SOCKET_BLOCKING_TESTS but never replaces socket.socket.connect" % f)
-    for f in HOSTED_UNROUTED:
-        code = code_only(read(f))
-        assert IPV4.findall(code) == [], (f, sorted(set(IPV4.findall(code))))
-        assert "OLLAMA_HOST" not in code, "%s reads the environment" % f
     return ("%d guard-side, %d by id, %d hosted-routed, %d routed-via, %d key-from-route-only, "
-            "%d socket-blocking, %d hosted-unrouted: each has its property"
+            "%d socket-blocking: each has its property"
             % (len(GUARD_SIDE), len(ENTRY_BY_ID), len(HOSTED_ROUTED), len(HOSTED_ROUTED_VIA),
-               len(KEY_FROM_ROUTE_ONLY), len(SOCKET_BLOCKING_TESTS), len(HOSTED_UNROUTED)))
+               len(KEY_FROM_ROUTE_ONLY), len(SOCKET_BLOCKING_TESTS)))
+
+
+# A literal URL whose host is a NAME (letters and dots), not a numeric address and not a
+# "{host}" template: that is a hosted service, because every local endpoint here is reached by
+# an address the guard hands out.  Read from code with comments stripped; strings are kept,
+# because a URL lives in a string.
+HOSTED_URL = re.compile(r"https?://([A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+)")
+
+
+def hosted_hosts(src):
+    return sorted(set(h.lower() for h in HOSTED_URL.findall(code_only(src))))
+
+
+def t_every_file_naming_a_hosted_host_is_routed():
+    """Chris, 2026-12-21: "No tier run until every hosted caller goes through the guard's route.
+    Fix the one that does not, with a test that fails if a new caller bypasses it."
+
+    The population is DERIVED, not listed: every .py file here, tests and the guard side apart,
+    whose code holds a URL to a named host.  Each must be HOSTED_ROUTED, and so must carry that
+    class's property (hosted_route from the pinned guard, key from read_key()).  A new caller
+    that posts to a hosted service turns this red whatever list it is put on, and there is no
+    longer an unrouted list to put it on.  A hosted caller with no literal URL of its own reaches
+    one through a routed module, and is HOSTED_ROUTED_VIA, which the sender census covers.
+
+    LIMITS, said here so the green is not read wider than it is: this directory only; a URL
+    assembled at run time from parts holds no literal and is not seen; a test file is not scanned
+    (the guard-side tests and the socket-blocking tests name hosted hosts on purpose).
+    """
+    # The instrument, both directions, before the population: a probe that misses passes on nothing.
+    seen = hosted_hosts('u = "https://openrouter.ai/api/v1/chat/completions"\n')
+    assert seen == ["openrouter.ai"], seen
+    for local in ('u = "http://{host}/api/chat"\n', 'u = "http://127.0.0.1:11434/x"\n',
+                  '# see https://openrouter.ai/docs\nx = 1\n'):
+        assert hosted_hosts(local) == [], (local, hosted_hosts(local))
+    present = sorted(f for f in os.listdir(HERE) if f.endswith(".py"))
+    assert len(present) > 20, "only %d .py found -- the scan is not looking at the directory" % len(present)
+    scanned = [f for f in present if not f.startswith("test_") and f not in GUARD_SIDE]
+    callers = {f: hosted_hosts(read(f)) for f in scanned}
+    callers = {f: h for f, h in callers.items() if h}
+    # The literal this check exists for must be found where it is known to be, or a green means
+    # the scanner went blind rather than that every caller is routed.
+    assert "openrouter.ai" in callers.get("escalation_tier.py", []), sorted(callers)
+    assert "openrouter.ai" in callers.get("hebrew_frontier_or.py", []), sorted(callers)
+    unrouted = sorted(f for f in callers if f not in HOSTED_ROUTED)
+    assert not unrouted, (
+        "these name a hosted host and are not on the guard's route: %s -- route each through the "
+        "pinned guard's hosted_route and list it in HOSTED_ROUTED" % {f: callers[f] for f in unrouted})
+    assert "HOSTED_UNROUTED" not in globals(), "an unrouted class is back"
+    return "%d of %d non-test files name a hosted host; all %d are HOSTED_ROUTED (%s)" % (
+        len(callers), len(scanned), len(callers), ", ".join(sorted(callers)))
 
 
 def t_a_send_layer_obtains_no_address_of_its_own():
@@ -1214,7 +1252,9 @@ def t_the_hosted_routes_refuse_closed_hardware_when_actually_called():
     closed = sorted(PG.CLOSED_ENDPOINTS)[0]
     H = importlib.import_module("hebrew_frontier_or")
     AF = importlib.import_module("hebrew_aperture_frontier")
+    ET = importlib.import_module("escalation_tier")
     doors = (("hebrew_frontier_or._key()", H._key),
+             ("escalation_tier._key()", ET._key),
              ("hebrew_aperture_frontier._route('anthropic')", lambda: AF._route("anthropic")),
              ("hebrew_aperture_frontier._route('openrouter')", lambda: AF._route("openrouter")))
     # This directory's copy (G) is loaded without a sys.modules entry, so it is added by identity.
@@ -1230,6 +1270,7 @@ def t_the_hosted_routes_refuse_closed_hardware_when_actually_called():
     try:
         for name, door in doors:
             H._ROUTE.clear()
+            ET._ROUTE.clear()
             del unpinned[:]
             try:
                 door()
@@ -1244,12 +1285,13 @@ def t_the_hosted_routes_refuse_closed_hardware_when_actually_called():
                 raise AssertionError("%s was not refused when its host resolved onto %s"
                                      % (name, PG.CLOSED_ENDPOINTS[closed]))
             assert not unpinned, "%s consulted the UNPINNED guard for %s" % (name, unpinned)
-        assert not H._ROUTE, "a refused route was cached"
+        assert not H._ROUTE and not ET._ROUTE, "a refused route was cached"
     finally:
         PG.set_resolver(prev)
         for m, fn in saved:
             m.set_resolver(fn)
         H._ROUTE.clear()
+        ET._ROUTE.clear()
     return "%d routes refused by the pinned guard when the host resolved onto %s" % (
         len(doors), PG.CLOSED_ENDPOINTS[closed])
 
@@ -1274,6 +1316,7 @@ CHECKS = (
     t_a_send_layer_obtains_no_address_of_its_own,
     t_the_env_key_scanner_can_see_a_key_read,
     t_every_declared_class_has_its_property,
+    t_every_file_naming_a_hosted_host_is_routed,
     t_the_hosted_routes_refuse_closed_hardware_when_actually_called,
     t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way,
     t_every_entry_point_refuses_a_missing_endpoint_when_actually_called,

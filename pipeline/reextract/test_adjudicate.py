@@ -6,13 +6,13 @@ import escalation_tier as ET
 NOTE = "על אשר לי magistros pecuariæ super illos, qui sunt mihi, Junius & Tremellius"
 
 def _caller(chosen, correction="", conf=0.9):
-    return lambda a, b, note, key: {"chosen": chosen, "disputed_span_correction": correction,
+    return lambda a, b, note: {"chosen": chosen, "disputed_span_correction": correction,
                                     "rationale": "cited qui sunt mihi", "confidence": conf, "cost": 0.004}
 
 def test_gate_blocks_when_no_material():
     # two name spellings with NO gloss/citation -> review queue, NO frontier call
     called = []
-    caller = lambda a, b, n, k: called.append(1) or {"chosen": "A"}
+    caller = lambda a, b, n: called.append(1) or {"chosen": "A"}
     r = ET.adjudicate_candidates("עליה", "עליהם", "עליהם", caller=caller)
     assert r["escalated"] is False and r["chosen"] == "neither" and called == []
     assert r["provenance"] == "review-queue-no-adjudicating-material"

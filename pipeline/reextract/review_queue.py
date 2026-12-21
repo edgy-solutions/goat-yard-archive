@@ -43,13 +43,13 @@ def escalation_candidates(page):
             out.append(n)
     return out
 
-def feed_escalation(page, key, models=None):
+def feed_escalation(page, models=None):
     """ASYNC disposition path (costs money; run off the hot path, batched). Returns escalation
     proposals for the self-glossing Hebrew notes, each carrying provenance + cost."""
     out = []
     for n in escalation_candidates(page):
         span = _HEB.search(n["text"]).group(0).strip()
-        p = escalation_tier.escalate_span(span, n["text"], key, models)
+        p = escalation_tier.escalate_span(span, n["text"], models)
         p["marker"] = n["marker"]
         out.append(p)
     return out
