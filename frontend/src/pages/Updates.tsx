@@ -26,7 +26,7 @@ const Updates: React.FC<UpdatesProps> = ({ onClose }) => {
                     Leave your email address and we will write when there is news about the library.
                     We send a confirmation email first; nothing more comes unless you confirm.
                 </p>
-                <UpdatesBox list="updates" />
+                <UpdatesBox list="updates" closedNote="Email sign-up isn't open right now. Please check back later." />
                 <GatheringBlock />
             </div>
         </div>

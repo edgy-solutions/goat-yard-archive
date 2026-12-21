@@ -26,11 +26,14 @@
 //   page_view  which part of the site was showing (the address does not always say)
 //   passage    the passage shown in the scan panel, as the page labels it
 //   query      the search text, as before
+//   error_detail  after a failed search, the error text the page received, one line (Chris, 2026-12-20: the
+//              server's own error text is never displayed; "the detail may be sent with a feedback report").
+//              Kept only when context is after_failure; dropped otherwise.
 // The network address is used only as the rate-limit key and is never stored.
 
 import { isEmail } from "./email.js";
 
-export const LIMITS = { bodyBytes: 16384, comment: 4000, query: 1000, pageUrl: 2048, passage: 300 };
+export const LIMITS = { bodyBytes: 16384, comment: 4000, query: 1000, pageUrl: 2048, passage: 300, errorDetail: 500 };
 // The choices under "What's wrong?" (Chris, 2026-12-20), in his order, with the words the form shows.
 export const ISSUE_LABELS = {
   site_problem: "The site isn't working",
@@ -84,7 +87,7 @@ function oneLine(text) {
 export function validate(raw) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, status: 400, error: "invalid" };
   const { issue_type, comment = "", query = null, trace_id = null, context, reply_email = null,
-          page_url = null, page_view = null, passage = null } = raw;
+          page_url = null, page_view = null, passage = null, error_detail = null } = raw;
   if (!ISSUE_TYPES.includes(issue_type)) return { ok: false, status: 400, error: "invalid" };
   if (!CONTEXTS.includes(context)) return { ok: false, status: 400, error: "invalid" };
   if (typeof comment !== "string") return { ok: false, status: 400, error: "invalid" };
@@ -98,19 +101,23 @@ export function validate(raw) {
   if (page_view !== null && (typeof page_view !== "string" || !VIEW.test(page_view)))
     return { ok: false, status: 400, error: "invalid" };
   if (passage !== null && typeof passage !== "string") return { ok: false, status: 400, error: "invalid" };
+  if (error_detail !== null && typeof error_detail !== "string") return { ok: false, status: 400, error: "invalid" };
   if (comment.length > LIMITS.comment || (query !== null && query.length > LIMITS.query) ||
-      (page_url !== null && page_url.length > LIMITS.pageUrl) || (passage !== null && passage.length > LIMITS.passage))
+      (page_url !== null && page_url.length > LIMITS.pageUrl) || (passage !== null && passage.length > LIMITS.passage) ||
+      (error_detail !== null && error_detail.length > LIMITS.errorDetail))
     return { ok: false, status: 413, error: "too_long" };
   const page = page_url === null || page_url.trim() === "" ? null : sitePage(page_url.trim());
   if (page === undefined) return { ok: false, status: 400, error: "invalid" };
   const shown = passage === null ? "" : oneLine(passage);
+  const detail = error_detail === null || context !== "after_failure" ? "" : oneLine(error_detail);
   // A message with no words and nothing to point at says nothing.
   if (comment.trim() === "" && NEEDS_WORDS.includes(issue_type) && !query && !trace_id)
     return { ok: false, status: 400, error: "invalid" };
   return {
     ok: true,
     report: { issue_type, comment, query: query || null, trace_id: trace_id || null, context,
-              reply_email: reply || null, page_url: page, page_view: page_view || null, passage: shown || null },
+              reply_email: reply || null, page_url: page, page_view: page_view || null, passage: shown || null,
+              error_detail: detail || null },
   };
 }
 
@@ -125,6 +132,7 @@ export function slackPayload(id, report) {
   if (report.passage) lines.push("Passage on screen: " + escapeSlack(report.passage));
   if (report.query) lines.push("Search: " + escapeSlack(oneLine(report.query)));
   if (report.trace_id) lines.push("Trace: " + report.trace_id);
+  if (report.error_detail) lines.push("Error the search returned: " + escapeSlack(report.error_detail));
   lines.push(report.reply_email ? "Reply to: " + escapeSlack(report.reply_email) : "No reply address given.");
   return { text: lines.join("\n") };
 }
@@ -214,10 +222,11 @@ export async function handleFeedback(request, env, ctx) {
   try {
     await env.FEEDBACK_DB.prepare(
       "INSERT INTO feedback (id, received_at, issue_type, comment, query, trace_id, context, reply_email, " +
-        "page_url, page_view, passage, slack_status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending')"
+        "page_url, page_view, passage, error_detail, slack_status) " +
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'pending')"
     )
       .bind(id, receivedAt, r.issue_type, r.comment, r.query, r.trace_id, r.context, r.reply_email,
-            r.page_url, r.page_view, r.passage)
+            r.page_url, r.page_view, r.passage, r.error_detail)
       .run();
   } catch {
     return reply(503, { error: "not_stored" });

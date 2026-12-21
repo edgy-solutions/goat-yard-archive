@@ -3,7 +3,7 @@
 // Kit is a fake fetch: no network call is made.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { handleSubscribe, KIT_BASE, BODY_MAX } from "./subscribe.js";
+import { handleSubscribe, forgetAvailability, KIT_BASE, BODY_MAX, OPEN_KEEP_MS, CLOSED_KEEP_MS } from "./subscribe.js";
 import worker from "../worker.js";
 
 const KEY = "test-key-not-real";
@@ -38,6 +38,7 @@ async function json(r) {
 }
 
 beforeEach(() => {
+  forgetAvailability();
   calls = [];
   kit = [201, 201];
   env = {
@@ -188,10 +189,129 @@ test("Kit unreachable (fetch throws): 503 unavailable, exception text not passed
   assert.equal(text.includes("PROVIDER_DETAIL"), false);
 });
 
-test("GET: 405, no call", async () => {
-  const r = await handleSubscribe(new Request("https://site.example/api/updates/subscribe"), env);
-  assert.equal(r.status, 405);
+test("PUT or DELETE: 405, no call", async () => {
+  for (const method of ["PUT", "DELETE"]) {
+    const r = await handleSubscribe(new Request("https://site.example/api/updates/subscribe", { method }), env);
+    assert.equal(r.status, 405, method);
+  }
   assert.equal(calls.length, 0);
+});
+
+// --- GET ?list=: is sign-up open?  (Chris, 2026-12-20: no box may accept an address that goes nowhere.)
+
+function ask(list) {
+  return new Request(`https://site.example/api/updates/subscribe?list=${encodeURIComponent(list)}`);
+}
+function forms(list, status = 200) {
+  return () => new Response(JSON.stringify({ forms: list, pagination: { has_next_page: false } }), { status });
+}
+const FORM = (id, archived = false) => ({ id, name: "x", type: "embed", archived });
+
+test("open only when every setting is present and Kit lists the form as active", async () => {
+  kit = forms([FORM(9), FORM(2222)]);
+  const r = await handleSubscribe(ask("back_online"), env, 1000);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await json(r), { status: "open" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `${KIT_BASE}/v4/forms?status=active&per_page=1000`);
+  assert.equal((calls[0].init.method || "GET").toUpperCase(), "GET");
+  assert.equal(calls[0].init.headers["X-Kit-Api-Key"], KEY);
+  assert.equal("Authorization" in calls[0].init.headers, false);
+});
+
+test("closed with no Kit call when any setting is missing", async () => {
+  const missing = [
+    { LIST_PROVIDER: undefined },
+    { LIST_PROVIDER: "other" },
+    { KIT_API_KEY: undefined },
+    { KIT_API_KEY: "" },
+    { KIT_FORM_BACK_ONLINE: undefined },
+    { KIT_FORM_BACK_ONLINE: "" },
+    { KIT_FORM_BACK_ONLINE: "22/../x" },
+    { SUBSCRIBE_LIMITER: undefined },
+  ];
+  kit = forms([FORM(2222)]);
+  for (const m of missing) {
+    forgetAvailability();
+    calls = [];
+    const r = await handleSubscribe(ask("back_online"), { ...env, ...m }, 1000);
+    assert.equal(r.status, 200, JSON.stringify(m));
+    assert.deepEqual(await json(r), { status: "closed" }, JSON.stringify(m));
+    assert.equal(calls.length, 0, JSON.stringify(m));
+  }
+});
+
+test("closed when the form is not among Kit's active forms, or Kit refuses, fails or times out", async () => {
+  const cases = [
+    ["no such form", forms([FORM(9), FORM(1111)])],
+    ["form archived", forms([FORM(2222, true)])],
+    ["id only as a prefix", forms([FORM(22220)])],
+    ["no forms field", () => new Response("{}", { status: 200 })],
+    ["not JSON", () => new Response("<html>PROVIDER_DETAIL</html>", { status: 200 })],
+    ["401", forms([FORM(2222)], 401)],
+    ["429", forms([FORM(2222)], 429)],
+    ["500", forms([FORM(2222)], 500)],
+    ["throws", () => { throw new Error("PROVIDER_DETAIL timeout"); }],
+  ];
+  for (const [name, k] of cases) {
+    forgetAvailability();
+    calls = [];
+    kit = k;
+    const r = await handleSubscribe(ask("back_online"), env, 1000);
+    const text = await r.text();
+    assert.equal(r.status, 200, name);
+    assert.deepEqual(JSON.parse(text), { status: "closed" }, name);
+    assert.equal(text.includes("PROVIDER_DETAIL"), false, name);
+    assert.equal(calls.length, 1, name);
+  }
+});
+
+test("each list is checked against its own form", async () => {
+  kit = forms([FORM(1111)]);
+  assert.deepEqual(await json(await handleSubscribe(ask("updates"), env, 1000)), { status: "open" });
+  assert.deepEqual(await json(await handleSubscribe(ask("back_online"), env, 1000)), { status: "closed" });
+});
+
+test("an unknown list: 400 invalid_request, no call", async () => {
+  for (const list of ["", "other", "updates,back_online"]) {
+    const r = await handleSubscribe(ask(list), env, 1000);
+    assert.equal(r.status, 400, list);
+    assert.deepEqual(await json(r), { status: "invalid_request" });
+  }
+  const bare = await handleSubscribe(new Request("https://site.example/api/updates/subscribe"), env, 1000);
+  assert.equal(bare.status, 400);
+  assert.equal(calls.length, 0);
+});
+
+test("the answer is kept: open for OPEN_KEEP_MS, closed for CLOSED_KEEP_MS, then asked again", async () => {
+  kit = forms([FORM(2222)]);
+  await handleSubscribe(ask("back_online"), env, 0);
+  await handleSubscribe(ask("back_online"), env, OPEN_KEEP_MS - 1);
+  assert.equal(calls.length, 1, "kept while open");
+  kit = forms([]);
+  const r = await handleSubscribe(ask("back_online"), env, OPEN_KEEP_MS);
+  assert.deepEqual(await json(r), { status: "closed" }, "asked again after OPEN_KEEP_MS");
+  assert.equal(calls.length, 2);
+  kit = forms([FORM(2222)]);
+  await handleSubscribe(ask("back_online"), env, OPEN_KEEP_MS + CLOSED_KEEP_MS - 1);
+  assert.equal(calls.length, 2, "kept while closed");
+  const again = await handleSubscribe(ask("back_online"), env, OPEN_KEEP_MS + CLOSED_KEEP_MS);
+  assert.deepEqual(await json(again), { status: "open" });
+  assert.equal(calls.length, 3);
+  assert.ok(CLOSED_KEEP_MS < OPEN_KEEP_MS);
+});
+
+test("the GET answer is not cached by the browser", async () => {
+  kit = forms([FORM(2222)]);
+  const r = await handleSubscribe(ask("back_online"), env, 1000);
+  assert.equal(r.headers.get("Cache-Control"), "no-store");
+});
+
+test("the Worker routes GET /api/updates/subscribe here, not to the tunnel", async () => {
+  kit = forms([FORM(2222)]);
+  const r = await worker.fetch(ask("back_online"), { ...env, TUNNEL_HOST: "tunnel.example.invalid" }, {});
+  assert.deepEqual(await json(r), { status: "open" });
+  assert.equal(calls.some((c) => c.url.includes("tunnel.example.invalid")), false);
 });
 
 test("the Worker routes /api/updates/subscribe here, not to the tunnel", async () => {

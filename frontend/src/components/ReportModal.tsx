@@ -146,7 +146,8 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
 
                     <p className="text-xs text-[#6D4C41] font-serif">
                         With your message we also send the page you were on, the passage on screen, and your search,
-                        if there are any. Nothing else about you.
+                        if there are any{kind === 'after_failure' ? ', and the error message the failed search returned' : ''}.
+                        Nothing else about you.
                     </p>
 
                     {failed && (

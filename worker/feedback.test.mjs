@@ -351,3 +351,45 @@ test("sitePage drops every parameter but a well-formed view", () => {
   assert.equal(sitePage("https://user:pw@a.example.invalid/"), "https://a.example.invalid/");
   assert.equal(sitePage("ftp://a.example.invalid/"), undefined);
 });
+
+test("error detail: stored and shown in Slack after a failed search, on one line, escaped", async () => {
+  const detail = "Backend Error: 502\n  upstream <!channel> timed out";
+  const r = await handleFeedback(req({ ...good, error_detail: detail }), env, ctx);
+  assert.equal(r.status, 202);
+  const row = env.FEEDBACK_DB.rows[0];
+  assert.equal(row.length, 12, "the INSERT binds twelve values");
+  assert.equal(row[11], "Backend Error: 502 upstream <!channel> timed out", "stored on one line, in error_detail");
+  await Promise.all(waits);
+  const text = JSON.parse(calls.find((c) => c.url === HOOK).init.body).text;
+  assert.match(text, /\nError the search returned: Backend Error: 502 upstream &lt;!channel&gt; timed out\n/);
+  assert.ok(!text.includes("<!channel>"), "no mention survives");
+});
+
+test("error detail: dropped unless the report follows a failed search; absent or empty is null", async () => {
+  for (const [extra, why] of [
+    [{ context: "answer", error_detail: "Backend Error: 502" }, "answer context"],
+    [{ context: "before_search", error_detail: "Backend Error: 502" }, "before_search context"],
+    [{}, "absent"], [{ error_detail: null }, "null"], [{ error_detail: "  \n " }, "blank"],
+  ]) {
+    env.FEEDBACK_DB = fakeDb();
+    calls = [];
+    waits = [];
+    const r = await handleFeedback(req({ ...good, ...extra }), env, ctx);
+    assert.equal(r.status, 202, why);
+    assert.equal(env.FEEDBACK_DB.rows[0][11], null, why);
+    await Promise.all(waits);
+    assert.doesNotMatch(JSON.parse(calls.find((c) => c.url === HOOK).init.body).text, /Error the search returned/, why);
+  }
+});
+
+test("error detail refused: not a string 400, over the limit 413; the limit itself is admitted", async () => {
+  for (const [bad, status] of [[42, 400], [["x"], 400], [{ a: 1 }, 400], ["x".repeat(LIMITS.errorDetail + 1), 413]]) {
+    const r = await handleFeedback(req({ ...good, error_detail: bad }), env, ctx);
+    assert.equal(r.status, status, JSON.stringify(bad).slice(0, 40));
+  }
+  assert.equal(env.FEEDBACK_DB.rows.length, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(LIMITS.errorDetail, 500, "matches ERROR_DETAIL_MAX in frontend/src/visibleText.ts");
+  const ok = await handleFeedback(req({ ...good, error_detail: "x".repeat(LIMITS.errorDetail) }), env, ctx);
+  assert.equal(ok.status, 202);
+});
