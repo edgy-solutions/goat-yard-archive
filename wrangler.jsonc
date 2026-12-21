@@ -9,7 +9,17 @@
     "not_found_handling": "single-page-application"
   },
   "vars": {
-    "TUNNEL_HOST": "origin.goatyardarchive.org"
+    "TUNNEL_HOST": "origin.goatyardarchive.org",
+    // POST /api/updates/subscribe (worker/subscribe.js).  The email-list provider is chosen here alone.
+    "LIST_PROVIDER": "kit",
+    // Kit form ids (numbers, not secrets), one form per list, each with double opt-in on.  Empty: the
+    // endpoint answers 503 not_configured.  The API key is a secret, never here:
+    // wrangler secret put KIT_API_KEY
+    "KIT_FORM_UPDATES": "",
+    "KIT_FORM_BACK_ONLINE": "",
+    // Kit tag id of back_online_told: the people already sent the "it is back" email.  Chris's broadcast
+    // excludes it; a back_online sign-up removes it.  Empty: the back_online box stays hidden.
+    "KIT_TAG_BACK_ONLINE_TOLD": ""
   },
   // POST /api/feedback (worker/feedback.js): at most 5 reports a minute from one network address,
   // counted per Cloudflare location.  Needs wrangler 4.36.0 or later.
@@ -18,6 +28,13 @@
       "name": "FEEDBACK_LIMITER",
       "namespace_id": "1001",
       "simple": { "limit": 5, "period": 60 }
+    },
+    // POST /api/updates/subscribe: at most 3 sign-ups a minute from one network address, per location.
+    // Each sign-up is two Kit calls; Kit allows 120 calls a minute per API key.
+    {
+      "name": "SUBSCRIBE_LIMITER",
+      "namespace_id": "1002",
+      "simple": { "limit": 3, "period": 60 }
     }
   ],
   // The reports store, created by Chris on 2026-12-20.  Until migrations/0001 and 0002 are applied
