@@ -24,6 +24,7 @@ import { TextWithVerses } from './components/TextWithVerses';
 
 import { pageLabel, viewerBadgeLabel, type PageMappings } from './printedPages';
 import { captionTarget } from './viewerFocus';
+import { columnWideBoxes } from './highlightBoxes';
 
 interface Rect { x: number; y: number; w: number; h: number; }
 
@@ -387,7 +388,12 @@ function App() {
                 // vol{volume}_page{N}_image{volume}.png. Hardcoding _image1 only ever
                 // worked while volume 1 was the sole volume.
                 url: `/scans/vol${vol}_page${p}_image${vol}.png`,
-                boxes: h ? h.boxes : [],
+                // Only column-wide rectangles are drawn and scrolled to: the
+                // stored set also carries stray narrow tokens (a running-head
+                // ";" for Luke 8:11). Filtered HERE, once, so the drawing, the
+                // scroll target, the badge's claimed leaves and the load wait all
+                // see the same set. See highlightBoxes.ts. RULING_20261220p.
+                boxes: h ? columnWideBoxes(h.boxes) : [],
                 // The label is resolved per leaf, not per row: a context page
                 // one either side of the citation is not in the evidence list,
                 // and a leaf with no printed number gets the name of its state
