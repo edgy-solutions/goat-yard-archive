@@ -1,10 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 // The sign-up box for the email lists (worker/subscribe.js; interface agreed with Lane A1):
 //   <UpdatesBox list="updates" />      news about the library
 //   <UpdatesBox list="back_online" />  one list for "tell me when it is back", for the failure page
 // It shows "check your email" only when the server answered 202; every other answer has its own message.
 // The address goes only to /api/updates/subscribe, never to analytics.
+//
+// Shown only when sign-up is open (Chris, 2026-12-20: "No box may accept an address that goes nowhere"):
+// on mount it asks GET /api/updates/subscribe?list=<list>, and until that answers 200 {"status":"open"}
+// it renders nothing at all (not its heading, not its frame), or the closedNote if one is given.
+// A failed or slow check counts as closed.
 
 export type UpdatesList = 'updates' | 'back_online';
 type Shown = 'idle' | 'sending' | 'check_your_email' | 'invalid_email' | 'slow_down' | 'unavailable';
@@ -29,6 +34,16 @@ const MESSAGES: Record<Exclude<Shown, 'idle' | 'sending'>, string> = {
     unavailable: "Sign-up isn't working right now. Please try again later.",
 };
 
+export async function signUpOpen(list: UpdatesList): Promise<boolean> {
+    try {
+        const res = await fetch(`/api/updates/subscribe?list=${encodeURIComponent(list)}`, { cache: 'no-store' });
+        const body = await res.json().catch(() => null);
+        return res.status === 200 && body?.status === 'open';
+    } catch {
+        return false;
+    }
+}
+
 export async function subscribe(email: string, list: UpdatesList): Promise<Exclude<Shown, 'idle' | 'sending'>> {
     try {
         const res = await fetch('/api/updates/subscribe', {
@@ -47,10 +62,24 @@ export async function subscribe(email: string, list: UpdatesList): Promise<Exclu
     return 'unavailable';
 }
 
-const UpdatesBox: React.FC<{ list: UpdatesList }> = ({ list }) => {
+type UpdatesBoxProps = {
+    list: UpdatesList;
+    heading?: string;      // shown above the form, and hidden with it
+    className?: string;    // the frame around heading and form, hidden with them
+    closedNote?: string;   // shown instead of the form when sign-up is not open; nothing if absent
+};
+
+const UpdatesBox: React.FC<UpdatesBoxProps> = ({ list, heading, className, closedNote }) => {
+    const [open, setOpen] = useState<boolean | null>(null); // null: still asking
     const [email, setEmail] = useState('');
     const [shown, setShown] = useState<Shown>('idle');
     const id = `updates-email-${list}`;
+
+    useEffect(() => {
+        let live = true;
+        signUpOpen(list).then((answer) => { if (live) setOpen(answer); });
+        return () => { live = false; };
+    }, [list]);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -61,7 +90,13 @@ const UpdatesBox: React.FC<{ list: UpdatesList }> = ({ list }) => {
         if (result === 'check_your_email') setEmail('');
     };
 
+    if (open !== true) {
+        return open === false && closedNote ? <p className="text-sm text-[#6D4C41] font-serif">{closedNote}</p> : null;
+    }
+
     return (
+        <div className={className}>
+        {heading && <p className="text-sm text-stone-700 mb-2">{heading}</p>}
         <form onSubmit={handleSubmit} className="space-y-2" noValidate>
             <label htmlFor={id} className="block text-xs font-bold uppercase text-[#5D4037] tracking-wider">Your email</label>
             <div className="flex flex-col sm:flex-row gap-2">
@@ -92,6 +127,7 @@ const UpdatesBox: React.FC<{ list: UpdatesList }> = ({ list }) => {
                 {shown !== 'idle' && shown !== 'sending' ? MESSAGES[shown] : ''}
             </p>
         </form>
+        </div>
     );
 };
 

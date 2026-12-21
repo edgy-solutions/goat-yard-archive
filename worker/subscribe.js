@@ -1,4 +1,4 @@
-// POST /api/updates/subscribe, answered by the Worker itself so sign-up works while the home cluster is down
+// POST and GET /api/updates/subscribe, answered by the Worker itself so sign-up works while the home cluster is down
 // (Chris, 2026-12-20: "Sign-up and 'tell me when it is back' endpoints run on the Cloudflare Worker").
 //
 // Body:    {"email": "<address>", "list": "updates" | "back_online"}
@@ -10,6 +10,17 @@
 //   429 {"status":"slow_down"}         our rate limit, or the provider's
 //   503 {"status":"not_configured"}    a setting, secret, form id or binding is missing or refused
 //   503 {"status":"unavailable"}       the provider failed or could not be reached
+//
+// GET /api/updates/subscribe?list=<list>: is sign-up open for this list?  (Chris, 2026-12-20: "The 'Want to
+// know when it is back?' box is hidden unless sign-up is configured and the back_online form exists. No box
+// may accept an address that goes nowhere.")  The page shows a box only after this answers open.
+//   200 {"status":"open"}    every setting is present AND Kit lists the list's form as an active form
+//   200 {"status":"closed"}  anything else: a missing setting (then no call is made), the form not among
+//                            Kit's active forms, a Kit refusal, a Kit failure or a timeout
+//   400 {"status":"invalid_request"}  an unknown list
+// The answer is kept in this Worker instance's memory, OPEN_KEEP_MS when open and CLOSED_KEEP_MS otherwise,
+// so most page loads make no Kit call.  The memory is per instance: each new instance asks Kit once.
+//
 // A reply never carries provider or exception text, and the address is never logged or stored by us: it
 // goes to the provider and nowhere else.
 //
@@ -38,6 +49,8 @@ export const BODY_MAX = 2048;
 export const KIT_BASE = "https://api.kit.com";
 const FORM_ID = /^\d{1,15}$/;
 const PROVIDER_TIMEOUT_MS = 8000;
+export const OPEN_KEEP_MS = 10 * 60 * 1000;
+export const CLOSED_KEEP_MS = 60 * 1000;
 
 function reply(status, statusText) {
   return new Response(JSON.stringify({ status: statusText }), {
@@ -52,6 +65,20 @@ const PROVIDERS = {
     configured(env, list) {
       const form = list === "updates" ? env.KIT_FORM_UPDATES : env.KIT_FORM_BACK_ONLINE;
       return Boolean(env.KIT_API_KEY) && typeof form === "string" && FORM_ID.test(form);
+    },
+    // True only when Kit lists the form among the account's active (not archived, not trashed) forms.
+    // GET /v4/forms returns active forms by default; one page of up to 1000 is read.
+    async formOpen(env, list) {
+      const form = list === "updates" ? env.KIT_FORM_UPDATES : env.KIT_FORM_BACK_ONLINE;
+      const res = await fetch(`${KIT_BASE}/v4/forms?status=active&per_page=1000`, {
+        method: "GET",
+        headers: { Accept: "application/json", "X-Kit-Api-Key": env.KIT_API_KEY },
+        signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+      });
+      if (res.status !== 200) return false;
+      const body = await res.json();
+      const forms = body && Array.isArray(body.forms) ? body.forms : [];
+      return forms.some((f) => f && String(f.id) === form && f.archived !== true);
     },
     async subscribe(env, list, email) {
       const form = list === "updates" ? env.KIT_FORM_UPDATES : env.KIT_FORM_BACK_ONLINE;
@@ -89,7 +116,32 @@ function kitFault(status) {
 
 const HTTP = { check_your_email: 202, invalid_email: 400, slow_down: 429, not_configured: 503, unavailable: 503 };
 
-export async function handleSubscribe(request, env) {
+// list -> {open, until}; per Worker instance.
+const kept = new Map();
+export function forgetAvailability() {
+  kept.clear();
+}
+
+async function availability(request, env, now) {
+  const list = new URL(request.url).searchParams.get("list");
+  if (!LISTS.includes(list)) return reply(400, "invalid_request");
+  const provider = PROVIDERS[env.LIST_PROVIDER];
+  if (!provider || !env.SUBSCRIBE_LIMITER || !provider.configured(env, list)) return reply(200, "closed");
+
+  const hit = kept.get(list);
+  if (hit && now < hit.until) return reply(200, hit.open ? "open" : "closed");
+  let open = false;
+  try {
+    open = (await provider.formOpen(env, list)) === true;
+  } catch {
+    open = false; // network failure, timeout or a body that is not JSON; the exception text is not passed on
+  }
+  kept.set(list, { open, until: now + (open ? OPEN_KEEP_MS : CLOSED_KEEP_MS) });
+  return reply(200, open ? "open" : "closed");
+}
+
+export async function handleSubscribe(request, env, now = Date.now()) {
+  if (request.method === "GET") return availability(request, env, now);
   if (request.method !== "POST") return reply(405, "method_not_allowed");
 
   const provider = PROVIDERS[env.LIST_PROVIDER];

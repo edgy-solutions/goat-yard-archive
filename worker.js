@@ -1,7 +1,8 @@
 // Single Worker that fronts goatyardarchive.org:
 //   - POST /api/feedback → answered here (worker/feedback.js), so a report is taken even while the
 //     home cluster is down
-//   - POST /api/updates/subscribe → answered here (worker/subscribe.js), for the same reason
+//   - /api/updates/subscribe → answered here (worker/subscribe.js), for the same reason: POST signs up,
+//     GET ?list= says whether sign-up is open
 //   - /api/*   → forwarded to the home cluster via the cloudflared tunnel
 //   - /scans/* → same (Gill scan PNGs come from MinIO behind the tunnel)
 //   - anything else → served from the static SPA bundle in frontend/dist
