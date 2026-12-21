@@ -32,14 +32,29 @@
 //   KIT_API_KEY           secret; Chris creates the key and sets it himself.  Sent only in X-Kit-Api-Key.
 //   KIT_FORM_UPDATES      var, the numeric id of the Kit form for the updates list
 //   KIT_FORM_BACK_ONLINE  var, the numeric id of the Kit form for "tell me when it is back"
+//   KIT_TAG_BACK_ONLINE_TOLD  var, the numeric id of the Kit tag back_online_told (back_online only, below)
 //   SUBSCRIBE_LIMITER     Workers rate-limiting binding, keyed on the visitor's network address
 // Any of them missing: 503 not_configured, and no call is made.
+//
+// Taking people off the back_online list after the "it is back" email (Chris, ruling 5009ec68b3f5cd8a: "the
+// people who got it come off the back_online list").  Kit's API cannot take a subscriber off a form, and
+// unsubscribing is account-wide (it would end their Updates too).  So the list is "on the back_online form and
+// not tagged back_online_told": Chris's broadcast excludes that tag, and he tags everyone it went to right after
+// sending.  For a later outage, someone who signs up again must be on the list again, or the box would take an
+// address that goes nowhere.  So a back_online sign-up first removes that tag from the address (DELETE, which
+// cannot subscribe anyone), and the box is open only when Kit lists the tag as well as the form.
 //
 // Kit, as its V4 documentation describes it (read 2026-12-20):
 //   1. POST /v4/subscribers {email_address, state:"inactive"}  creates the subscriber, or returns the one that
 //      exists (an existing subscriber's state is not changed by this call).
 //   2. POST /v4/forms/{form_id}/subscribers {email_address}    adds them to the form; a form with double opt-in
 //      sends its confirmation email.  200 = already on the form, 201 = added.
+//   For back_online, between 1 and 2:
+//      DELETE /v4/tags/{tag_id}/subscribers?email_address=...   removes the tag; the subscriber keeps their
+//      other tags.  204 = removed.  404 = "the tag doesn't exist or no subscriber matches"; the subscriber was
+//      just created, and the tag was listed when the box was last found open, so 404 is taken as "was not
+//      tagged" (Kit does not say what it answers for an untagged subscriber).
+//   GET /v4/tags?per_page=1000   the account's tags; the box is open only if the told tag is among them.
 // That a single add sends the confirmation email is unverified: it needs one test with Chris's own address.
 
 import { isEmail } from "./email.js";
@@ -64,7 +79,8 @@ const PROVIDERS = {
   kit: {
     configured(env, list) {
       const form = list === "updates" ? env.KIT_FORM_UPDATES : env.KIT_FORM_BACK_ONLINE;
-      return Boolean(env.KIT_API_KEY) && typeof form === "string" && FORM_ID.test(form);
+      if (!(Boolean(env.KIT_API_KEY) && typeof form === "string" && FORM_ID.test(form))) return false;
+      return list !== "back_online" || (typeof env.KIT_TAG_BACK_ONLINE_TOLD === "string" && FORM_ID.test(env.KIT_TAG_BACK_ONLINE_TOLD));
     },
     // True only when Kit lists the form among the account's active (not archived, not trashed) forms.
     // GET /v4/forms returns active forms by default; one page of up to 1000 is read.
@@ -78,7 +94,18 @@ const PROVIDERS = {
       if (res.status !== 200) return false;
       const body = await res.json();
       const forms = body && Array.isArray(body.forms) ? body.forms : [];
-      return forms.some((f) => f && String(f.id) === form && f.archived !== true);
+      if (!forms.some((f) => f && String(f.id) === form && f.archived !== true)) return false;
+      if (list !== "back_online") return true;
+      // The told tag must exist too, or Chris's exclusion and the removal below would name nothing.
+      const tagRes = await fetch(`${KIT_BASE}/v4/tags?per_page=1000`, {
+        method: "GET",
+        headers: { Accept: "application/json", "X-Kit-Api-Key": env.KIT_API_KEY },
+        signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+      });
+      if (tagRes.status !== 200) return false;
+      const tagBody = await tagRes.json();
+      const tags = tagBody && Array.isArray(tagBody.tags) ? tagBody.tags : [];
+      return tags.some((t) => t && String(t.id) === env.KIT_TAG_BACK_ONLINE_TOLD);
     },
     async subscribe(env, list, email) {
       const form = list === "updates" ? env.KIT_FORM_UPDATES : env.KIT_FORM_BACK_ONLINE;
@@ -99,6 +126,19 @@ const PROVIDERS = {
       if (![200, 201, 202].includes(created.status)) {
         if (created.status === 422) return "invalid_email"; // Kit's own check on the address
         return kitFault(created.status);
+      }
+      if (list === "back_online") {
+        // Back on the list for the next "it is back" email (see the head of this file).  If the tag cannot be
+        // removed, the address is not taken: it would go nowhere.
+        const untag = await fetch(
+          `${KIT_BASE}/v4/tags/${env.KIT_TAG_BACK_ONLINE_TOLD}/subscribers?email_address=${encodeURIComponent(email)}`,
+          {
+            method: "DELETE",
+            headers: { Accept: "application/json", "X-Kit-Api-Key": env.KIT_API_KEY },
+            signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+          },
+        );
+        if (untag.status !== 204 && untag.status !== 404) return kitFault(untag.status);
       }
       const added = await call(`/v4/forms/${form}/subscribers`, { email_address: email });
       if (added.status === 200 || added.status === 201) return "check_your_email";

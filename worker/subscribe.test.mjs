@@ -13,14 +13,15 @@ function limiter(allow = true) {
   return { keys: [], async limit({ key }) { this.keys.push(key); return { success: allow }; } };
 }
 
-// kit: list of statuses for successive calls, or a function (n) => Response | throws.
+// kit: list of statuses for successive calls, or a function (n, url) => Response | throws.
 function fakeFetch() {
   return async (url, init) => {
     const n = calls.length;
     calls.push({ url: String(url), init, body: init && init.body ? JSON.parse(init.body) : null });
-    if (typeof kit === "function") return kit(n);
+    if (typeof kit === "function") return kit(n, String(url));
     const status = kit[n] ?? 500;
-    return new Response(JSON.stringify({ errors: ["PROVIDER_DETAIL secret-ish text"] }), { status });
+    // 204 carries no body (a Response with one would throw).
+    return new Response(status === 204 ? null : JSON.stringify({ errors: ["PROVIDER_DETAIL secret-ish text"] }), { status });
   };
 }
 
@@ -46,6 +47,7 @@ beforeEach(() => {
     KIT_API_KEY: KEY,
     KIT_FORM_UPDATES: "1111",
     KIT_FORM_BACK_ONLINE: "2222",
+    KIT_TAG_BACK_ONLINE_TOLD: "3333",
     SUBSCRIBE_LIMITER: limiter(true),
   };
   realFetch = globalThis.fetch;
@@ -68,9 +70,75 @@ test("sign-up: subscriber created inactive, then added to the list's form; 202 c
 });
 
 test("the back_online list goes to its own form", async () => {
+  kit = [201, 204, 201];
   const r = await handleSubscribe(post({ email: "reader@example.org", list: "back_online" }), env);
   assert.equal(r.status, 202);
-  assert.equal(calls[1].url, KIT_BASE + "/v4/forms/2222/subscribers");
+  assert.equal(calls[2].url, KIT_BASE + "/v4/forms/2222/subscribers");
+});
+
+// --- Off the list after the "it is back" email, and back on it by signing up again (ruling 5009ec68b3f5cd8a).
+
+const UNTAG = (email) => `${KIT_BASE}/v4/tags/3333/subscribers?email_address=${encodeURIComponent(email)}`;
+
+test("told tag: a back_online sign-up removes the told tag by address, by DELETE, before the form add", async () => {
+  kit = [201, 204, 201];
+  const r = await handleSubscribe(post({ email: " a+b@example.org ", list: "back_online" }), env);
+  assert.equal(r.status, 202);
+  assert.deepEqual(await json(r), { status: "check_your_email" });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, KIT_BASE + "/v4/subscribers");
+  assert.equal(calls[1].url, UNTAG("a+b@example.org"));
+  assert.ok(calls[1].url.endsWith("email_address=a%2Bb%40example.org"));
+  assert.equal(calls[1].init.method, "DELETE");
+  assert.equal(calls[1].init.body, undefined);
+  assert.equal(calls[1].init.headers["X-Kit-Api-Key"], KEY);
+  assert.equal("Authorization" in calls[1].init.headers, false);
+  assert.equal(calls[2].url, KIT_BASE + "/v4/forms/2222/subscribers");
+});
+
+test("told tag: 404 from the removal (not tagged) still signs up", async () => {
+  kit = [201, 404, 201];
+  const r = await handleSubscribe(post({ email: "reader@example.org", list: "back_online" }), env);
+  assert.equal(r.status, 202);
+  assert.equal(calls.length, 3);
+});
+
+test("told tag: a removal Kit refuses or cannot do takes no address, adds nothing to the form", async () => {
+  const cases = [
+    [[201, 401], 503, "not_configured"],
+    [[201, 403], 503, "not_configured"],
+    [[201, 422], 503, "not_configured"],
+    [[201, 429], 429, "slow_down"],
+    [[201, 500], 503, "unavailable"],
+    [[201, 200], 503, "unavailable"],
+  ];
+  for (const [statuses, http, word] of cases) {
+    calls = [];
+    kit = statuses;
+    const r = await handleSubscribe(post({ email: "reader@example.org", list: "back_online" }), env);
+    const text = await r.text();
+    assert.equal(r.status, http, statuses.join(","));
+    assert.deepEqual(JSON.parse(text), { status: word }, statuses.join(","));
+    assert.equal(text.includes("PROVIDER_DETAIL"), false);
+    assert.equal(calls.length, 2, "no form add after a failed removal");
+  }
+});
+
+test("told tag: the updates list never touches it, and does not need it set", async () => {
+  const r = await handleSubscribe(post({ email: "reader@example.org", list: "updates" }), { ...env, KIT_TAG_BACK_ONLINE_TOLD: undefined });
+  assert.equal(r.status, 202);
+  assert.equal(calls.length, 2);
+  assert.equal(calls.some((c) => c.url.includes("/v4/tags")), false);
+});
+
+test("told tag: back_online without a usable tag setting is not_configured, with no call", async () => {
+  for (const m of [{ KIT_TAG_BACK_ONLINE_TOLD: undefined }, { KIT_TAG_BACK_ONLINE_TOLD: "" }, { KIT_TAG_BACK_ONLINE_TOLD: "33/../x" }]) {
+    calls = [];
+    const r = await handleSubscribe(post({ email: "reader@example.org", list: "back_online" }), { ...env, ...m });
+    assert.equal(r.status, 503, JSON.stringify(m));
+    assert.deepEqual(await json(r), { status: "not_configured" });
+    assert.equal(calls.length, 0);
+  }
 });
 
 test("the key is sent only in X-Kit-Api-Key, never as Authorization, never in a reply", async () => {
@@ -195,8 +263,12 @@ test("PUT or DELETE: 405, no call", async () => {
 function ask(list) {
   return new Request(`https://site.example/api/updates/subscribe?list=${encodeURIComponent(list)}`);
 }
-function forms(list, status = 200) {
-  return () => new Response(JSON.stringify({ forms: list, pagination: { has_next_page: false } }), { status });
+// Answers GET /v4/forms with `list`, and GET /v4/tags with `tagList` (the told tag 3333 by default).
+function forms(list, status = 200, tagList = [{ id: 3333, name: "back_online_told" }], tagStatus = 200) {
+  return (n, url) =>
+    url.includes("/v4/tags")
+      ? new Response(JSON.stringify({ tags: tagList, pagination: { has_next_page: false } }), { status: tagStatus })
+      : new Response(JSON.stringify({ forms: list, pagination: { has_next_page: false } }), { status });
 }
 const FORM = (id, archived = false) => ({ id, name: "x", type: "embed", archived });
 
@@ -205,11 +277,35 @@ test("open only when every setting is present and Kit lists the form as active",
   const r = await handleSubscribe(ask("back_online"), env, 1000);
   assert.equal(r.status, 200);
   assert.deepEqual(await json(r), { status: "open" });
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   assert.equal(calls[0].url, `${KIT_BASE}/v4/forms?status=active&per_page=1000`);
-  assert.equal((calls[0].init.method || "GET").toUpperCase(), "GET");
-  assert.equal(calls[0].init.headers["X-Kit-Api-Key"], KEY);
-  assert.equal("Authorization" in calls[0].init.headers, false);
+  assert.equal(calls[1].url, `${KIT_BASE}/v4/tags?per_page=1000`);
+  for (const c of calls) {
+    assert.equal((c.init.method || "GET").toUpperCase(), "GET");
+    assert.equal(c.init.headers["X-Kit-Api-Key"], KEY);
+    assert.equal("Authorization" in c.init.headers, false);
+  }
+});
+
+test("told tag: back_online is closed unless Kit lists the told tag", async () => {
+  const cases = [
+    ["tag not listed", forms([FORM(2222)], 200, [{ id: 9, name: "x" }])],
+    ["id only as a prefix", forms([FORM(2222)], 200, [{ id: 33330, name: "x" }])],
+    ["no tags field", (n, url) => new Response(url.includes("/v4/tags") ? "{}" : JSON.stringify({ forms: [FORM(2222)] }), { status: 200 })],
+    ["tags not JSON", (n, url) => new Response(url.includes("/v4/tags") ? "<html>PROVIDER_DETAIL</html>" : JSON.stringify({ forms: [FORM(2222)] }), { status: 200 })],
+    ["tags 401", forms([FORM(2222)], 200, [{ id: 3333 }], 401)],
+    ["tags 500", forms([FORM(2222)], 200, [{ id: 3333 }], 500)],
+    ["tags throws", (n, url) => { if (url.includes("/v4/tags")) throw new Error("PROVIDER_DETAIL"); return new Response(JSON.stringify({ forms: [FORM(2222)] })); }],
+  ];
+  for (const [name, k] of cases) {
+    forgetAvailability();
+    calls = [];
+    kit = k;
+    const text = await (await handleSubscribe(ask("back_online"), env, 1000)).text();
+    assert.deepEqual(JSON.parse(text), { status: "closed" }, name);
+    assert.equal(text.includes("PROVIDER_DETAIL"), false, name);
+    assert.equal(calls.length, 2, name);
+  }
 });
 
 test("closed with no Kit call when any setting is missing", async () => {
@@ -221,6 +317,9 @@ test("closed with no Kit call when any setting is missing", async () => {
     { KIT_FORM_BACK_ONLINE: undefined },
     { KIT_FORM_BACK_ONLINE: "" },
     { KIT_FORM_BACK_ONLINE: "22/../x" },
+    { KIT_TAG_BACK_ONLINE_TOLD: undefined },
+    { KIT_TAG_BACK_ONLINE_TOLD: "" },
+    { KIT_TAG_BACK_ONLINE_TOLD: "33/../x" },
     { SUBSCRIBE_LIMITER: undefined },
   ];
   kit = forms([FORM(2222)]);
@@ -263,6 +362,11 @@ test("each list is checked against its own form", async () => {
   kit = forms([FORM(1111)]);
   assert.deepEqual(await json(await handleSubscribe(ask("updates"), env, 1000)), { status: "open" });
   assert.deepEqual(await json(await handleSubscribe(ask("back_online"), env, 1000)), { status: "closed" });
+  forgetAvailability();
+  calls = [];
+  const noTag = { ...env, KIT_TAG_BACK_ONLINE_TOLD: undefined };
+  assert.deepEqual(await json(await handleSubscribe(ask("updates"), noTag, 1000)), { status: "open" }, "updates needs no tag");
+  assert.equal(calls.length, 1, "updates asks for forms only");
 });
 
 test("an unknown list: 400 invalid_request, no call", async () => {
@@ -280,17 +384,17 @@ test("the answer is kept: open for OPEN_KEEP_MS, closed for CLOSED_KEEP_MS, then
   kit = forms([FORM(2222)]);
   await handleSubscribe(ask("back_online"), env, 0);
   await handleSubscribe(ask("back_online"), env, OPEN_KEEP_MS - 1);
-  assert.equal(calls.length, 1, "kept while open");
+  assert.equal(calls.length, 2, "kept while open (forms and tags asked once)");
   kit = forms([]);
   const r = await handleSubscribe(ask("back_online"), env, OPEN_KEEP_MS);
   assert.deepEqual(await json(r), { status: "closed" }, "asked again after OPEN_KEEP_MS");
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   kit = forms([FORM(2222)]);
   await handleSubscribe(ask("back_online"), env, OPEN_KEEP_MS + CLOSED_KEEP_MS - 1);
-  assert.equal(calls.length, 2, "kept while closed");
+  assert.equal(calls.length, 3, "kept while closed");
   const again = await handleSubscribe(ask("back_online"), env, OPEN_KEEP_MS + CLOSED_KEEP_MS);
   assert.deepEqual(await json(again), { status: "open" });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 5);
   assert.ok(CLOSED_KEEP_MS < OPEN_KEEP_MS);
 });
 
