@@ -44,8 +44,8 @@ export const WHO_WE_ARE = {
 
     writeLead: 'Write to us.',
     writeBefore: 'Questions, corrections, or simply to say hello: ',
-    // An email address; null until Chris supplies it.
-    writeAddress: null as string | null,
+    // Supplied by Chris on 2026-12-20; it forwards to him.
+    writeAddress: 'cnogradi@goatyardarchive.org' as string | null,
     writeAddressPlaceholder: '[address, to follow]',
     writeAfter: '. I read every message myself.',
 
