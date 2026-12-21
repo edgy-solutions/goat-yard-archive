@@ -347,7 +347,7 @@ def test_each_minio_guard_can_fail():
         "minio.resources.requests.memory=16Gi",
         "minio.deploymentUpdate.type=RollingUpdate",
         "minio.users[0].accessKey=console",
-        "minio.users[0].secretKey=console123",
+        "minio.users[0].secretKey=test-only-not-a-credential",
         "minio.users[0].policy=consoleAdmin",
     ))
     docs = _docs(out)
