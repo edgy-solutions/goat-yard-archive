@@ -165,8 +165,6 @@ HOSTED_ROUTED += ("cost_recompute.py", "hebrew_aperture_frontier.py", "hebrew_fr
 # imported as).  score45_run posts to hebrew_frontier_or.URL with hebrew_frontier_or._key().
 HOSTED_ROUTED_VIA = {"score45_run.py": ("hebrew_frontier_or", "H")}
 # KEY_FROM_ROUTE_ONLY: item B's four, which must not read a key from the environment at all.
-# localizer45_run.py is NOT here: its own OpenRouter arm still reads H.KEY_ENV, which item B did
-# not name.  That is reported to Chris, and the scanner is proved on it below.
 KEY_FROM_ROUTE_ONLY = ("cost_recompute.py", "hebrew_aperture_frontier.py",
                        "hebrew_frontier_or.py", "score45_run.py")
 # escalation_tier.py, 2026-12-21 by Lane B, on Chris's word ("No tier run until every hosted caller
@@ -177,6 +175,11 @@ KEY_FROM_ROUTE_ONLY = ("cost_recompute.py", "hebrew_aperture_frontier.py",
 # population from the code rather than from these lists.
 HOSTED_ROUTED += ("escalation_tier.py",)
 KEY_FROM_ROUTE_ONLY += ("escalation_tier.py",)
+# localizer45_run.py, 2026-12-21 by Lane B, same ruling.  Its OpenRouter arm read H.KEY_ENV (the
+# one real read the env-key scanner was proved on); it now takes H._key(), and its unlocked
+# --send, whose Anthropic arm went outside hosted_route, refuses before any key is read
+# (t_the_unlocked_localizer_send_is_closed).
+KEY_FROM_ROUTE_ONLY += ("localizer45_run.py",)
 # SOCKET_BLOCKING_TESTS: tests that import socket only to REPLACE its egress primitives, so that a
 # send is recorded and refused.  Asserted by the assignment to socket.socket.connect.
 SOCKET_BLOCKING_TESTS = ("test_endpoint_in_request_path.py", "test_localizer45_tiersend.py")
@@ -805,6 +808,40 @@ def hosted_hosts(src):
     return sorted(set(h.lower() for h in HOSTED_URL.findall(code_only(src))))
 
 
+def _unlocked_send_refusals(src):
+    """Each `if a.send:` block whose first non-print statement is `return 2`, by ast."""
+    found, total = 0, 0
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "a.send":
+            total += 1
+            body = [b for b in node.body
+                    if not (isinstance(b, ast.Expr) and isinstance(b.value, ast.Call)
+                            and ast.unparse(b.value.func) == "print")]
+            if body and isinstance(body[0], ast.Return) and ast.unparse(body[0]) == "return 2":
+                found += 1
+    return found, total
+
+
+def t_the_unlocked_localizer_send_is_closed():
+    """localizer45_run's --send without --lock refuses before any key is read.
+
+    Added 2026-12-21 (ruling 5c043ca76d1b7fb9, "No tier run until every hosted caller goes
+    through the guard's route").  Its Anthropic arm read its own key file and checked its own
+    allow-list, outside hosted_route.  The file is HOSTED_ROUTED because its tier path calls
+    hosted_route, so the file-level census could not see this path: the check is on the path.
+    STATIC: it reads the code, it does not run the send.  It proves itself on a refusing and a
+    non-refusing sample first.
+    """
+    shut = "def m(a):\n    if a.send:\n        print('REFUSED')\n        return 2\n"
+    open_ = "def m(a):\n    if a.send:\n        key = read_anthropic_key()\n        return 2\n"
+    assert _unlocked_send_refusals(shut) == (1, 1), _unlocked_send_refusals(shut)
+    assert _unlocked_send_refusals(open_) == (0, 1), _unlocked_send_refusals(open_)
+    found, total = _unlocked_send_refusals(read("localizer45_run.py"))
+    assert total == 1, "expected one `if a.send:` in localizer45_run.py, found %d" % total
+    assert found == 1, "localizer45_run.py's unlocked --send no longer refuses first"
+    return "the one `if a.send:` block refuses (return 2) before any other statement"
+
+
 def t_every_file_naming_a_hosted_host_is_routed():
     """Chris, 2026-12-21: "No tier run until every hosted caller goes through the guard's route.
     Fix the one that does not, with a test that fails if a new caller bypasses it."
@@ -1207,9 +1244,10 @@ def _env_key_reads(src):
 def t_the_env_key_scanner_can_see_a_key_read():
     """The KEY_FROM_ROUTE_ONLY property is a scan that finds nothing, so the scan is proved.
 
-    Bait in every spelling it claims to see, a key-file path it must not see, and the one real
-    instance in this directory: localizer45_run.py still reads H.KEY_ENV.  A scanner that
-    misses that file passes on nothing.  (RULING d9e5cff1 item B.)
+    Bait in every spelling it claims to see, and a key-file path it must not see.  (RULING
+    d9e5cff1 item B.)  Until 2026-12-21 it was also proved on one real read, localizer45_run.py's
+    os.environ.get(H.KEY_ENV); that read is gone (ruling 5c043ca76d1b7fb9), so the positive arm
+    is now the bait alone, plus the verbatim old line, which must still be seen.
     """
     bait = ("import os\n"
             "a = os.getenv(KEY_ENV)\n"
@@ -1223,10 +1261,15 @@ def t_the_env_key_scanner_can_see_a_key_read():
                  "b = os.environ.get(cfg['key_file_env'])\n"
                  "c = os.environ['GYA_ANTHROPIC_KEY_FILE']\n")
     assert _env_key_reads(path_only) == [], _env_key_reads(path_only)
+    old = ("import os\n"
+           "def f():\n"
+           "    key = os.environ.get(H.KEY_ENV)\n"
+           "    return key\n")
+    assert len(_env_key_reads(old)) == 1, "the scanner does not see localizer45_run's old read"
     real = _env_key_reads(read("localizer45_run.py"))
-    assert real, "the scanner does not see localizer45_run.py's known read of H.KEY_ENV"
-    return ("4 bait reads seen, 3 key-file paths not; sees %d real read(s) in "
-            "localizer45_run.py (outside item B)" % len(real))
+    assert real == [], "localizer45_run.py reads a key from the environment again: %s" % real
+    return ("4 bait reads seen, 3 key-file paths not, the old localizer line seen; "
+            "localizer45_run.py now reads none")
 
 
 def t_the_hosted_routes_refuse_closed_hardware_when_actually_called():
@@ -1317,6 +1360,7 @@ CHECKS = (
     t_the_env_key_scanner_can_see_a_key_read,
     t_every_declared_class_has_its_property,
     t_every_file_naming_a_hosted_host_is_routed,
+    t_the_unlocked_localizer_send_is_closed,
     t_the_hosted_routes_refuse_closed_hardware_when_actually_called,
     t_endpoint_label_derives_the_letter_from_the_address_and_only_that_way,
     t_every_entry_point_refuses_a_missing_endpoint_when_actually_called,

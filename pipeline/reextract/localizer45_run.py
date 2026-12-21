@@ -3969,6 +3969,16 @@ def main():
         return 0
 
     if a.send:
+        # CLOSED 2026-12-21, Lane B.  Chris, ruling 5c043ca76d1b7fb9: "No tier run until every
+        # hosted caller goes through the guard's route."  This send (the 45 pass, no --lock) has
+        # an Anthropic arm that reads its own key file and checks its own allow-list, outside the
+        # guard's hosted_route; routing it would mean choosing an approval record for the run,
+        # which is Chris's to name.  So it refuses before any key is read.  The tier path
+        # (--send --lock) is routed and is unchanged.
+        print("REFUSED: --send without --lock is closed: its Anthropic arm goes outside the "
+              "guard's hosted_route (ruling 5c043ca76d1b7fb9).  Reopening it needs a route and an "
+              "approval record named by Chris.  The tier path, --send --lock, is routed.")
+        return 2
         chk(a.expect_checks is not None,
             "--send needs --expect-checks N, the count a free --dry-run pinned.  A header-scoped "
             "guard must never be discovered by spending.")
@@ -3979,8 +3989,17 @@ def main():
             chk(a.expect_payload_digest == facts["payload_identity"],
                 "payload identity %s, pinned %s" % (facts["payload_identity"],
                                                     a.expect_payload_digest))
-        key = os.environ.get(H.KEY_ENV)
-        chk(bool(key), "%s is not set" % H.KEY_ENV)
+        # The OpenRouter arm's key comes only from the pinned guard's hosted route, through
+        # hebrew_frontier_or._key(), as score45_run's does; never from the environment.  Chris,
+        # ruling 5c043ca76d1b7fb9: "No tier run until every hosted caller goes through the
+        # guard's route."  One chk, as before, so the pinned pre-call count does not move.
+        try:
+            key = H._key()
+        except Exception as e:
+            key, _okerr = "", "the hosted route refused (%s): %s" % (type(e).__name__, e)
+        else:
+            _okerr = ""
+        chk(bool(key), _okerr or "no OpenRouter key from the guard's route")
         try:
             akey = read_anthropic_key()
         except KeyFileError as e:
@@ -4008,8 +4027,7 @@ def main():
         srv, stub_url = start_stub(a.stub_scenario, table, payloads)
         key = "stub-not-a-key"
         keys = {"messages": key, "chat": key}
-        chk(H.KEY_ENV not in os.environ or os.environ.get(H.KEY_ENV) != key,
-            "the stub is using the real key's name")
+        chk(not H._ROUTE, "the stub run was granted the real hosted route")
         print("  stub            %s, scenario %s, %d scripted replies"
               % (stub_url, a.stub_scenario, len(table)))
         for sid, arm, why in notes:
