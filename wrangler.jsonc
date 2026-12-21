@@ -19,7 +19,8 @@
     "HEALTH_SEARCH_EXPECT": "\"Genesis-Numbers\"",
     "HEALTH_SCAN_PATH": "/scans/vol1_page100_image1.png",
     // The daily real search (Chris, ruling 5009ec68b3f5cd8a): one POST /api/search a day with this fixed question,
-    // in the 7:55 am Central round; one hosted call. Empty turns the daily search off. Not signed in: see the PR.
+    // in the 7:55 am Central round; one hosted call. Empty turns the daily search off. It is an ordinary anonymous
+    // search, one of the ten a day (ruling e1c14f877cd83a97).
     "HEALTH_DAILY_SEARCH_QUERY": "Why did God rest on the seventh day?"
   },
   // Every 5 minutes. A hand-run `versions deploy` does not apply this; see PR "How this reaches visitors".

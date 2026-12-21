@@ -10,6 +10,7 @@ import {
   checkPart, step, notice, told, fresh, line, dailyLine, central, when, duration, runRound,
   DOWN_AFTER, REMIND_MS, PARTS, KIT_BASE, backOnlineCount, backLine,
   answerFailure, dailySearch, searchDue, searchRecord, searchLine, searchDaily, DAILY_SEARCH_AT, SEARCH_TIMEOUT_MS,
+  readKey, keyLevel, keyRecord, keyNotice, keyLine, keyDaily, KEY_WARN_PCT, AGE_MAX_S, resultAge,
 } from "./health.js";
 import worker from "../worker.js";
 
@@ -701,4 +702,133 @@ test("wrangler.jsonc: the daily search's question is set, and is a question, not
   assert.equal(typeof q, "string");
   assert.ok(q.trim().length > 10, q);
   assert.ok(!/\d/.test(q), "no chapter or verse numbers: a bare reference takes another path in the backend");
+});
+
+// ---- The signed-in key's use (Chris, ruling e1c14f877cd83a97, item 2: "the monitor reports the signed-in key's
+// usage and warns at 80 percent, built into #19's switch to the search health check") ----
+
+// The search health check's reply as Lane A1 gave it for 0.3.5 (#8), with the signed-in key as given.
+const healthReply = (key, extra = {}, status = 200) => () => new Response(JSON.stringify({
+  status: status === 200 ? "search ok" : "error", stage: "ok", results: 3, took_ms: 812, age_s: 12.5, ...extra,
+  detail: "SECRET reply text",
+  answer: { last: "ok", age_s: 412.3, last_ok_age_s: 412.3, last_failed_age_s: null },
+  openrouter: { keys: { signed_in: key, anonymous: { state: "no_limit", used_pct: null, reset: "never", warn: false } },
+                warn: !!(key && key.warn), age_s: 95.0 },
+}), { status });
+const keyAt = (pct, state = "ok", warn = pct !== null && pct >= 80) => ({ state, used_pct: pct, reset: "monthly", warn, note: "SECRET key text" });
+const withKey = (key, extra, status) => ({ search: healthReply(key, extra, status), scans: "ok" });
+
+test("search check: a stored result AGE_MAX_S old or more fails; younger passes; a reply without age_s is not judged by age", async () => {
+  assert.equal(AGE_MAX_S, 300);
+  const run = (extra) => checkPart("search", env, fetcher(withKey(keyAt(10), extra)), at(0));
+  assert.equal((await run({ age_s: 299.9 })).ok, true);
+  assert.deepEqual(await run({ age_s: 300 }), { ok: false, detail: "it answered with a stored result 300 s old (the limit is 300 s)", key: { state: "ok", used_pct: 10, warn: false } });
+  assert.equal((await run({ age_s: 4000.7 })).detail, "it answered with a stored result 4000 s old (the limit is 300 s)");
+  assert.equal((await run({ age_s: "999" })).ok, true, "only a number is an age");
+  assert.equal((await checkPart("search", env, fetcher(ok), at(0))).ok, true, "no age_s: not judged");
+  assert.equal(resultAge('{"answer":{"age_s":999}}'), null, "only the top-level age_s is the check's own");
+});
+
+test("key: read only from the fixed shape; anything else is no reading", () => {
+  const body = (k) => JSON.stringify({ openrouter: { keys: { signed_in: k } } });
+  assert.deepEqual(readKey(body(keyAt(41.2))), { state: "ok", used_pct: 41.2, warn: false });
+  assert.deepEqual(readKey(body({ state: "ok", used_pct: 85, warn: true, note: "SECRET text" })), { state: "ok", used_pct: 85, warn: true });
+  assert.deepEqual(readKey(body({ state: "no_limit", used_pct: null, warn: false })), { state: "no_limit", used_pct: null, warn: false });
+  assert.deepEqual(readKey(body({ state: "ok", used_pct: "85", warn: "true" })), { state: "ok", used_pct: null, warn: false });
+  assert.deepEqual(readKey(body({ state: "ok", used_pct: -1, warn: false })), { state: "ok", used_pct: null, warn: false });
+  for (const bad of [body({ state: "melted", used_pct: 10 }), body(null), body([1]), JSON.stringify({ openrouter: { keys: [] } }),
+                     JSON.stringify({ status: "ok" }), '{"genesis":', "", '[{"name":"Genesis-Numbers"}]'])
+    assert.equal(readKey(bad), null, bad);
+});
+
+test("key: the level: refused; warn at 80% or more, or when the API flags it; ok; unknown when its use cannot be read", () => {
+  assert.equal(KEY_WARN_PCT, 80);
+  const lv = (state, used_pct, warn = false) => keyLevel({ state, used_pct, warn });
+  assert.equal(lv("ok", 79.99), "ok");
+  assert.equal(lv("ok", 80), "warn");
+  assert.equal(lv("ok", 100), "warn");
+  assert.equal(lv("ok", 12, true), "warn");
+  assert.equal(lv("ok", null), "ok");
+  assert.equal(lv("no_limit", null), "ok");
+  assert.equal(lv("refused", 99, true), "refused");
+  for (const s of ["not_configured", "unreachable", "bad_reply"]) assert.equal(lv(s, null), "unknown", s);
+});
+
+test("key round timeline: quiet while under 80%; warned once; cleared; refused; an unreadable round changes nothing told; accepted again", async () => {
+  assert.deepEqual((await round(0, withKey(keyAt(41.2)))).posts, []);
+  assert.deepEqual((await round(5, withKey(keyAt(79.9)))).posts, []);
+  assert.deepEqual((await round(10, withKey(keyAt(82.4)))).posts,
+    ["KEY WARNING: the signed-in OpenRouter key is at 82% of its limit used, as of Sun, Dec 20, 9:10 PM CST (the warning is at 80%)."]);
+  assert.deepEqual((await round(15, withKey(keyAt(85)))).posts, [], "told once, not each round");
+  assert.deepEqual((await round(20, withKey(keyAt(79.9)))).posts,
+    ["KEY CLEARED: the signed-in key is under the warning again, at 79% of its limit used, as of Sun, Dec 20, 9:20 PM CST."]);
+  assert.deepEqual((await round(25, withKey(keyAt(null, "refused", false)))).posts,
+    ["KEY REFUSED: OpenRouter refuses the signed-in key, as of Sun, Dec 20, 9:25 PM CST. Searches that spend it cannot be answered."]);
+  assert.deepEqual((await round(30, withKey(keyAt(null, "unreachable", false)))).posts, [], "unknown: nothing told");
+  assert.deepEqual((await round(35, withKey(keyAt(null, "refused", false)))).posts, [], "still refused: told already");
+  assert.deepEqual((await round(40, withKey(keyAt(50)))).posts,
+    ["KEY CLEARED: the signed-in key is accepted again, at 50% of its limit used, as of Sun, Dec 20, 9:40 PM CST."]);
+  const rec = JSON.parse(env.FEEDBACK_DB.db.prepare("SELECT v FROM health_meta WHERE k = 'signed_in_key'").get().v);
+  assert.deepEqual([rec.level, rec.told, rec.used_pct, rec.at], ["ok", "ok", 50, at(40)]);
+  const sent = await healthReply(keyAt(82.4))().text();
+  assert.ok(sent.includes("SECRET reply text") && sent.includes("SECRET key text"), "the replies carry text that must not reach Slack");
+  assert.ok(!slack.posts.join("\n").includes("SECRET"));
+});
+
+test("key: the reading is taken from a failing search check's reply too, and a warning is told while search is failing", async () => {
+  const r = await round(0, withKey(keyAt(90), {}, 503));
+  assert.equal(r.r.results.search.ok, false);
+  assert.deepEqual(r.posts, ["KEY WARNING: the signed-in OpenRouter key is at 90% of its limit used, as of Sun, Dec 20, 9:00 PM CST (the warning is at 80%)."]);
+});
+
+test("key: a warning Slack refused is sent next round, once", async () => {
+  slack.ok = false;
+  assert.equal((await round(0, withKey(keyAt(81)))).posts.length, 1);
+  slack.ok = true;
+  assert.deepEqual((await round(5, withKey(keyAt(81)))).posts,
+    ["KEY WARNING: the signed-in OpenRouter key is at 81% of its limit used, as of Sun, Dec 20, 9:05 PM CST (the warning is at 80%)."]);
+  assert.deepEqual((await round(10, withKey(keyAt(81)))).posts, []);
+});
+
+test("key: before the switch (no reading ever) nothing is stored, told or added to the 8 am line", async () => {
+  for (let m = 0; m < 30; m += 5) assert.deepEqual((await round(m, ok)).posts, []);
+  assert.equal(env.FEEDBACK_DB.db.prepare("SELECT v FROM health_meta WHERE k = 'signed_in_key'").get(), undefined);
+  assert.equal(keyDaily(null, at(0)), undefined);
+});
+
+test("key: the 8 am line gives its use; a warning, a refusal, an unread use or a stale reading is not all well", async () => {
+  const eight = new Date(Date.UTC(2026, 11, 21, 14, 0)).toISOString();
+  await runRound(env, fetcher(withKey(keyAt(41.2))), eight);
+  assert.deepEqual(slack.posts, ["Daily site check: all well. Last 24 hours: Search: 1 checks, 0 failed; Page scans: 1 checks, 0 failed. Signed-in key: 41% of its limit used."]);
+  const rec = (o) => ({ state: "ok", used_pct: 10, warn: false, level: "ok", told: "ok", at: eight, ...o });
+  assert.deepEqual(keyDaily(rec({ used_pct: 83.5, warn: true, level: "warn" }), eight), { ok: false, text: "Signed-in key: 83% of its limit used, at or over the 80% warning." });
+  assert.deepEqual(keyDaily(rec({ used_pct: null, warn: true, level: "warn" }), eight), { ok: false, text: "Signed-in key: flagged by the API, no figure given, at or over the 80% warning." });
+  assert.deepEqual(keyDaily(rec({ state: "refused", level: "refused" }), eight), { ok: false, text: "Signed-in key: REFUSED by OpenRouter." });
+  assert.deepEqual(keyDaily(rec({ state: "unreachable", used_pct: null, level: "unknown" }), eight), { ok: false, text: "Signed-in key: its use could not be read (OpenRouter did not answer the API)." });
+  assert.deepEqual(keyDaily(rec({ state: "not_configured", used_pct: null, level: "unknown" }), eight), { ok: false, text: "Signed-in key: not set on the API." });
+  assert.deepEqual(keyDaily(rec({ state: "no_limit", used_pct: null }), eight), { ok: true, text: "Signed-in key: no limit is set on it, so there is nothing to warn against." });
+  assert.deepEqual(keyDaily(rec({ used_pct: null }), eight), { ok: true, text: "Signed-in key: working; the API gave no figure for its use." });
+  const old = new Date(Date.parse(eight) - 24 * 3600000 - 60000).toISOString();
+  assert.deepEqual(keyDaily(rec({ at: old }), eight), { ok: false, text: "Signed-in key: no reading since Sun, Dec 20, 7:59 AM CST." });
+  assert.deepEqual(keyDaily(rec({ at: new Date(Date.parse(eight) - 24 * 3600000).toISOString() }), eight).ok, true, "exactly 24 hours is still a reading");
+  const st = { search: fresh(), scans: fresh() }, c = { search: { checks: 1, failed: 0 }, scans: { checks: 1, failed: 0 } };
+  assert.match(dailyLine(st, c, undefined, keyDaily(rec({ used_pct: 90, level: "warn" }), eight)), /^Daily site check: NOT all well\. .* Signed-in key: 90% of its limit used, at or over the 80% warning\.$/);
+});
+
+test("key: after the switch, readings that stop are said in the 8 am line with since when", async () => {
+  await round(0, withKey(keyAt(30)));                          // Sun 9:00 PM CST: the last reading
+  const nextNext8 = new Date(Date.UTC(2026, 11, 22, 14, 0)).toISOString();   // Tue 8 am CST, over 24 h later
+  await runRound(env, fetcher(ok), nextNext8);
+  assert.match(slack.posts.at(-1), /^Daily site check: NOT all well\. .* Signed-in key: no reading since Sun, Dec 20, 9:00 PM CST\.$/);
+});
+
+test("key: pure parts: the record keeps what was told; the notice follows the level", () => {
+  const r1 = keyRecord(null, { state: "ok", used_pct: 85, warn: true }, at(0));
+  assert.deepEqual(r1, { state: "ok", used_pct: 85, warn: true, level: "warn", at: at(0), told: "ok", told_at: null });
+  assert.equal(keyNotice(r1), "warn");
+  const r2 = keyRecord({ ...r1, told: "warn", told_at: at(0) }, null, at(5));
+  assert.deepEqual([r2.told, r2.at, keyNotice(r2)], ["warn", at(0), null]);
+  assert.equal(keyRecord(null, null, at(0)), null);
+  assert.equal(keyNotice(keyRecord(null, { state: "unreachable", used_pct: null, warn: false }, at(0))), null);
+  assert.equal(keyLine("nothing", r1, at(0)), "");
 });

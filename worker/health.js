@@ -35,15 +35,27 @@
 //
 // The daily real search (Chris, ruling 5009ec68b3f5cd8a: "Build the daily real search: once a day at a
 // fixed hour, through the site check, spending the signed-in key, one hosted call. Its failure is reported in
-// #gya-diagnostics like any other."). Once a day, in the 7:55 am Central round, one POST /api/search with the
-// fixed question, through the same fetch handler as the other checks, so its result is in the 8 am line. The day
-// is claimed in D1 before the call, by a write that only one round can win, so a day has at most one call and a
-// failed call is never retried. If the 7:55 round does not run, the next round before 9 am makes the day's call;
+// #gya-diagnostics like any other."; which key it spends is settled by ruling e1c14f877cd83a97, below).
+// Once a day, in the 7:55 am Central round, one POST /api/search with the fixed question, through the same
+// fetch handler as the other checks, so its result is in the 8 am line. The day is claimed
+// in D1 before the call, by a write that only one round can win, so a day has at most one call and a failed call
+// is never retried. If the 7:55 round does not run, the next round before 9 am makes the day's call;
 // after 9 am a day without a call stays without one, and the 8 am line says so. A failure is told at once (one
 // call a day, so there is no second round to wait for); while it keeps failing each day's failure is told; the
 // first good day after a failure is told as recovered. A Slack post that fails is tried again next round.
-// What it cannot do: the request is not signed in. The backend chooses the key by whether the request is signed
-// in, so this spends whichever key it gives a visitor who is not signed in (see the PR).
+// It is an ordinary anonymous search (Chris, ruling e1c14f877cd83a97, item 1: "It runs as an ordinary
+// anonymous search, once a day, using one of the ten daily anonymous searches. No new secret and no new
+// route."): it carries no sign-in, so the backend spends the key it gives any visitor who is not signed in.
+//
+// The signed-in key's use (Chris, ruling e1c14f877cd83a97, item 2: "the monitor reports the signed-in key's
+// usage and warns at 80 percent, built into #19's switch to the search health check"). The search health check
+// (#8, from 0.3.5) carries openrouter.keys.signed_in: { state, used_pct, warn }, read from OpenRouter by the API
+// (Lane A1). Each round that the check's reply carries it, it is stored. Slack hears when the key reaches
+// KEY_WARN_PCT (or the check flags it), when OpenRouter refuses the key, and when either clears; the 8 am line
+// gives its use. Until the switch the check in use (/api/books) carries no such reading, and this says nothing.
+// After the switch, if the readings stop, the 8 am line says since when. Only the fixed fields above are read;
+// no text from the reply reaches Slack. The search health check's own result must also be fresh: a reply whose
+// age_s is AGE_MAX_S or more fails the check (Lane A1: the API serves a stored result for up to 240 s).
 
 export const PARTS = ["search", "scans"];
 export const NAMES = { search: "Search", scans: "Page scans" };
@@ -142,6 +154,91 @@ const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const JPEG = [0xff, 0xd8, 0xff];
 const starts = (b, sig) => sig.every((x, i) => b[i] === x);
 
+const parse = (body) => { try { return JSON.parse(body); } catch { return null; } };
+const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+
+// The search health check serves a stored result for up to 240 s (Lane A1); a result this old or older means
+// the API is not running new checks, so the check fails. A reply without a top-level numeric age_s (the interim
+// /api/books) is not judged by age.
+export const AGE_MAX_S = 300;
+export function resultAge(body) {
+  const j = parse(body);
+  return isObj(j) && typeof j.age_s === "number" && Number.isFinite(j.age_s) ? j.age_s : null;
+}
+
+// ---- The signed-in key's use (ruling e1c14f877cd83a97, item 2) ----
+
+export const KEY_WARN_PCT = 80;
+// The fixed states the API gives a key (Lane A1, #8). Any other value is not read.
+const KEY_STATES = new Set(["ok", "no_limit", "not_configured", "refused", "unreachable", "bad_reply"]);
+const KEY_STATE_WORDS = {
+  not_configured: "not set on the API",
+  unreachable: "its use could not be read (OpenRouter did not answer the API)",
+  bad_reply: "its use could not be read (OpenRouter's reply to the API was not understood)",
+};
+
+// openrouter.keys.signed_in from the check's reply, or null when the reply has none in the fixed shape.
+export function readKey(body) {
+  const j = parse(body);
+  const k = isObj(j) && isObj(j.openrouter) && isObj(j.openrouter.keys) ? j.openrouter.keys.signed_in : null;
+  if (!isObj(k) || !KEY_STATES.has(k.state)) return null;
+  const pct = typeof k.used_pct === "number" && Number.isFinite(k.used_pct) && k.used_pct >= 0 ? k.used_pct : null;
+  return { state: k.state, used_pct: pct, warn: k.warn === true };
+}
+
+// What Slack is told about: "refused", "warn" (at KEY_WARN_PCT or more, or flagged by the API), "ok", or
+// "unknown" (its use could not be read; said in the 8 am line only). Pure.
+export function keyLevel(r) {
+  if (r.state === "refused") return "refused";
+  if (r.warn || (r.used_pct !== null && r.used_pct >= KEY_WARN_PCT)) return "warn";
+  if (r.state === "ok" || r.state === "no_limit") return "ok";
+  return "unknown";
+}
+
+const pctText = (p) => `${Math.floor(p)}%`;   // floor: 79.9 shows as 79%, never as a false 80%
+
+// The stored record after one round's reading (or none). Pure. told: the level Slack last heard of.
+export function keyRecord(prev, reading, nowIso) {
+  const told = prev && prev.told ? prev.told : "ok";
+  if (!reading) return prev ? { ...prev, told } : null;
+  return { ...reading, level: keyLevel(reading), at: nowIso, told, told_at: prev ? prev.told_at || null : null };
+}
+
+// What Slack should hear now, or null. A level of "unknown" changes nothing that was told. Pure.
+export function keyNotice(rec) {
+  if (!rec || rec.level === "unknown" || rec.level === rec.told) return null;
+  if (rec.level === "ok" && rec.told === "ok") return null;
+  return rec.level === "ok" ? "cleared" : rec.level;
+}
+
+export function keyLine(kind, rec, nowIso) {
+  const used = rec.used_pct !== null ? `${pctText(rec.used_pct)} of its limit used` : "no figure given";
+  if (kind === "warn")
+    return `KEY WARNING: the signed-in OpenRouter key is at ${used}, as of ${when(nowIso)} ` +
+      `(the warning is at ${KEY_WARN_PCT}%).`;
+  if (kind === "refused")
+    return `KEY REFUSED: OpenRouter refuses the signed-in key, as of ${when(nowIso)}. Searches that spend it cannot be answered.`;
+  if (kind === "cleared")
+    return `KEY CLEARED: the signed-in key is ${rec.told === "refused" ? "accepted again" : "under the warning again"}, ` +
+      `at ${used}, as of ${when(nowIso)}.`;
+  return "";
+}
+
+// The key's part of the 8 am line: { ok, text }, or undefined when no reading has ever been stored (the check in
+// use does not carry one). Pure.
+export function keyDaily(rec, nowIso) {
+  if (!rec || !rec.at) return undefined;
+  if (Date.parse(nowIso) - Date.parse(rec.at) > 24 * 60 * 60 * 1000)
+    return { ok: false, text: `Signed-in key: no reading since ${when(rec.at)}.` };
+  if (rec.level === "refused") return { ok: false, text: "Signed-in key: REFUSED by OpenRouter." };
+  if (rec.level === "warn")
+    return { ok: false, text: `Signed-in key: ${rec.used_pct !== null ? pctText(rec.used_pct) + " of its limit used" : "flagged by the API, no figure given"}, at or over the ${KEY_WARN_PCT}% warning.` };
+  if (rec.level === "unknown") return { ok: false, text: `Signed-in key: ${KEY_STATE_WORDS[rec.state]}.` };
+  if (rec.state === "no_limit") return { ok: true, text: "Signed-in key: no limit is set on it, so there is nothing to warn against." };
+  if (rec.used_pct === null) return { ok: true, text: "Signed-in key: working; the API gave no figure for its use." };
+  return { ok: true, text: `Signed-in key: ${pctText(rec.used_pct)} of its limit used.` };
+}
+
 // fetcher(request) answers as the Worker does; it is the Worker's own fetch handler in production.
 export async function checkPart(part, env, fetcher, nowIso, ms = TIMEOUT_MS) {
   const origin = env.SITE_ORIGIN;
@@ -159,9 +256,14 @@ export async function checkPart(part, env, fetcher, nowIso, ms = TIMEOUT_MS) {
     const res = await Promise.race([fetcher(new Request(url, { headers })), t.p]);
     if (part === "search") {
       const body = new TextDecoder().decode(await Promise.race([firstBytes(res, BODY_MAX), t.p]));
-      if (res.status !== 200) return { ok: false, detail: searchFailure(res.status, body) };
+      const key = readKey(body);
+      if (res.status !== 200) return { ok: false, detail: searchFailure(res.status, body), key };
       const expect = env.HEALTH_SEARCH_EXPECT || "";
-      if (expect && !body.includes(expect)) return { ok: false, detail: "it answered 200 but without the expected text" };
+      if (expect && !body.includes(expect)) return { ok: false, detail: "it answered 200 but without the expected text", key };
+      const age = resultAge(body);
+      if (age !== null && age >= AGE_MAX_S)
+        return { ok: false, detail: `it answered with a stored result ${Math.floor(age)} s old (the limit is ${AGE_MAX_S} s)`, key };
+      return { ok: true, detail: null, ms: Date.now() - start, key };
     } else {
       if (res.status !== 200 && res.status !== 206) return { ok: false, detail: `it answered ${res.status} instead of the picture` };
       const b = await Promise.race([firstBytes(res, 16), t.p]);
@@ -227,13 +329,14 @@ export function line(part, kind, s, nowIso) {
 }
 
 // search: the daily search's part, { text, ok }, or absent when there is no daily search.
-export function dailyLine(states, counts, search) {
+// key: the signed-in key's part, { text, ok }, or absent when no reading has been stored (keyDaily).
+export function dailyLine(states, counts, search, key) {
   const down = PARTS.filter((p) => states[p].status === "down");
-  const head = down.length === 0 && (!search || search.ok)
+  const head = down.length === 0 && (!search || search.ok) && (!key || key.ok)
     ? "Daily site check: all well."
     : ["Daily site check: NOT all well.", ...down.map((p) => `${NAMES[p]} down since ${when(states[p].failing_since)}.`)].join(" ");
   const tally = PARTS.map((p) => `${NAMES[p]}: ${counts[p].checks} checks, ${counts[p].failed} failed`).join("; ");
-  return `${head} Last 24 hours: ${tally}.` + (search ? ` ${search.text}` : "");
+  return `${head} Last 24 hours: ${tally}.` + (search ? ` ${search.text}` : "") + (key ? ` ${key.text}` : "");
 }
 
 // ---- Store (D1) ----
@@ -491,7 +594,18 @@ export async function runRound(env, fetcher, nowIso = new Date().toISOString()) 
     if (sent) for (const [p, k] of due) states[p] = told(states[p], k, nowIso);
   }
 
+  const keyPrev = await getJson(db, "signed_in_key");
+  let keyRec = keyRecord(keyPrev, results.search.key || null, nowIso);
+  const keyDue = keyNotice(keyRec);
+  let keyTold = null;
+  if (keyDue && (await postSlack(env, keyLine(keyDue, keyRec, nowIso)))) {
+    keyTold = keyDue;
+    keyRec = { ...keyRec, told: keyRec.level, told_at: nowIso };
+  }
+
   const writes = PARTS.map((p) => saveState(db, p, states[p]));
+  if (keyRec && (results.search.key || keyTold))
+    writes.push(db.prepare("INSERT OR REPLACE INTO health_meta (k, v) VALUES ('signed_in_key', ?1)").bind(JSON.stringify(keyRec)));
   for (const p of PARTS)
     writes.push(db.prepare("INSERT INTO health_rounds (at, part, ok, detail) VALUES (?1, ?2, ?3, ?4)")
       .bind(nowIso, p, results[p].ok ? 1 : 0, results[p].detail));
@@ -505,8 +619,8 @@ export async function runRound(env, fetcher, nowIso = new Date().toISOString()) 
   const c = central(nowIso);
   if (c.hour === DAILY_HOUR && (await getMeta(db, "daily_sent")) !== c.date) {
     const sd = searchEnabled(env) ? searchDaily(await getMeta(db, "daily_search_day"), search.rec, c.date) : undefined;
-    daily = await postSlack(env, dailyLine(states, await counts24(db, nowIso), sd));
+    daily = await postSlack(env, dailyLine(states, await counts24(db, nowIso), sd, keyDaily(keyRec, nowIso)));
     if (daily) await putMeta(db, "daily_sent", c.date);
   }
-  return { results, states, told: sent ? due : [], daily, search };
+  return { results, states, told: sent ? due : [], daily, search, key: { rec: keyRec, told: keyTold } };
 }
