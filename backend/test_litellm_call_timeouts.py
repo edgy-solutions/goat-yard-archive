@@ -182,6 +182,28 @@ def test_the_SUCCESS_path_still_returns_the_vector():
     assert srv.count == 1, srv.count
 
 
+def _page_timeout_ms(root):
+    """The page's search timeout in ms, read from the page's source: the second
+    argument of the one `controller.abort(), X)` in App.tsx. X is a literal, or a
+    name imported into App.tsx and defined once as `export const X = N` there."""
+    import re as _re
+    src = os.path.join(root, "frontend", "src")
+    with open(os.path.join(src, "App.tsx")) as f:
+        app = f.read()
+    args = _re.findall(r"controller\.abort\(\),\s*([A-Za-z_][A-Za-z0-9_]*|[0-9_]+)\)", app)
+    assert len(args) == 1, args
+    arg = args[0]
+    if arg[0].isdigit():
+        return int(arg.replace("_", ""))
+    imp = _re.findall(r"import\s*\{[^}]*\b%s\b[^}]*\}\s*from\s*'\./([A-Za-z0-9_]+)(?:\.tsx?)?'" % arg, app)
+    assert len(imp) == 1, (arg, imp)
+    with open(os.path.join(src, imp[0] + ".ts")) as f:
+        mod = f.read()
+    vals = _re.findall(r"export\s+const\s+%s\s*=\s*([0-9_]+)\s*;" % arg, mod)
+    assert len(vals) == 1, (arg, imp[0], vals)
+    return int(vals[0].replace("_", ""))
+
+
 def test_the_CHART_sets_both_limits_and_READ_exceeds_the_proxy_embed_timeout():
     import yaml
     chart = os.path.join(_ROOT, "charts", "goat-yard-archive")
@@ -200,12 +222,7 @@ def test_the_CHART_sets_both_limits_and_READ_exceeds_the_proxy_embed_timeout():
     assert router["cooldownTimeS"] == 9 * router["routerTimeoutS"], router
     # Ruling 20261220i: a hung router must fail over inside the page's own
     # wait. The wait is read from the page's source, not copied here.
-    import re
-    with open(os.path.join(_ROOT, "frontend", "src", "App.tsx")) as f:
-        app = f.read()
-    waits = re.findall(r"setTimeout\(\(\) => controller\.abort\(\), ([0-9_]+)\)", app)
-    assert len(waits) == 1, waits
-    page_wait_s = int(waits[0].replace("_", "")) / 1000
+    page_wait_s = _page_timeout_ms(_ROOT) / 1000
     assert page_wait_s > 0, page_wait_s
     assert float(router["routerTimeoutS"]) < page_wait_s, (router, page_wait_s)
     with open(os.path.join(chart, "templates", "configmap.yaml")) as f:
