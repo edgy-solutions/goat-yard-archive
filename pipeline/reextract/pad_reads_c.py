@@ -221,18 +221,55 @@ class Journal(object):
         self.fh.close()
 
 
+def lock_holders(lockfile):
+    """PIDs holding a flock on this file, from /proc/locks (waiters, the '->' lines, are not holders)."""
+    st = os.stat(lockfile)
+    want = (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+    pids = []
+    with open("/proc/locks", encoding="ascii") as fh:
+        for line in fh:
+            f = line.split()
+            if len(f) < 6 or f[1] != "FLOCK":
+                continue
+            maj, mn, ino = f[5].split(":")
+            if (int(maj, 16), int(mn, 16), int(ino)) == want:
+                pids.append(int(f[4]))
+    return pids
+
+
+def lineage():
+    """This process and its ancestors, by /proc/<pid>/stat."""
+    out, p = [], os.getpid()
+    while p > 1 and p not in out:
+        out.append(p)
+        with open("/proc/%d/stat" % p, encoding="ascii", errors="replace") as fh:
+            p = int(fh.read().rsplit(")", 1)[1].split()[1])
+    return out
+
+
 def assert_under_lock(lockfile):
-    """The caller holds the server C lock (flock).  If THIS process can take it, nobody holds it: refuse."""
+    """The server C lock is held by THIS process or an ancestor (flock -n -E 75 <lock> python ...).
+
+    "Someone holds it" is not enough: while another lane's run holds it, this process cannot take it
+    either, and a probe that only tries to take it would read their lock as ours (found 2026-12-21, an
+    unlocked --send under unshare -rn went past this check while Lane A1 held the lock)."""
     if not os.path.exists(lockfile):
+        print("REFUSED: no server C lock file at %s" % lockfile)
+        raise SystemExit(EXIT_NOT_LOCKED)
+    holders = lock_holders(lockfile)
+    mine = sorted(set(holders) & set(lineage()))
+    if not mine:
+        print("REFUSED: the server C lock is %s; run under flock -n -E 75 %s"
+              % ("held by another process (pid %s)" % holders if holders else "not held", lockfile))
         raise SystemExit(EXIT_NOT_LOCKED)
     fd = os.open(lockfile, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        return  # held by our caller, as required
-    else:
+        return mine
+    else:  # /proc/locks named a holder that does not exclude us: do not trust either reading
         fcntl.flock(fd, fcntl.LOCK_UN)
-        print("REFUSED: the server C lock is not held; run under flock -n -E 75 %s" % lockfile)
+        print("REFUSED: /proc/locks and flock disagree about %s" % lockfile)
         raise SystemExit(EXIT_NOT_LOCKED)
     finally:
         os.close(fd)

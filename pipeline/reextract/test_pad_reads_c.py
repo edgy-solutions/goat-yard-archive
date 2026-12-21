@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 import pad_reads_c as R  # noqa: E402
 import localizer45_run as L  # noqa: E402
 
-EXPECTED = 50
+EXPECTED = 52
 N, FAILS = 0, []
 ORIG_LOCKFILE, ORIG_ENV = R.SERVER_C_LOCKFILE, os.environ.get("GYA_DATA_ROOT")
 ORIG_STDOUT = sys.stdout
@@ -306,6 +306,21 @@ fcntl.flock(fd, fcntl.LOCK_EX)
 check("held by the caller: accepted", refused(lambda: R.assert_under_lock(str(lf))) is None)
 fcntl.flock(fd, fcntl.LOCK_UN)
 os.close(fd)
+# Held by ANOTHER process (here a child, so not an ancestor): what another lane's run looks like.
+other = subprocess.Popen(["flock", "-n", "-o", str(lf), "sleep", "60"])  # -o: the sleep does not inherit the lock
+for _ in range(200):
+    if R.lock_holders(str(lf)):
+        break
+    __import__("time").sleep(0.05)
+code = refused(lambda: R.assert_under_lock(str(lf)))
+other.kill()
+other.wait()
+check("held by another process (not this one or an ancestor): refused with exit 3", code == R.EXIT_NOT_LOCKED, code)
+# The real wrapper: flock -n <lock> python ... is this process's parent, so it is in the lineage.
+w = subprocess.run(["flock", "-n", "-E", "75", str(lf), sys.executable, "-B", "-c",
+                    "import sys; sys.path.insert(0, %r); import pad_reads_c as R; R.assert_under_lock(%r); print('ACCEPTED')"
+                    % (str(HERE), str(lf))], capture_output=True, text=True, timeout=120)
+check("under flock -n -E 75 <lock> python ...: accepted", w.returncode == 0 and "ACCEPTED" in w.stdout, (w.returncode, w.stdout[-200:], w.stderr[-200:]))
 check("the lock file is never deleted", lf.exists())
 R.SERVER_C_LOCKFILE = str(lf)
 code = refused(lambda: sys.exit(R.main(["--lock", str(lockp), "--send"])))
