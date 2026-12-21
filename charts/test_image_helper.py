@@ -386,7 +386,8 @@ def test_values_frontend_renders_the_expected_object_set():
         "Deployment/litellm",
         "Ingress/gya-frontend",
         "PersistentVolumeClaim/gya-frontend-minio",
-        "Secret/gya-frontend-minio",
+        # No Secret/gya-frontend-minio: _render() sets minio.existingSecret (STORED_SECRET_NAMES), and
+        # the MinIO subchart then reads the stored Secret instead of rendering its own placeholder one.
         "Secret/gya-frontend-secrets",
         "Service/gya-frontend-api",
         "Service/gya-frontend-minio",
