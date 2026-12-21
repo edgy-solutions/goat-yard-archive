@@ -72,6 +72,9 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                                     <li>Improve the accuracy of the theological engine.</li>
                                 </ul>
                             </li>
+                            <li>
+                                <strong>Messages to us:</strong> When you use "Write to us" or "Report a problem," we store what you write, the choice you picked, and the time. We also store where you were on the site: the page address (without any tracking or sign-in values), the passage on screen, and your search, if there are any. If you report a problem right after a search failed, we also store the error message that search returned. They are kept in a database we control on Cloudflare (D1). A copy is sent to our private Slack channel so we see it promptly. If you give an email address for a reply, it is stored with your message and shown in the same Slack channel; it is used only to answer you about that message and is never added to our email list. We do not store your IP address or account with a message.
+                            </li>
                         </ul>
                     </div>
                     {/* ----------------------------------- */}
@@ -88,6 +91,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                             <li>AI Platforms (for generating content)</li>
                             <li>Performance Monitoring Tools (for debugging)</li>
                             <li>User Account Registration & Authentication Services (Clerk)</li>
+                            <li>Our message store and inbox, for messages you send us (Cloudflare D1 and Slack)</li>
                         </ul>
                     </section>
 

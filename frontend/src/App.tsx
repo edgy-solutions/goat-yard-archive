@@ -4,7 +4,7 @@ import Header from './components/Header';
 import { useAuth } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
 import { Toaster, toast } from 'sonner';
-import ReportModal from './components/ReportModal';
+import ReportModal, { type ReportContextKind, type ReportResult } from './components/ReportModal';
 import ResponseActions from './components/ResponseActions';
 import About from './pages/About';
 import WhoWeAre from './pages/WhoWeAre';
@@ -15,6 +15,9 @@ import Footer from './components/Footer';
 import AnalyticsManager from './components/AnalyticsManager';
 import HighlightedContent from './components/HighlightedContent';
 import { TextWithVerses } from './components/TextWithVerses';
+import { STATUS_PAGE_URL } from './content/statusPage.ts';
+import { sendSearch, SEARCH_TIMEOUT_MS } from './searchRequest.ts';
+import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport } from './visibleText.ts';
 
 // Palette removed as requested (reverting to single yellow highlight on selection)
 
@@ -112,6 +115,16 @@ function extractCitedSids(answer: string): Set<string> {
     return sids;
 }
 
+// worker/feedback.js LIMITS.passage; longer would be refused, losing the message.
+const MAX_PASSAGE = 300;
+
+// The page address sent with a message: origin and path, plus the `view` parameter if present.  Every other
+// parameter and the fragment stay behind (the server drops them too), so no sign-in or tracking value is sent.
+function siteAddress(): string {
+    const view = new URLSearchParams(window.location.search).get('view');
+    return window.location.origin + window.location.pathname + (view && /^[a-z_]{1,30}$/.test(view) ? `?view=${view}` : '');
+}
+
 function App() {
     const [query, setQuery] = useState("");
     const [loading, setLoading] = useState(false);
@@ -140,17 +153,38 @@ function App() {
 
     // User Feedback State
     const [reportModalOpen, setReportModalOpen] = useState(false);
-    const [reportContext, setReportContext] = useState<{ query: string, evidenceIds: string[] } | null>(null);
+    const [reportContext, setReportContext] = useState<{
+        query: string, evidenceIds: string[], kind: ReportContextKind, traceId: string | null,
+        pageView: string, passage: string | null, errorDetail: string | null
+    } | null>(null);
 
-    const handleReportOpen = () => {
+    // A report can be made from an answer, before any search, or after a failed one (Chris, 2026-12-20).
+    // Opened from anywhere but an answer, the kind is read from what the page is showing.
+    const handleReportOpen = (from?: ReportContextKind) => {
+        const kind: ReportContextKind = from ?? (error ? 'after_failure' : response ? 'answer' : 'before_search');
         setReportContext({
-            query: lastSearchedQuery,
-            evidenceIds: response?.evidence.map(e => e.chunk_id) || []
+            query: kind === 'before_search' ? '' : lastSearchedQuery,
+            evidenceIds: kind === 'answer' ? (response?.evidence.map(e => e.chunk_id) || []) : [],
+            kind,
+            traceId: kind === 'answer' ? currentTraceId : null,
+            // Where the visitor was (Chris, 2026-12-20), read when the form opens: the part of the site
+            // showing, and the passage in the scan panel labelled as the panel labels it.
+            pageView: view,
+            passage: activeEvidence
+                ? `${activeEvidence.verse_ref || activeEvidence.citation} · Vol. ${activeEvidence.vol} — Page ${visiblePage || activeEvidence.page}`.slice(0, MAX_PASSAGE)
+                : null,
+            // After a failed search the server's own words go with the report, never on the page
+            // (Chris, 2026-12-20).  One line, at most 500 characters.
+            errorDetail: kind === 'after_failure' ? errorDetailForReport(error) : null,
         });
         setReportModalOpen(true);
     };
 
-    const handleReportSubmit = async (issueType: string, description: string) => {
+    // Resolves 'received' only when the server says the report was received and stored; the modal shows
+    // "thank you" only then (Chris, 2026-12-20: success shows only when the server confirms it).
+    // The reply address goes only to /api/feedback, never to analytics (Chris, choice 4: used only to
+    // answer that person).
+    const handleReportSubmit = async (issueType: string, description: string, replyEmail: string): Promise<ReportResult> => {
         posthog.capture('user_feedback_submitted', {
             issue_type: issueType,
             description: description,
@@ -159,27 +193,35 @@ function App() {
             $set: { has_reported_issue: true }
         });
 
-        // Also send to backend feedback endpoint
         try {
-            const token = await getToken();
-            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            if (token) headers['Authorization'] = `Bearer ${token}`;
-
-            await fetch('/api/feedback', {
+            const res = await fetch('/api/feedback', {
                 method: 'POST',
-                headers,
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    trace_id: currentTraceId,
-                    score: 0,
                     issue_type: issueType,
-                    comment: description
+                    comment: description,
+                    query: reportContext?.query || null,
+                    trace_id: reportContext?.traceId || null,
+                    context: reportContext?.kind ?? 'before_search',
+                    reply_email: replyEmail.trim() || null,
+                    page_url: siteAddress(),
+                    page_view: reportContext?.pageView ?? null,
+                    passage: reportContext?.passage ?? null,
+                    error_detail: reportContext?.errorDetail ?? null,
                 })
             });
+            const body = await res.json().catch(() => null);
+            if (res.status === 202 && body?.status === 'received') {
+                toast.success("Message received. Thank you for writing to us.");
+                return 'received';
+            }
+            if (res.status === 400 && body?.error === 'invalid_reply_email') {
+                return 'invalid_reply_email';
+            }
         } catch (e) {
-            console.error('Failed to send feedback to backend:', e);
+            console.error('Report did not reach the server:', e);
         }
-
-        toast.success("Report submitted. Thank you for helping improve the library.");
+        return 'failed';
     };
 
     // Track the query that ACTUALLY produced the results, for highlighting
@@ -198,8 +240,11 @@ function App() {
         null | 'rate_limit' | 'backend_unavailable' | 'bad_request' | 'other'
     >(null);
 
-    const handleSearch = async () => {
-        if (!query) return;
+    // The question is passed in: Retry and the example questions used to set the box and then search
+    // with the old (empty) value, so they did nothing.  A second search is not started while one runs.
+    const handleSearch = async (asked: string = query) => {
+        asked = asked.trim();
+        if (!asked || loading) return;
         setLoading(true);
         setError(null);
         setErrorKind(null);
@@ -207,47 +252,41 @@ function App() {
         setActiveEvidence(null);
         setFocusedSentenceId(null);
         setShowMobileGallery(false);
-        setLastSearchedQuery(query);
+        setLastSearchedQuery(asked);
         setQuery("");
 
-        // Track Search Event
-        posthog.capture('search_performed', {
-            query_length: query.length,
-            is_paid_user: false // TODO: Check actual status if available
-        });
-
-        // Per-request timeout so users aren't stuck on a hung backend forever.
-        // 90s is generous (the backend itself caps LLM generation at 60s + the
-        // BAML+retrieval pipeline can add 10-20s on a cold cache).
+        // One timeout for the whole search, the sign-in wait included, so the loading dots always end
+        // (searchRequest.ts; Chris, 2026-12-20: a wait with no end is a fault wherever it happens).
         const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), 90_000);
+        const timeoutId = window.setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
 
         try {
-            const token = await getToken();
-            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            if (token) {
-                headers['Authorization'] = `Bearer ${token}`;
-            }
+            // Track Search Event (inside the try, so nothing here can leave the dots running)
+            posthog.capture('search_performed', {
+                query_length: asked.length,
+                is_paid_user: false // TODO: Check actual status if available
+            });
 
-            const res = await fetch('/api/search', {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({ query }),
+            // Signed in if sign-in answers within four seconds; otherwise sent as a signed-out search.
+            const res = await sendSearch(asked, {
+                getToken: () => getToken(),
+                fetchFn: (input, init) => fetch(input, init),
                 signal: controller.signal,
             });
 
             if (!res.ok) {
-                // Try to parse JSON error first (especially for 429)
+                // The server's own words are kept as a detail for a problem report, never shown
+                // (Chris, 2026-12-20).  The body is read once: a second read of a used body throws, and
+                // that used to turn a non-JSON 429 into "unable to reach".
                 let errorMsg = `Server Error: ${res.status}`;
+                const errText = await res.text().catch(() => '');
                 try {
-                    const errorJson = await res.json();
-                    if (errorJson.detail) {
-                        errorMsg = errorJson.detail;
+                    const errorJson = JSON.parse(errText);
+                    if (errorJson?.detail) {
+                        errorMsg = typeof errorJson.detail === 'string' ? errorJson.detail : JSON.stringify(errorJson.detail);
                     }
-                } catch (e) {
-                    // Fallback to text if not JSON
-                    const errText = await res.text();
-                    if (errText) errorMsg += ` ${errText}`;
+                } catch {
+                    if (errText) errorMsg += ` ${errText.slice(0, 300)}`;
                 }
 
                 // Classify based on status code so the UI can render the right
@@ -321,8 +360,10 @@ function App() {
                 setErrorKind('backend_unavailable');
                 setError("Unable to reach the commentary index.");
             } else {
-                // errorKind was already set above for status-code paths.
+                // errorKind was already set above for status-code paths; anything else (an answer that
+                // could not be read, say) is 'other', so a plain sentence is always shown.
                 const message = err instanceof Error ? err.message : "Unknown error";
+                setErrorKind(k => k ?? 'other');
                 setError(message);
             }
         } finally {
@@ -475,6 +516,7 @@ function App() {
 
             <ReportModal
                 isOpen={reportModalOpen}
+                kind={reportContext?.kind ?? 'before_search'}
                 onClose={() => setReportModalOpen(false)}
                 onSubmit={handleReportSubmit}
             />
@@ -531,7 +573,7 @@ function App() {
                                 ].map((item) => (
                                     <button
                                         key={item.q}
-                                        onClick={() => { setQuery(item.q); handleSearch(); }}
+                                        onClick={() => handleSearch(item.q)}
                                         className="bg-white border border-[#E5E0D8] p-6 rounded-xl text-[#5D4037] hover:bg-[#FAF9F5] hover:border-[#D7CCC8] hover:shadow-md transition-all text-left group h-full flex flex-col justify-between shadow-[0_2px_8px_-2px_rgba(0,0,0,0.05)]"
                                     >
                                         <div>
@@ -550,7 +592,7 @@ function App() {
                     {/* Error Banner */}
                     {error && errorKind === 'rate_limit' && (
                         <div className="bg-amber-50/50 border-l-4 border-amber-700/50 text-amber-900 p-4 rounded-r shadow-sm text-sm backdrop-blur-sm">
-                            <span className="italic font-serif text-[#5D4037]">{error}</span>
+                            <span className="italic font-serif text-[#5D4037]">{SEARCH_ERROR_SENTENCE.rate_limit}</span>
                         </div>
                     )}
 
@@ -558,34 +600,44 @@ function App() {
                         <div className="bg-stone-50/70 border-l-4 border-stone-600/60 text-stone-800 p-5 rounded-r shadow-sm backdrop-blur-sm">
                             <h3 className="font-serif text-lg text-[#3E2723] mb-2">The commentary index is temporarily unavailable.</h3>
                             <p className="text-sm leading-relaxed text-stone-700">
-                                We're briefly unable to reach the search index. This is usually a short interruption; the site itself is otherwise working normally. Please try your inquiry again in a few minutes.
+                                {SEARCH_ERROR_SENTENCE.backend_unavailable}
                             </p>
                             <div className="mt-3 flex flex-wrap items-center gap-3 text-xs font-ui">
                                 <button
-                                    onClick={() => { setQuery(lastSearchedQuery); handleSearch(); }}
+                                    onClick={() => handleSearch(lastSearchedQuery)}
                                     className="px-3 py-1.5 bg-stone-800 text-stone-50 rounded hover:bg-stone-700 transition-colors"
                                 >
                                     Retry
                                 </button>
-                                <a
-                                    href="https://github.com/cnogradi/goat-yard-archive"
-                                    target="_blank"
-                                    rel="noopener noreferrer"
+                                {STATUS_PAGE_URL && (
+                                    <a
+                                        href={STATUS_PAGE_URL}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="underline text-stone-600 hover:text-stone-800"
+                                    >
+                                        Service status
+                                    </a>
+                                )}
+                                <button
+                                    onClick={() => handleReportOpen('after_failure')}
                                     className="underline text-stone-600 hover:text-stone-800"
                                 >
-                                    Project on GitHub
-                                </a>
+                                    Report a problem
+                                </button>
                             </div>
-                            <details className="mt-3 text-xs text-stone-500">
-                                <summary className="cursor-pointer hover:text-stone-700">Technical detail</summary>
-                                <code className="block mt-1 font-mono text-[10px] break-all">{error}</code>
-                            </details>
                         </div>
                     )}
 
                     {error && (errorKind === 'bad_request' || errorKind === 'other') && (
                         <div className="bg-red-50/50 border-l-4 border-red-800/50 text-red-900 p-4 rounded-r shadow-sm text-sm backdrop-blur-sm">
-                            <strong>Error:</strong> {error}
+                            {SEARCH_ERROR_SENTENCE[errorKind]}
+                            <button
+                                onClick={() => handleReportOpen('after_failure')}
+                                className="ml-3 underline text-red-900/80 hover:text-red-950"
+                            >
+                                Report a problem
+                            </button>
                         </div>
                     )}
 
@@ -699,12 +751,12 @@ function App() {
                                                                                         onClick={(e) => handleCitationClick(match, id, e)}
                                                                                         className={`font-bold cursor-pointer px-2 py-1 rounded-md text-[10px] transition-all font-ui tracking-wide no-underline ${pillClass}`}
                                                                                         title={isUnverified
-                                                                                            ? `Unverified — Gill quote could not be confirmed against ${match.verse_ref || match.citation}`
-                                                                                            : `View Source: ${match.verse_ref || match.citation}`
+                                                                                            ? `Unverified — Gill quote could not be confirmed against ${citationLabel(match.verse_ref, match.citation)}`
+                                                                                            : `View Source: ${citationLabel(match.verse_ref, match.citation)}`
                                                                                         }
                                                                                     >
                                                                                         {isUnverified && <span className="mr-1" aria-hidden="true">⚠️</span>}
-                                                                                        {match.verse_ref ? match.verse_ref.toUpperCase() : id}
+                                                                                        {citationLabel(match.verse_ref, match.citation)}
                                                                                     </button>
                                                                                 );
                                                                             }
@@ -724,7 +776,7 @@ function App() {
                                                         // answer's cited evidence chunks (answerFootnotes below).
                                                         return (
                                                             <span key={partIdx}>
-                                                                <TextWithVerses text={part} renderMarkdown={true} footnotes={answerFootnotes} />
+                                                                <TextWithVerses text={stripSentenceIds(part)} renderMarkdown={true} footnotes={answerFootnotes} />
                                                             </span>
                                                         );
                                                     })}
@@ -768,18 +820,20 @@ function App() {
                                                                     key={idx}
                                                                     onClick={(e) => handleCitationClick(ev, sid, e)}
                                                                     className="inline-flex items-center mx-1 font-bold cursor-pointer px-2 py-0.5 rounded-md text-[10px] not-italic bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200 hover:shadow-sm transition-all font-ui tracking-wide"
-                                                                    title={`Open: ${ev.verse_ref || ev.citation}`}
+                                                                    title={`Open: ${citationLabel(ev.verse_ref, ev.citation)}`}
                                                                 >
                                                                     <span className="mr-1" aria-hidden="true">⚠️</span>
-                                                                    {ev.verse_ref ? ev.verse_ref.toUpperCase() : sid}
+                                                                    {citationLabel(ev.verse_ref, ev.citation)}
                                                                 </button>
                                                             );
                                                         }
-                                                        // SID not in retrieved context — render as text so the
-                                                        // reasoning still reads correctly without a dead button.
-                                                        return <span key={idx}>{part}</span>;
+                                                        // SID not in retrieved context: no dead button, and a raw sentence ID is
+                                                        // never shown to a visitor (Chris, 2026-12-20), so nothing is drawn.
+                                                        return null;
                                                     }
-                                                    return <span key={idx}>{part}</span>;
+                                                    // Prose may still hold IDs the split above does not catch (ranges, lists,
+                                                    // lowercase forms, bare IDs).
+                                                    return <span key={idx}>{stripSentenceIds(part)}</span>;
                                                 })}
                                             </div>
                                         </div>
@@ -789,7 +843,7 @@ function App() {
                                         <ResponseActions
                                             responseId={lastSearchedQuery}
                                             traceId={currentTraceId}
-                                            onReport={handleReportOpen}
+                                            onReport={() => handleReportOpen('answer')}
                                         />
                                     </div>
                                 </div>
@@ -895,7 +949,7 @@ function App() {
                                 onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
                             />
                             <button
-                                onClick={handleSearch}
+                                onClick={() => handleSearch()}
                                 disabled={loading}
                                 className="bg-[#2C241B] text-[#E6D5B8] px-6 py-2 rounded-full font-medium text-sm hover:bg-[#3E3226] disabled:opacity-50 transition-colors font-ui tracking-wide shadow-sm"
                             >
@@ -912,7 +966,7 @@ function App() {
 
                         {/* Mobile-only: Copyright, Privacy, Terms footer */}
                         <div className="md:hidden mt-2">
-                            <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} />
+                            <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
                         </div>
                     </div>
                 </div>
@@ -973,7 +1027,7 @@ function App() {
                         </div>
                         {/* Desktop: Full footer with copyright, privacy, terms, powered by, text via */}
                         <div className="hidden md:block">
-                            <Footer variant="full" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} />
+                            <Footer variant="full" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
                         </div>
                     </div>
                 </div>
