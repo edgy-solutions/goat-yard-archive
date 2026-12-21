@@ -929,7 +929,10 @@ async def search(request: Request, req: SearchRequest):
 
     if bot:
         try:
-            target_lm = lm_auth if (hasattr(request.state, "user_id") and request.state.user_id) else lm_anon
+            # One test of who the visitor is, for both answer paths: the DSPy LM
+            # here and the structured answer's key (RULING_20261220y item 2).
+            signed_in = bool(getattr(request.state, "user_id", None))
+            target_lm = lm_auth if signed_in else lm_anon
             
             with dspy.context(lm=target_lm):
                 user_id = request.state.user_id if request.state.user_id else f"anon-{get_real_remote_address(request)}"
@@ -1018,7 +1021,7 @@ async def search(request: Request, req: SearchRequest):
                     # the total well past 60s on cold cache or with multiple
                     # repairs needed.
                     pred = await asyncio.wait_for(
-                        asyncio.to_thread(bot, question=req.query, context_chunks=raw_results, available_books=available_books_str),
+                        asyncio.to_thread(bot, question=req.query, context_chunks=raw_results, available_books=available_books_str, signed_in=signed_in),
                         timeout=90.0
                     )
                     t8 = time.perf_counter()

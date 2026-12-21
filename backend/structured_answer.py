@@ -34,6 +34,21 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from baml_client.sync_client import b as baml
 from baml_client.types import GillAnswer, GillRefusal, Zone2Phrase
+from baml_py import ClientRegistry
+
+# The visitor's key (RULING_20261220y item 2). Client GillAnswerLM in
+# baml_src/gill_answer.baml names env.OPENROUTER_API_KEY, the signed-in key, so
+# until this change every structured answer spent it, anonymous ones included.
+# generate() now builds the client per call with the visitor's key. Its other
+# options must equal GillAnswerLM's; backend/test_answer_key.py reads the .baml
+# and fails if they part.
+ANSWER_CLIENT_NAME = "GillAnswerLMForVisitor"
+ANSWER_CLIENT_PROVIDER = "openai"
+ANSWER_CLIENT_OPTIONS = {
+    "base_url": "https://openrouter.ai/api/v1",
+    "model": "deepseek/deepseek-chat",
+    "temperature": 0.0,
+}
 
 # The canonical flat refusal. Must stay character-identical to the string in
 # bot.py's No-Free-Lunch fallback and to REFUSAL_MARKERS in evals/run_eval.py.
@@ -61,9 +76,31 @@ def _norm_sid(raw: str) -> str:
     return f"[{m.group(0)}]" if m else ""
 
 
-def generate(context: str, question: str, available_books: str) -> GillAnswer:
+def answer_key(signed_in: bool) -> Optional[str]:
+    """Signed-in: OPENROUTER_API_KEY. Anonymous: OPENROUTER_API_KEY_ANON, or
+    OPENROUTER_API_KEY when it is unset -- the same fallback as main.py's lm_anon,
+    whose startup line "Dual Keys Active: False" says when it applies."""
+    main = os.getenv("OPENROUTER_API_KEY")
+    if signed_in:
+        return main
+    return os.getenv("OPENROUTER_API_KEY_ANON") or main
+
+
+def answer_client(signed_in: bool) -> ClientRegistry:
+    cr = ClientRegistry()
+    cr.add_llm_client(ANSWER_CLIENT_NAME, ANSWER_CLIENT_PROVIDER,
+                      dict(ANSWER_CLIENT_OPTIONS, api_key=answer_key(signed_in)))
+    cr.set_primary(ANSWER_CLIENT_NAME)
+    return cr
+
+
+def generate(context: str, question: str, available_books: str, *,
+             signed_in: bool) -> GillAnswer:
+    """`signed_in` has no default: a caller that does not say which visitor
+    this is fails here rather than spending a key it did not choose."""
     return baml.GenerateGillAnswer(
-        context=context, question=question, available_books=available_books
+        context=context, question=question, available_books=available_books,
+        baml_options={"client_registry": answer_client(signed_in)},
     )
 
 
