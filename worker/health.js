@@ -28,8 +28,21 @@
 //   HEALTH_SEARCH_PATH    path of the search health check
 //   HEALTH_SEARCH_EXPECT  text the check's body must contain on success; empty means status 200 is enough
 //   HEALTH_SCAN_PATH      path of the one fixed scan
+//   HEALTH_DAILY_SEARCH_QUERY  the fixed question of the daily real search (below); empty means no daily search
 // Read only for the "it is back" reminder, and set with the sign-up (#13), not here:
 //   KIT_API_KEY (secret), KIT_FORM_BACK_ONLINE (var). Without them the reminder says the number is unknown.
+//
+// The daily real search (Chris, ruling 5009ec68b3f5cd8a: "Build the daily real search: once a day at a
+// fixed hour, through the site check, spending the signed-in key, one hosted call. Its failure is reported in
+// #gya-diagnostics like any other."). Once a day, in the 7:55 am Central round, one POST /api/search with the
+// fixed question, through the same fetch handler as the other checks, so its result is in the 8 am line. The day
+// is claimed in D1 before the call, by a write that only one round can win, so a day has at most one call and a
+// failed call is never retried. If the 7:55 round does not run, the next round before 9 am makes the day's call;
+// after 9 am a day without a call stays without one, and the 8 am line says so. A failure is told at once (one
+// call a day, so there is no second round to wait for); while it keeps failing each day's failure is told; the
+// first good day after a failure is told as recovered. A Slack post that fails is tried again next round.
+// What it cannot do: the request is not signed in. The backend chooses the key by whether the request is signed
+// in, so this spends whichever key it gives a visitor who is not signed in (see the PR).
 
 export const PARTS = ["search", "scans"];
 export const NAMES = { search: "Search", scans: "Page scans" };
@@ -61,11 +74,11 @@ export function duration(ms) {
 
 // The Central date and hour of a moment, from the time zone database (so CST and CDT both come out right).
 const PARTS_FMT = new Intl.DateTimeFormat("en-US", {
-  timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
 export function central(iso) {
   const p = Object.fromEntries(PARTS_FMT.formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
-  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour), minute: Number(p.minute) };
 }
 
 // ---- One check ----
@@ -212,13 +225,14 @@ export function line(part, kind, s, nowIso) {
   return "";
 }
 
-export function dailyLine(states, counts) {
+// search: the daily search's part, { text, ok }, or absent when there is no daily search.
+export function dailyLine(states, counts, search) {
   const down = PARTS.filter((p) => states[p].status === "down");
-  const head = down.length === 0
+  const head = down.length === 0 && (!search || search.ok)
     ? "Daily site check: all well."
-    : "Daily site check: NOT all well. " + down.map((p) => `${NAMES[p]} down since ${when(states[p].failing_since)}.`).join(" ");
+    : ["Daily site check: NOT all well.", ...down.map((p) => `${NAMES[p]} down since ${when(states[p].failing_since)}.`)].join(" ");
   const tally = PARTS.map((p) => `${NAMES[p]}: ${counts[p].checks} checks, ${counts[p].failed} failed`).join("; ");
-  return `${head} Last 24 hours: ${tally}.`;
+  return `${head} Last 24 hours: ${tally}.` + (search ? ` ${search.text}` : "");
 }
 
 // ---- Store (D1) ----
@@ -310,6 +324,136 @@ export function backLine(c) {
   return `Send the "it is back" email from Kit by hand. The number on the back_online list could not be read (${c.why}).`;
 }
 
+// ---- The daily real search ----
+
+export const DAILY_SEARCH_AT = 7 * 60 + 55;     // minutes after midnight, Central: the 7:55 am round
+export const DAILY_SEARCH_UNTIL_HOUR = 9;        // a missed 7:55 round is made up only before 9 am
+export const SEARCH_TIMEOUT_MS = 120000;
+export const SEARCH_PATH = "/api/search";
+const ANSWER_MAX = 1 << 20;
+
+// What a daily search's reply means, in fixed words; null when it is an answer. The reply's own text never
+// reaches Slack. The backend does not put why an answer could not be written in the reply (it goes to the
+// operator channels), so answer_unavailable is said as one fixed phrase.
+export function answerFailure(status, body) {
+  if (status === 429) return "it was refused as over the search limit (it answered 429)";
+  if (UNREACHABLE.has(status)) return `the cluster is unreachable (it answered ${status})`;
+  if (status !== 200) return `it answered ${status} instead of 200`;
+  let j = null;
+  try { j = JSON.parse(body); } catch { j = null; }
+  if (!j || typeof j !== "object" || Array.isArray(j)) return "it answered 200, but not with a readable answer";
+  if (j.answer_unavailable === true) return "it answered 200, but no answer could be written (answer_unavailable)";
+  if (j.refused === true) return "it answered 200, but declined the question (refused)";
+  if (typeof j.answer !== "string" || !j.answer.trim()) return "it answered 200 with an empty answer";
+  return null;
+}
+
+export async function dailySearch(env, fetcher, ms = SEARCH_TIMEOUT_MS) {
+  const url = new URL(SEARCH_PATH, env.SITE_ORIGIN);
+  const req = new Request(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "goat-yard-archive site check" },
+    body: JSON.stringify({ query: env.HEALTH_DAILY_SEARCH_QUERY }),
+  });
+  const t = timeout(ms);
+  const start = Date.now();
+  try {
+    const res = await Promise.race([fetcher(req), t.p]);
+    const b = await Promise.race([firstBytes(res, ANSWER_MAX + 1), t.p]);
+    if (b.length > ANSWER_MAX) return { ok: false, detail: "it answered, but the reply was over 1 MB" };
+    const detail = answerFailure(res.status, new TextDecoder().decode(b));
+    return detail ? { ok: false, detail } : { ok: true, detail: null, ms: Date.now() - start };
+  } catch (e) {
+    if (e && e.message === "timeout") return { ok: false, detail: `no answer within ${Math.round(ms / 1000)} seconds` };
+    return { ok: false, detail: "the request could not be made (no connection)" };
+  } finally {
+    t.clear();
+  }
+}
+
+export function searchEnabled(env) {
+  return typeof env.HEALTH_DAILY_SEARCH_QUERY === "string" && env.HEALTH_DAILY_SEARCH_QUERY.trim() !== "" && !!env.SITE_ORIGIN;
+}
+
+export function searchDue(env, nowIso) {
+  const c = central(nowIso);
+  return searchEnabled(env) && c.hour * 60 + c.minute >= DAILY_SEARCH_AT && c.hour < DAILY_SEARCH_UNTIL_HOUR;
+}
+
+// The day's record after one search. Pure. down_since: the first failed search of the current run of failures.
+export function searchRecord(prev, result, date, nowIso) {
+  const was = prev && prev.down_since ? prev.down_since : null;
+  return {
+    date, at: nowIso, ok: result.ok, detail: result.detail, ms: result.ok ? result.ms : null,
+    down_since: result.ok ? null : (was || nowIso),
+    was_down_since: result.ok ? was : null,
+    notice: result.ok ? (was ? "recovered" : null) : "failed",
+    told: false,
+  };
+}
+
+export function searchLine(r) {
+  if (r.notice === "failed")
+    return `SEARCH FAILED: the daily search gave no answer at ${when(r.at)}. Last check: ${r.detail}.` +
+      (r.down_since !== r.at ? ` Every daily search since ${when(r.down_since)} has failed.` : "");
+  if (r.notice === "recovered")
+    return `RECOVERED: the daily search answered again at ${when(r.at)}, in ${Math.round(r.ms / 1000)} s. ` +
+      `It had failed since ${when(r.was_down_since)}.`;
+  return "";
+}
+
+// The daily search's part of the 8 am line: { text, ok }. Anything but an answer today is not all well.
+export function searchDaily(claimedDate, r, date) {
+  if (claimedDate !== date) return { ok: false, text: "Daily search: did not run today." };
+  if (!r || r.date !== date) return { ok: false, text: "Daily search: no result today (the day was claimed, but no result was stored)." };
+  if (r.ok) return { ok: true, text: `Daily search: answered in ${Math.round(r.ms / 1000)} s.` };
+  return { ok: false, text: `Daily search: FAILED (${r.detail}).` };
+}
+
+async function getJson(db, k) {
+  const v = await getMeta(db, k);
+  if (v === null) return null;
+  try { return JSON.parse(v); } catch { return null; }
+}
+
+function putMeta(db, k, v) {
+  return db.prepare("INSERT OR REPLACE INTO health_meta (k, v) VALUES (?1, ?2)").bind(k, v).run();
+}
+
+// Claim the day before the call: the write succeeds for exactly one round per Central date. A reply without a
+// count of changed rows is not a claim, so the search does not run (and the 8 am line says it did not run).
+async function claimDay(db, date) {
+  const r = await db.prepare(
+    "INSERT INTO health_meta (k, v) VALUES ('daily_search_day', ?1) " +
+    "ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE health_meta.v <> excluded.v"
+  ).bind(date).run();
+  return !!(r && r.meta && r.meta.changes === 1);
+}
+
+async function searchStep(env, fetcher, nowIso) {
+  const db = env.FEEDBACK_DB;
+  const c = central(nowIso);
+  let rec = await getJson(db, "daily_search");
+  let ran = false;
+  if (searchDue(env, nowIso) && (await claimDay(db, c.date))) {
+    const result = await dailySearch(env, fetcher);
+    rec = searchRecord(rec, result, c.date, nowIso);
+    ran = true;
+    await db.batch([
+      db.prepare("INSERT OR REPLACE INTO health_meta (k, v) VALUES ('daily_search', ?1)").bind(JSON.stringify(rec)),
+      db.prepare("INSERT INTO health_rounds (at, part, ok, detail) VALUES (?1, 'daily_search', ?2, ?3)")
+        .bind(nowIso, result.ok ? 1 : 0, result.detail),
+    ]);
+  }
+  let told = null;
+  if (rec && rec.notice && !rec.told && (await postSlack(env, searchLine(rec)))) {
+    told = rec.notice;
+    rec = { ...rec, told: true };
+    await putMeta(db, "daily_search", JSON.stringify(rec));
+  }
+  return { ran, told, rec };
+}
+
 // ---- One round ----
 
 export async function runRound(env, fetcher, nowIso = new Date().toISOString()) {
@@ -337,11 +481,14 @@ export async function runRound(env, fetcher, nowIso = new Date().toISOString()) 
     .bind(new Date(Date.parse(nowIso) - KEEP_ROUNDS_MS).toISOString()));
   await db.batch(writes);
 
+  const search = await searchStep(env, fetcher, nowIso);
+
   let daily = false;
   const c = central(nowIso);
   if (c.hour === DAILY_HOUR && (await getMeta(db, "daily_sent")) !== c.date) {
-    daily = await postSlack(env, dailyLine(states, await counts24(db, nowIso)));
-    if (daily) await db.prepare("INSERT OR REPLACE INTO health_meta (k, v) VALUES ('daily_sent', ?1)").bind(c.date).run();
+    const sd = searchEnabled(env) ? searchDaily(await getMeta(db, "daily_search_day"), search.rec, c.date) : undefined;
+    daily = await postSlack(env, dailyLine(states, await counts24(db, nowIso), sd));
+    if (daily) await putMeta(db, "daily_sent", c.date);
   }
-  return { results, states, told: sent ? due : [], daily };
+  return { results, states, told: sent ? due : [], daily, search };
 }

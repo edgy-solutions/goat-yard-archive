@@ -9,6 +9,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import {
   checkPart, step, notice, told, fresh, line, dailyLine, central, when, duration, runRound,
   DOWN_AFTER, REMIND_MS, PARTS, KIT_BASE, backOnlineCount, backLine,
+  answerFailure, dailySearch, searchDue, searchRecord, searchLine, searchDaily, DAILY_SEARCH_AT, SEARCH_TIMEOUT_MS,
 } from "./health.js";
 import worker from "../worker.js";
 
@@ -28,7 +29,8 @@ function d1() {
   const stmt = (sql, args = []) => ({
     sql, args,
     bind: (...a) => stmt(sql, a),
-    run: async () => { db.prepare(sql).run(...args); return { success: true }; },
+    // D1's run() reports the rows a write changed in meta.changes; the daily search's claim reads it.
+    run: async () => ({ success: true, meta: { changes: Number(db.prepare(sql).run(...args).changes) } }),
     all: async () => ({ results: db.prepare(sql).all(...args) }),
     first: async () => db.prepare(sql).get(...args) ?? null,
   });
@@ -91,9 +93,9 @@ const at = (min) => new Date(T0 + min * 60000).toISOString();
 test("times are said in Central time, CST in winter and CDT in summer", () => {
   assert.equal(when("2026-12-21T03:05:00Z"), "Sun, Dec 20, 9:05 PM CST");
   assert.equal(when("2026-07-01T13:00:00Z"), "Wed, Jul 1, 8:00 AM CDT");
-  assert.deepEqual(central("2026-12-21T14:00:00Z"), { date: "2026-12-21", hour: 8 });
-  assert.deepEqual(central("2026-07-01T13:00:00Z"), { date: "2026-07-01", hour: 8 });
-  assert.deepEqual(central("2026-12-21T05:59:00Z"), { date: "2026-12-20", hour: 23 });
+  assert.deepEqual(central("2026-12-21T14:00:00Z"), { date: "2026-12-21", hour: 8, minute: 0 });
+  assert.deepEqual(central("2026-07-01T13:00:00Z"), { date: "2026-07-01", hour: 8, minute: 0 });
+  assert.deepEqual(central("2026-12-21T05:59:00Z"), { date: "2026-12-20", hour: 23, minute: 59 });
   assert.equal(duration(25 * 60000), "25 min");
   assert.equal(duration(67 * 60000), "1 h 7 min");
   assert.equal(duration(120 * 60000), "2 h");
@@ -447,4 +449,230 @@ test("it is back: a recovered post that Slack refused is sent again with the rem
   assert.match(again.posts[0], /^RECOVERED: Search works again[^\n]*\nSend the "it is back" email from Kit by hand: 3 people are on the back_online list\.$/);
   assert.equal(kit.calls.length, 2);
   assert.deepEqual((await round(20, ok)).posts, []);
+});
+
+// ---- The daily real search (Chris, ruling 5009ec68b3f5cd8a: "once a day at a fixed hour, through the site check,
+// ... one hosted call. Its failure is reported in #gya-diagnostics like any other.") ----
+
+const Q = "Why did God rest on the seventh day?";
+const J = (o) => JSON.stringify(o);
+const ANSWER = () => new Response(J({ answer: "Gill says", refused: false, answer_unavailable: false, citations: [] }), { status: 200 });
+const cst = (d, h, m) => new Date(Date.UTC(2026, 11, d, h + 6, m)).toISOString();   // Central (CST) wall time, Dec d
+// The fetcher above, with /api/search answered by searchAnswer and every search request kept in calls.
+function withSearch(answers, searchAnswer, calls) {
+  const base = fetcher(answers);
+  return async (req) => {
+    if (new URL(req.url).pathname === "/api/search") { calls.push(req); return searchAnswer(req); }
+    return base(req);
+  };
+}
+
+test("daily search: an answer is 200, readable, not unavailable, not refused and not empty; else fixed words", () => {
+  assert.equal(answerFailure(200, J({ answer: "text", refused: false, answer_unavailable: false })), null);
+  assert.equal(answerFailure(200, J({ answer: "text" })), null, "main's reply has no answer_unavailable field");
+  for (const [st, body, words] of [
+    [429, "SECRET limit text", "it was refused as over the search limit (it answered 429)"],
+    [502, "SECRET", "the cluster is unreachable (it answered 502)"],
+    [530, "SECRET", "the cluster is unreachable (it answered 530)"],
+    [500, J({ detail: "SECRET Search Engine not initialized" }), "it answered 500 instead of 200"],
+    [200, "<html>SECRET</html>", "it answered 200, but not with a readable answer"],
+    [200, "[1]", "it answered 200, but not with a readable answer"],
+    [200, "null", "it answered 200, but not with a readable answer"],
+    [200, J({ answer: "SECRET degraded text", answer_unavailable: true }), "it answered 200, but no answer could be written (answer_unavailable)"],
+    [200, J({ answer: "SECRET", refused: true }), "it answered 200, but declined the question (refused)"],
+    [200, J({ answer: " \n " }), "it answered 200 with an empty answer"],
+    [200, J({ answer: null }), "it answered 200 with an empty answer"],
+    [200, J({}), "it answered 200 with an empty answer"],
+  ]) assert.equal(answerFailure(st, body), words, `${st} ${body}`);
+});
+
+test("daily search: one POST of the fixed question to the public /api/search, not signed in; failures in fixed words", async () => {
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  const calls = [];
+  const r = await dailySearch(env, withSearch(ok, ANSWER, calls));
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].url, "https://site.example.invalid/api/search");
+  assert.equal(calls[0].headers.get("Content-Type"), "application/json");
+  assert.equal(calls[0].headers.get("Authorization"), null);
+  assert.deepEqual(JSON.parse(await calls[0].text()), { query: Q });
+  assert.equal(SEARCH_TIMEOUT_MS, 120000);
+  const thrown = await dailySearch(env, async () => { throw new Error("SECRET connection detail"); });
+  assert.deepEqual([thrown.ok, thrown.detail], [false, "the request could not be made (no connection)"]);
+  const slow = await dailySearch(env, () => new Promise(() => {}), 2000);
+  assert.deepEqual([slow.ok, slow.detail], [false, "no answer within 2 seconds"]);
+  const big = await dailySearch(env, async () => new Response(" ".repeat((1 << 20) + 1) + J({ answer: "x" }), { status: 200 }));
+  assert.deepEqual([big.ok, big.detail], [false, "it answered, but the reply was over 1 MB"]);
+  const edge = await dailySearch(env, async () => new Response(" ".repeat((1 << 20) - 14) + J({ answer: "x" }), { status: 200 }));
+  assert.equal(edge.ok, true, "a reply of exactly 1 MB is read whole");
+});
+
+test("daily search: due from the 7:55 am Central round until 9 am, in CST and CDT, and only with a question set", () => {
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  assert.equal(DAILY_SEARCH_AT, 7 * 60 + 55);
+  assert.equal(searchDue(env, cst(21, 7, 50)), false);
+  assert.equal(searchDue(env, cst(21, 7, 55)), true);
+  assert.equal(searchDue(env, cst(21, 8, 55)), true);
+  assert.equal(searchDue(env, cst(21, 9, 0)), false);
+  assert.equal(searchDue(env, "2026-07-01T12:55:00.000Z"), true, "7:55 CDT");
+  assert.equal(searchDue(env, "2026-07-01T11:55:00.000Z"), false, "6:55 CDT");
+  env.HEALTH_DAILY_SEARCH_QUERY = "  ";
+  assert.equal(searchDue(env, cst(21, 7, 55)), false);
+  delete env.HEALTH_DAILY_SEARCH_QUERY;
+  assert.equal(searchDue(env, cst(21, 7, 55)), false);
+});
+
+test("daily search round: one call at 7:55 and none after; the 8 am line says it answered; nothing else is posted", async () => {
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  const calls = [];
+  const f = withSearch(ok, ANSWER, calls);
+  await runRound(env, f, cst(21, 7, 50));
+  assert.equal(calls.length, 0);
+  const r = await runRound(env, f, cst(21, 7, 55));
+  assert.deepEqual([calls.length, r.search.ran, slack.posts], [1, true, []]);
+  for (const t of [cst(21, 8, 0), cst(21, 8, 5), cst(21, 8, 55), cst(21, 9, 0)]) await runRound(env, f, t);
+  assert.equal(calls.length, 1, "one call a day");
+  assert.deepEqual(slack.posts, [
+    "Daily site check: all well. Last 24 hours: Search: 3 checks, 0 failed; Page scans: 3 checks, 0 failed. Daily search: answered in 0 s.",
+  ]);
+  const rows = env.FEEDBACK_DB.db.prepare("SELECT at, ok FROM health_rounds WHERE part = 'daily_search'").all().map((x) => [x.at, x.ok]);
+  assert.deepEqual(rows, [[cst(21, 7, 55), 1]]);
+  await runRound(env, f, cst(22, 7, 55));
+  assert.equal(calls.length, 2, "the next day has its own call");
+});
+
+test("daily search round: a missed 7:55 round is made up at 8:00, before the 8 am line; after 9 am it is not", async () => {
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  const calls = [];
+  const f = withSearch(ok, ANSWER, calls);
+  await runRound(env, f, cst(21, 8, 0));
+  assert.equal(calls.length, 1);
+  assert.match(slack.posts[0], /^Daily site check: all well\. .* Daily search: answered in 0 s\.$/);
+  await runRound(env, f, cst(22, 9, 0));
+  await runRound(env, f, cst(22, 13, 0));
+  assert.equal(calls.length, 1, "a day whose window passed gets no call");
+});
+
+test("daily search: the day is claimed before the call; two rounds at once make one call; a lost result is said", async () => {
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  const claimSeen = [];
+  const calls = [];
+  const claimNow = () => env.FEEDBACK_DB.db.prepare("SELECT v FROM health_meta WHERE k = 'daily_search_day'").get()?.v;
+  const f = withSearch(ok, () => { claimSeen.push(claimNow()); return ANSWER(); }, calls);
+  await Promise.all([runRound(env, f, cst(21, 7, 55)), runRound(env, f, cst(21, 7, 55))]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(claimSeen, ["2026-12-21"], "claimed before the call was made");
+  // A round that dies during the call leaves the claim and no result: no retry, and the 8 am line says so.
+  env.FEEDBACK_DB.db.exec("UPDATE health_meta SET v = '2026-12-22' WHERE k = 'daily_search_day'");
+  await runRound(env, f, cst(22, 7, 55));
+  await runRound(env, f, cst(22, 8, 0));
+  assert.equal(calls.length, 1);
+  assert.match(slack.posts.at(-1), /^Daily site check: NOT all well\. Last 24 hours: .* Daily search: no result today \(the day was claimed, but no result was stored\)\.$/);
+});
+
+test("daily search: a store that does not report the claim makes no call, and the 8 am line says there is no result", async () => {
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  const inner = env.FEEDBACK_DB;
+  const strip = (st) => ({ ...st, bind: (...a) => strip(st.bind(...a)), run: async () => { await st.run(); return { success: true }; } });
+  env.FEEDBACK_DB = { ...inner, prepare: (sql) => strip(inner.prepare(sql)) };
+  const calls = [];
+  const f = withSearch(ok, ANSWER, calls);
+  await runRound(env, f, cst(21, 7, 55));
+  await runRound(env, f, cst(21, 8, 0));
+  assert.equal(calls.length, 0);
+  assert.equal(slack.posts.length, 1);
+  assert.match(slack.posts[0], /^Daily site check: NOT all well\. Last 24 hours: .* Daily search: no result today \(the day was claimed, but no result was stored\)\.$/);
+});
+
+test("daily search: a failure is told at once and in the 8 am line; each failed day is told; the first good day is told as recovered", async () => {
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  let answer = () => new Response(J({ answer: "SECRET degraded text", answer_unavailable: true }), { status: 200 });
+  const calls = [];
+  const f = withSearch(ok, () => answer(), calls);
+  await runRound(env, f, cst(21, 7, 55));
+  assert.deepEqual(slack.posts, [
+    "SEARCH FAILED: the daily search gave no answer at Mon, Dec 21, 7:55 AM CST. Last check: it answered 200, but no answer could be written (answer_unavailable).",
+  ]);
+  await runRound(env, f, cst(21, 8, 0));
+  assert.equal(slack.posts[1], "Daily site check: NOT all well. Last 24 hours: Search: 2 checks, 0 failed; Page scans: 2 checks, 0 failed. " +
+    "Daily search: FAILED (it answered 200, but no answer could be written (answer_unavailable)).");
+  answer = () => new Response("SECRET", { status: 502 });
+  await runRound(env, f, cst(22, 7, 55));
+  assert.equal(slack.posts[2], "SEARCH FAILED: the daily search gave no answer at Tue, Dec 22, 7:55 AM CST. Last check: the cluster is unreachable (it answered 502). " +
+    "Every daily search since Mon, Dec 21, 7:55 AM CST has failed.");
+  answer = ANSWER;
+  await runRound(env, f, cst(23, 7, 55));
+  assert.equal(slack.posts[3], "RECOVERED: the daily search answered again at Wed, Dec 23, 7:55 AM CST, in 0 s. It had failed since Mon, Dec 21, 7:55 AM CST.");
+  await runRound(env, f, cst(24, 7, 55));
+  assert.equal(slack.posts.length, 4, "a good day after a good day says nothing until 8 am");
+  assert.equal(calls.length, 4);
+  assert.ok(!slack.posts.some((p) => p.includes("SECRET")), "no text from a reply reaches Slack");
+});
+
+test("daily search: a failure notice Slack refused is sent next round, once", async () => {
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  const f = withSearch(ok, () => new Response("x", { status: 500 }), []);
+  slack.ok = false;
+  await runRound(env, f, cst(21, 7, 55));
+  slack.ok = true;
+  await runRound(env, f, cst(21, 8, 0));
+  await runRound(env, f, cst(21, 8, 5));
+  assert.equal(slack.posts.length, 3);
+  assert.equal(slack.posts[0], slack.posts[1]);
+  assert.match(slack.posts[1], /^SEARCH FAILED: .* Last check: it answered 500 instead of 200\.$/);
+  assert.match(slack.posts[2], /^Daily site check: NOT all well\. .* Daily search: FAILED \(it answered 500 instead of 200\)\.$/);
+});
+
+test("daily search: with no question set there is no call and the 8 am line has no search part", async () => {
+  const calls = [];
+  const f = withSearch(ok, ANSWER, calls);
+  await runRound(env, f, cst(21, 7, 55));
+  await runRound(env, f, cst(21, 8, 0));
+  assert.equal(calls.length, 0);
+  assert.deepEqual(slack.posts, ["Daily site check: all well. Last 24 hours: Search: 2 checks, 0 failed; Page scans: 2 checks, 0 failed."]);
+});
+
+test("daily search: pure parts: the record, its line and its part of the 8 am line", () => {
+  const r1 = searchRecord(null, { ok: false, detail: "d" }, "2026-12-21", cst(21, 7, 55));
+  assert.deepEqual([r1.notice, r1.down_since, r1.told], ["failed", cst(21, 7, 55), false]);
+  const r2 = searchRecord(r1, { ok: false, detail: "e" }, "2026-12-22", cst(22, 7, 55));
+  assert.equal(r2.down_since, cst(21, 7, 55));
+  const r3 = searchRecord(r2, { ok: true, detail: null, ms: 41500 }, "2026-12-23", cst(23, 7, 55));
+  assert.deepEqual([r3.notice, r3.down_since, r3.was_down_since, r3.ms], ["recovered", null, cst(21, 7, 55), 41500]);
+  assert.match(searchLine(r3), / in 42 s\. /);
+  const r4 = searchRecord(r3, { ok: true, detail: null, ms: 5 }, "2026-12-24", cst(24, 7, 55));
+  assert.deepEqual([r4.notice, searchLine(r4)], [null, ""]);
+  assert.deepEqual(searchDaily("2026-12-23", r3, "2026-12-23"), { ok: true, text: "Daily search: answered in 42 s." });
+  assert.deepEqual(searchDaily("2026-12-22", r3, "2026-12-23"), { ok: false, text: "Daily search: did not run today." });
+  assert.deepEqual(searchDaily("2026-12-24", r3, "2026-12-24"), { ok: false, text: "Daily search: no result today (the day was claimed, but no result was stored)." });
+});
+
+test("scheduled(): at 7:55 am Central the daily search goes through the Worker's own handler to the tunnel, as a POST", async () => {
+  const out = [];
+  globalThis.fetch = async (url, init) => {
+    const req = url instanceof Request ? url : new Request(url, init);
+    if (req.url === HOOK) { slack.posts.push(JSON.parse(await req.text()).text); return new Response("ok"); }
+    out.push({ url: req.url, method: req.method, body: req.method === "POST" ? await req.text() : null });
+    const p = new URL(req.url).pathname;
+    if (p === "/api/search") return ANSWER();
+    return p.startsWith("/scans/") ? new Response(PNG16, { status: 206 }) : new Response('{"status":"search ok"}', { status: 200 });
+  };
+  env.TUNNEL_HOST = "backend.example.invalid";
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  env.ASSETS = { fetch: async () => { throw new Error("a check reached the static pages"); } };
+  await worker.scheduled({ scheduledTime: Date.parse(cst(21, 7, 55)), cron: "*/5 * * * *" }, env, { waitUntil() {} });
+  const s = out.filter((x) => x.url === "https://backend.example.invalid/api/search");
+  assert.deepEqual(s, [{ url: "https://backend.example.invalid/api/search", method: "POST", body: J({ query: Q }) }]);
+  assert.deepEqual(slack.posts, []);
+  const rec = JSON.parse(env.FEEDBACK_DB.db.prepare("SELECT v FROM health_meta WHERE k = 'daily_search'").get().v);
+  assert.equal(rec.ok, true);
+});
+
+test("wrangler.jsonc: the daily search's question is set, and is a question, not a bare reference", () => {
+  const raw = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
+  const q = JSON.parse(raw).vars.HEALTH_DAILY_SEARCH_QUERY;
+  assert.equal(typeof q, "string");
+  assert.ok(q.trim().length > 10, q);
+  assert.ok(!/\d/.test(q), "no chapter or verse numbers: a bare reference takes another path in the backend");
 });
