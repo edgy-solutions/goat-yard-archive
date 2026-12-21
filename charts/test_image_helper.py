@@ -374,6 +374,9 @@ def test_values_frontend_renders_the_expected_object_set():
         "Deployment/litellm",
         "Ingress/gya-frontend",
         "PersistentVolumeClaim/gya-frontend-minio",
+        "PodDisruptionBudget/gya-frontend-api",
+        "PodDisruptionBudget/gya-frontend-cloudflared",
+        "PodDisruptionBudget/gya-frontend-ui",
         "Secret/gya-frontend-minio",
         "Secret/gya-frontend-secrets",
         "Service/gya-frontend-api",
@@ -592,7 +595,7 @@ def test_an_unrelated_change_moves_neither_checksum():
     upgrade a restart and the annotation useless as a signal of what changed.
     """
     _, a, _ = _render(values="values-frontend.yaml")
-    _, b, _ = _render(values="values-frontend.yaml", sets=["api.replicaCount=2"])
+    _, b, _ = _render(values="values-frontend.yaml", sets=["api.replicaCount=1"])
     da, db = _docs(a), _docs(b)
     ra = _by_name(da, "Deployment/gya-frontend-api")["spec"]["replicas"]
     rb = _by_name(db, "Deployment/gya-frontend-api")["spec"]["replicas"]

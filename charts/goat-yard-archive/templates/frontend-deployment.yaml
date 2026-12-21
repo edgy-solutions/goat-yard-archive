@@ -10,6 +10,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ .Release.Service }}
 spec:
   replicas: {{ .Values.ui.replicaCount }}
+  {{- include "goat-yard-archive.oneAtATime" .Values.ui | nindent 2 }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "goat-yard-archive.name" . }}-ui
@@ -66,12 +67,6 @@ spec:
             path: {{ .Values.ui.persistence.hostPath }}
             type: Directory
         {{- end }}
-      {{- with .Values.ui.nodeSelector | default .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.ui.tolerations | default .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "goat-yard-archive.publicPlacement" (dict "root" $ "c" .Values.ui "name" "ui") | nindent 6 }}
+{{- include "goat-yard-archive.publicPdb" (dict "root" $ "c" .Values.ui "name" "ui") }}
 {{- end }}

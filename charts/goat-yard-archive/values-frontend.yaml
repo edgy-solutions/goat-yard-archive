@@ -1,13 +1,10 @@
-# 1. PHYSICAL Separation: Only run on nodes with this label
-nodeSelector: &dmzNode
-  network: dmz
-
-# 2. SECURITY Permission: Allow running on these locked-down nodes
-tolerations: &dmzTol
-- key: "network"
-  operator: "Equal"
-  value: "dmz"
-  effect: "NoSchedule"
+# Public-facing placement: the network=dmz restriction is an option, OFF
+# (RULING_20261220k: the DMZ network was never built). The API, the pages and
+# the tunnel run two copies each, one per power group (ruling 20261220h); see
+# dmz in values.yaml and goat-yard-archive.publicPlacement in _helpers.tpl.
+# MinIO keeps its own dmz lines below: it is held on worker5 by its volume.
+dmz:
+  enabled: false
 
 # Frontend Deployment Values
 nameOverride: "gya-frontend"
@@ -18,7 +15,9 @@ imagePullSecrets:
 
 api:
   enabled: true
-  replicaCount: 1
+  # Two copies, one per power group (item 6). The request limiter (slowapi)
+  # counts in memory, per copy, so each daily limit now applies per copy.
+  replicaCount: 2
   image:
     # Update this to your GitHub repository path:
     # ghcr.io/<USERNAME>/<REPO_NAME>/backend
@@ -34,9 +33,6 @@ api:
   service:
     type: ClusterIP
     port: 8000
-  # Apply DMZ Isolation to MinIO
-  nodeSelector: *dmzNode
-  tolerations: *dmzTol
   env:
     # URL to Weaviate in the *backend* namespace
     # Format: http://<svc-name>.<namespace>.svc.cluster.local
@@ -157,9 +153,16 @@ minio:
     type: Recreate
   rootUser: "minio"
   rootPassword: "minio123"
-  # Apply DMZ Isolation to MinIO
-  nodeSelector: *dmzNode
-  tolerations: *dmzTol
+  # MinIO stays on a dmz-labelled node. This changes nothing today: its
+  # local-path volume already holds it on worker5. Written out here because
+  # the chart-wide dmz anchors were removed (RULING_20261220k).
+  nodeSelector:
+    network: dmz
+  tolerations:
+    - key: "network"
+      operator: "Equal"
+      value: "dmz"
+      effect: "NoSchedule"
   # buckets: REMOVED 2026-10-25. The subchart creates its post-install/upgrade
   # job only under
   #   {{- if or .Values.buckets .Values.users .Values.policies
@@ -209,7 +212,8 @@ minio:
 
 ui:
   enabled: true
-  replicaCount: 1
+  # Two copies, one per power group (item 6).
+  replicaCount: 2
   image:
     # Update this to your GitHub repository path:
     # ghcr.io/<USERNAME>/<REPO_NAME>/frontend
@@ -228,12 +232,6 @@ ui:
     port: 3000
   auth:
     clerkPublishableKey: ""
-  
-  # 1. PHYSICAL Separation: Only run on nodes with this label
-  nodeSelector: *dmzNode
-  
-  # 2. SECURITY Permission: Allow running on these locked-down nodes
-  tolerations: *dmzTol
 
   # Runtime Environment Variables
   env:
@@ -264,7 +262,4 @@ cloudflared:
   enabled: true
   replicaCount: 2
   token: "" # Override via command line
-  
-  # Apply DMZ Isolation
-  nodeSelector: *dmzNode
-  tolerations: *dmzTol
+  # Two copies already; they now go one per power group, never one node.

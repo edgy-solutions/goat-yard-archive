@@ -48,6 +48,23 @@ ingress:
   #    hosts:
   #      - chart-example.local
 
+# Public-facing placement (RULING_20261220k). The DMZ network was planned and
+# never built: every node is on one network, so a network=dmz node restriction
+# protects nothing today. Off: the API, the pages and the tunnel may run on any
+# worker. Kept so it can be turned back on when the DMZ exists. Turning it on
+# with two copies needs a dmz node in EACH power group; today's dmz-labelled
+# nodes (worker4, worker5) are both in group b, so the second copy would stay
+# Pending (the first keeps serving).
+dmz:
+  enabled: false
+  nodeSelector:
+    network: dmz
+  tolerations:
+    - key: "network"
+      operator: "Equal"
+      value: "dmz"
+      effect: "NoSchedule"
+
 # Cloudflare Tunnel (Optional)
 cloudflared:
   enabled: false

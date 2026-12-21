@@ -82,3 +82,92 @@ Fails loudly rather than rendering a malformed image reference. `digest` wins ov
 {{- printf "%s:%s" $repo $tag -}}
 {{- end -}}
 {{- end }}
+
+
+{{/*
+Placement for a public-facing Deployment: api, ui, cloudflared.
+Call: include "goat-yard-archive.publicPlacement" (dict "root" $ "c" .Values.api "name" "api")
+Renders, in this order and each only when it has content:
+  affinity      with replicaCount > 1: copies never share a node, and one copy
+                runs in each power group (node label power-group=a|b, ruling
+                20261220h). Both terms are required, not preferred: a copy that
+                cannot be placed stays Pending and the others keep serving. The
+                hostname term is kept because a node without the power-group
+                label is not separated by the power-group term.
+  nodeSelector  the component's own (or the chart-wide one), plus network=dmz
+                only when dmz.enabled (RULING_20261220k: off until a DMZ exists).
+  tolerations   the same, for the dmz taint.
+*/}}
+{{- define "goat-yard-archive.publicPlacement" -}}
+{{- $root := .root -}}
+{{- $c := .c -}}
+{{- $sel := dict -}}
+{{- with ($c.nodeSelector | default $root.Values.nodeSelector) }}{{- $sel = merge $sel . -}}{{- end }}
+{{- if $root.Values.dmz.enabled }}{{- $sel = merge $sel $root.Values.dmz.nodeSelector -}}{{- end }}
+{{- $tol := list -}}
+{{- with ($c.tolerations | default $root.Values.tolerations) }}{{- $tol = concat $tol . -}}{{- end }}
+{{- if $root.Values.dmz.enabled }}{{- $tol = concat $tol $root.Values.dmz.tolerations -}}{{- end }}
+{{- if gt (int $c.replicaCount) 1 }}
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: {{ include "goat-yard-archive.name" $root }}-{{ .name }}
+            app.kubernetes.io/instance: {{ $root.Release.Name }}
+        topologyKey: kubernetes.io/hostname
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: {{ include "goat-yard-archive.name" $root }}-{{ .name }}
+            app.kubernetes.io/instance: {{ $root.Release.Name }}
+        topologyKey: power-group
+{{- end }}
+{{- with $sel }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $tol }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Rollout and drain shape for a Deployment with more than one copy.
+"strategy": replace one copy at a time, removing the old one first. With one
+copy required in each of two power groups there is no free group for a surge
+pod, so the default (start a new pod first) would leave the rollout stuck.
+*/}}
+{{- define "goat-yard-archive.oneAtATime" -}}
+{{- if gt (int .replicaCount) 1 }}
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 0
+    maxUnavailable: 1
+{{- end }}
+{{- end -}}
+
+{{/*
+PodDisruptionBudget keeping one copy up through a voluntary drain. Rendered
+only with two or more copies: with one, minAvailable 1 would block every drain.
+Call: include "goat-yard-archive.publicPdb" (dict "root" $ "c" .Values.api "name" "api")
+*/}}
+{{- define "goat-yard-archive.publicPdb" -}}
+{{- if gt (int .c.replicaCount) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "goat-yard-archive.fullname" .root }}-{{ .name }}
+  labels:
+    app.kubernetes.io/name: {{ include "goat-yard-archive.name" .root }}-{{ .name }}
+    app.kubernetes.io/instance: {{ .root.Release.Name }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "goat-yard-archive.name" .root }}-{{ .name }}
+      app.kubernetes.io/instance: {{ .root.Release.Name }}
+{{- end }}
+{{- end -}}
