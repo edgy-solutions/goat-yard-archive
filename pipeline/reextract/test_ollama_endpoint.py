@@ -154,7 +154,9 @@ GUARD_SIDE = ("guard_pin.py", "test_endpoint_guard.py")
 ADDRESS_EXCEPTIONS = {"test_localizer45_tiersend.py": ("93.184.216.34",)}
 # ENTRY_BY_ID: entry points that take an endpoint ID and ask the guard (endpoint_for_id).  Unlike
 # THIRTEEN they accept no address at all, so they are not driven through ollama_endpoint.
-ENTRY_BY_ID = ("hebrew_context_axes.py", "hebrew_local_arms.py")
+ENTRY_BY_ID = ("hebrew_context_axes.py", "hebrew_local_arms.py",
+               # Lane B pad 12 v 24 reads on C (ruling 44ca2379e84f1690): endpoint ID from its lock only
+               "pad_reads_c.py")
 # HOSTED_ROUTED: hosted calls that go through the guard's sanctioned hosted_route.
 HOSTED_ROUTED = ("localizer45_run.py",)
 # Three more, 2026-12-17 by Lane B (RULING d9e5cff1 item B): each calls hosted_route on the
