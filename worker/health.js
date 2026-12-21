@@ -30,7 +30,8 @@
 //   HEALTH_SCAN_PATH      path of the one fixed scan
 //   HEALTH_DAILY_SEARCH_QUERY  the fixed question of the daily real search (below); empty means no daily search
 // Read only for the "it is back" reminder, and set with the sign-up (#13), not here:
-//   KIT_API_KEY (secret), KIT_FORM_BACK_ONLINE (var). Without them the reminder says the number is unknown.
+//   KIT_API_KEY (secret), KIT_FORM_BACK_ONLINE and KIT_TAG_BACK_ONLINE_TOLD (vars). Without them the reminder
+//   says the number is unknown.
 //
 // The daily real search (Chris, ruling 5009ec68b3f5cd8a: "Build the daily real search: once a day at a
 // fixed hour, through the site check, spending the signed-in key, one hosted call. Its failure is reported in
@@ -285,11 +286,17 @@ async function postSlack(env, text) {
 // ---- The "it is back" reminder ----
 // Chris, 2026-12-20 (ruling df7a8183ecdda1dd): 'The "it is back" email is sent by me, by hand, from Kit. Nothing
 // sends it automatically. The monitor's "recovered" line in Slack reminds me and gives the number of people on
-// the back_online list.'  Nothing here writes to Kit: one GET, made only when that reminder is due.
-// The number is Kit's count of confirmed (status active) subscribers of the back_online form. The settings are
-// the sign-up's own (#13): KIT_API_KEY (secret) and KIT_FORM_BACK_ONLINE (var). Kit puts the count in the reply
-// when include_total_count=true; where in the reply its documentation does not show, so both places are read,
-// and a reply with no count but every subscriber on its one page is counted by length.
+// the back_online list.'  Nothing here writes to Kit: two GETs, made only when that reminder is due.
+// After he sends that email, the people who got it come off the list (ruling 5009ec68b3f5cd8a); Kit cannot take
+// anyone off a form, so they are tagged back_online_told instead, and the list is "on the form, not tagged told"
+// (#13 removes the tag when someone signs up again).  So the number is Kit's count of confirmed (status active)
+// subscribers of the back_online form, less its count of confirmed subscribers with the told tag.  That
+// subtraction is right only while everyone tagged told is on the form, which Chris's steps keep (he tags from the
+// form's own list); a tag count above the form count is said as a disagreement, never as a number.
+// The settings are the sign-up's own (#13): KIT_API_KEY (secret), KIT_FORM_BACK_ONLINE and
+// KIT_TAG_BACK_ONLINE_TOLD (vars).  Kit puts the count in the reply when include_total_count=true; where in the
+// reply its documentation does not show, so both places are read, and a reply with no count but every
+// subscriber on its one page is counted by length.
 export const KIT_BASE = "https://api.kit.com";
 const KIT_TIMEOUT_MS = 8000;
 const FORM_ID = /^\d{1,15}$/;
@@ -297,10 +304,21 @@ const COUNT = (x) => (Number.isInteger(x) && x >= 0 ? x : null);
 
 export async function backOnlineCount(env) {
   const form = env.KIT_FORM_BACK_ONLINE;
-  if (!env.KIT_API_KEY || typeof form !== "string" || !FORM_ID.test(form)) return { why: "sign-up is not set up" };
+  const told = env.KIT_TAG_BACK_ONLINE_TOLD;
+  if (!env.KIT_API_KEY || typeof form !== "string" || !FORM_ID.test(form) || typeof told !== "string" || !FORM_ID.test(told))
+    return { why: "sign-up is not set up" };
+  const onForm = await activeCount(env, `/v4/forms/${form}/subscribers`);
+  if (!("n" in onForm)) return onForm;
+  const tagged = await activeCount(env, `/v4/tags/${told}/subscribers`);
+  if (!("n" in tagged)) return tagged;
+  if (tagged.n > onForm.n) return { why: `Kit's counts do not agree: ${tagged.n} told, ${onForm.n} on the form` };
+  return { n: onForm.n - tagged.n };
+}
+
+async function activeCount(env, path) {
   let res;
   try {
-    res = await fetch(`${KIT_BASE}/v4/forms/${form}/subscribers?status=active&include_total_count=true&per_page=1000&slim=true`, {
+    res = await fetch(`${KIT_BASE}${path}?status=active&include_total_count=true&per_page=1000&slim=true`, {
       method: "GET",
       headers: { Accept: "application/json", "X-Kit-Api-Key": env.KIT_API_KEY },
       signal: AbortSignal.timeout(KIT_TIMEOUT_MS),

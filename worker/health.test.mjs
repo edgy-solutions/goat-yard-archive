@@ -18,7 +18,10 @@ const PNG16 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0,
 let slack, realFetch, env, kit;
 const KIT_KEY = "kit-key-not-real";
 const KIT_URL = `${KIT_BASE}/v4/forms/2222/subscribers?status=active&include_total_count=true&per_page=1000&slim=true`;
+const KIT_TAG_URL = `${KIT_BASE}/v4/tags/3333/subscribers?status=active&include_total_count=true&per_page=1000&slim=true`;
 const kitCount = (n) => () => new Response(JSON.stringify({ subscribers: [], pagination: { has_next_page: n > 0, total_count: n } }), { status: 200 });
+// Kit answering the form's count and the told tag's count: the list is the difference.
+const kitBoth = (onForm, told) => (u) => (u.startsWith(KIT_BASE + "/v4/tags/") ? kitCount(told)() : kitCount(onForm)());
 
 function d1() {
   const db = new DatabaseSync(":memory:");
@@ -48,12 +51,12 @@ function d1() {
 
 beforeEach(() => {
   slack = { posts: [], ok: true };
-  kit = { calls: [], answer: kitCount(3) };
+  kit = { calls: [], answer: kitBoth(5, 2) };
   realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     const u = typeof url === "string" ? url : url.url;
     if (u === HOOK) { slack.posts.push(JSON.parse(init.body).text); return new Response("ok", { status: slack.ok ? 200 : 500 }); }
-    if (u.startsWith(KIT_BASE + "/")) { kit.calls.push({ url: u, init }); return kit.answer(); }
+    if (u.startsWith(KIT_BASE + "/")) { kit.calls.push({ url: u, init }); return kit.answer(u); }
     throw new Error("unexpected network call to " + u);
   };
   env = {
@@ -65,6 +68,7 @@ beforeEach(() => {
     HEALTH_SCAN_PATH: "/scans/vol1_page100_image1.png",
     KIT_API_KEY: KIT_KEY,
     KIT_FORM_BACK_ONLINE: "2222",
+    KIT_TAG_BACK_ONLINE_TOLD: "3333",
   };
 });
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -244,7 +248,7 @@ test("round timeline: up, one failure, down, quiet, hourly reminder, recovered",
   const back = await round(80, ok);
   assert.deepEqual(back.posts, ["RECOVERED: Search works again, as of Sun, Dec 20, 10:20 PM CST. It was down from Sun, Dec 20, 9:05 PM CST, for 1 h 15 min.\n" +
     'Send the "it is back" email from Kit by hand: 3 people are on the back_online list.']);
-  assert.equal(kit.calls.length, 1, "Kit is asked only for the recovered notice");
+  assert.equal(kit.calls.length, 2, "Kit is asked only for the recovered notice");
   assert.deepEqual((await round(85, ok)).posts, []);
   const rows = env.FEEDBACK_DB.db.prepare("SELECT COUNT(*) AS n, SUM(ok) AS good FROM health_rounds").get();
   assert.deepEqual([rows.n, rows.good], [36, 18 + 3]);   // 18 rounds x 2 parts; scans always good, search good 3 times
@@ -376,15 +380,36 @@ test("wrangler.jsonc: every 5 minutes, and the settings the check reads", () => 
 
 // ---- The "it is back" reminder (Chris, 2026-12-20: the recovered line reminds him and gives the number) ----
 
-test("it is back: Kit is asked once, by GET, for confirmed subscribers of the back_online form", async () => {
+test("it is back: Kit is asked, by GET, for confirmed subscribers of the form and of the told tag", async () => {
   const c = await backOnlineCount(env);
   assert.deepEqual(c, { n: 3 });
-  assert.equal(kit.calls.length, 1);
-  assert.equal(kit.calls[0].url, KIT_URL);
-  assert.equal((kit.calls[0].init.method || "GET").toUpperCase(), "GET");
-  assert.equal(kit.calls[0].init.body, undefined);
-  assert.equal(kit.calls[0].init.headers["X-Kit-Api-Key"], KIT_KEY);
-  assert.equal("Authorization" in kit.calls[0].init.headers, false);
+  assert.deepEqual(kit.calls.map((k) => k.url), [KIT_URL, KIT_TAG_URL]);
+  for (const k of kit.calls) {
+    assert.equal((k.init.method || "GET").toUpperCase(), "GET");
+    assert.equal(k.init.body, undefined);
+    assert.equal(k.init.headers["X-Kit-Api-Key"], KIT_KEY);
+    assert.equal("Authorization" in k.init.headers, false);
+  }
+});
+
+test("it is back: the list is the form less the told tag (ruling 5009ec68b3f5cd8a)", async () => {
+  for (const [onForm, told, want] of [[5, 2, { n: 3 }], [4, 0, { n: 4 }], [4, 4, { n: 0 }], [0, 0, { n: 0 }],
+    [2, 3, { why: "Kit's counts do not agree: 3 told, 2 on the form" }]]) {
+    kit.answer = kitBoth(onForm, told);
+    assert.deepEqual(await backOnlineCount(env), want, `${onForm} on form, ${told} told`);
+  }
+  assert.equal(backLine({ why: "Kit's counts do not agree: 3 told, 2 on the form" }),
+    "Send the \"it is back\" email from Kit by hand. The number on the back_online list could not be read (Kit's counts do not agree: 3 told, 2 on the form).");
+});
+
+test("it is back: the told tag's count failing is said, and no number is given", async () => {
+  const tagOnly = (r) => (u) => (u.startsWith(KIT_BASE + "/v4/tags/") ? r() : kitCount(5)());
+  kit.answer = tagOnly(() => new Response("KIT_DETAIL", { status: 404 }));
+  assert.deepEqual(await backOnlineCount(env), { why: "Kit answered 404" });
+  kit.answer = tagOnly(() => new Response("<html>KIT_DETAIL</html>", { status: 200 }));
+  assert.deepEqual(await backOnlineCount(env), { why: "Kit gave no count" });
+  kit.answer = tagOnly(() => { throw new Error("KIT_DETAIL"); });
+  assert.deepEqual(await backOnlineCount(env), { why: "Kit could not be reached" });
 });
 
 test("it is back: the count is read where Kit puts it, or by length when one page holds everyone", async () => {
@@ -399,7 +424,7 @@ test("it is back: the count is read where Kit puts it, or by length when one pag
     [{ subscribers: [], pagination: { has_next_page: true, total_count: "5" } }, { why: "Kit gave no count" }],
   ];
   for (const [body, want] of cases) {
-    kit.answer = reply(body);
+    kit.answer = (u) => (u.startsWith(KIT_BASE + "/v4/tags/") ? kitCount(0)() : reply(body)());
     assert.deepEqual(await backOnlineCount(env), want, JSON.stringify(body));
   }
   kit.answer = () => new Response("<html>KIT_DETAIL</html>", { status: 200 });
@@ -407,7 +432,8 @@ test("it is back: the count is read where Kit puts it, or by length when one pag
 });
 
 test("it is back: missing settings ask nothing; Kit refusing or unreachable is said without its text", async () => {
-  for (const m of [{ KIT_API_KEY: undefined }, { KIT_API_KEY: "" }, { KIT_FORM_BACK_ONLINE: undefined }, { KIT_FORM_BACK_ONLINE: "22/../x" }]) {
+  for (const m of [{ KIT_API_KEY: undefined }, { KIT_API_KEY: "" }, { KIT_FORM_BACK_ONLINE: undefined }, { KIT_FORM_BACK_ONLINE: "22/../x" },
+    { KIT_TAG_BACK_ONLINE_TOLD: undefined }, { KIT_TAG_BACK_ONLINE_TOLD: "" }, { KIT_TAG_BACK_ONLINE_TOLD: "33/../x" }]) {
     assert.deepEqual(await backOnlineCount({ ...env, ...m }), { why: "sign-up is not set up" }, JSON.stringify(m));
   }
   assert.equal(kit.calls.length, 0);
@@ -435,7 +461,7 @@ test("it is back: no reminder while another part is still down; it comes with th
   const all = await round(15, ok);
   assert.deepEqual(all.posts[0].split("\n").map((l) => l.slice(0, 30)),
     ["RECOVERED: Page scans works ag", 'Send the "it is back" email fr']);
-  assert.equal(kit.calls.length, 1);
+  assert.equal(kit.calls.length, 2);
 });
 
 test("it is back: a recovered post that Slack refused is sent again with the reminder, and Kit is asked again", async () => {
@@ -447,7 +473,7 @@ test("it is back: a recovered post that Slack refused is sent again with the rem
   const again = await round(15, ok);
   assert.equal(again.posts.length, 1);
   assert.match(again.posts[0], /^RECOVERED: Search works again[^\n]*\nSend the "it is back" email from Kit by hand: 3 people are on the back_online list\.$/);
-  assert.equal(kit.calls.length, 2);
+  assert.equal(kit.calls.length, 4);
   assert.deepEqual((await round(20, ok)).posts, []);
 });
 
