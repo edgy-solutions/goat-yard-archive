@@ -1,5 +1,6 @@
 import React from 'react';
 import UpdatesBox from '../components/UpdatesBox';
+import GatheringBlock from '../components/GatheringBlock';
 
 interface UpdatesProps {
     onClose: () => void;
@@ -26,6 +27,7 @@ const Updates: React.FC<UpdatesProps> = ({ onClose }) => {
                     We send a confirmation email first; nothing more comes unless you confirm.
                 </p>
                 <UpdatesBox list="updates" closedNote="Email sign-up isn't open right now. Please check back later." />
+                <GatheringBlock />
             </div>
         </div>
     );

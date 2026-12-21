@@ -47,7 +47,8 @@ beforeEach(() => {
     KIT_API_KEY: KEY,
     KIT_FORM_UPDATES: "1111",
     KIT_FORM_BACK_ONLINE: "2222",
-    KIT_TAG_BACK_ONLINE_TOLD: "3333",
+    KIT_FORM_GATHERING: "3333",
+    KIT_TAG_BACK_ONLINE_TOLD: "4444",
     SUBSCRIBE_LIMITER: limiter(true),
   };
   realFetch = globalThis.fetch;
@@ -69,6 +70,16 @@ test("sign-up: subscriber created inactive, then added to the list's form; 202 c
   assert.deepEqual(env.SUBSCRIBE_LIMITER.keys, ["192.0.2.1"]);
 });
 
+test("each list goes to its own form", async () => {
+  for (const [list, form] of [["updates", "1111"], ["back_online", "2222"], ["gathering", "3333"]]) {
+    calls = [];
+    kit = list === "back_online" ? [201, 204, 201] : [201, 201];
+    const r = await handleSubscribe(post({ email: "reader@example.org", list }), env);
+    assert.equal(r.status, 202, list);
+    assert.equal(calls[calls.length - 1].url, KIT_BASE + `/v4/forms/${form}/subscribers`, list);
+  }
+});
+
 test("the back_online list goes to its own form", async () => {
   kit = [201, 204, 201];
   const r = await handleSubscribe(post({ email: "reader@example.org", list: "back_online" }), env);
@@ -78,7 +89,7 @@ test("the back_online list goes to its own form", async () => {
 
 // --- Off the list after the "it is back" email, and back on it by signing up again (ruling 5009ec68b3f5cd8a).
 
-const UNTAG = (email) => `${KIT_BASE}/v4/tags/3333/subscribers?email_address=${encodeURIComponent(email)}`;
+const UNTAG = (email) => `${KIT_BASE}/v4/tags/4444/subscribers?email_address=${encodeURIComponent(email)}`;
 
 test("told tag: a back_online sign-up removes the told tag by address, by DELETE, before the form add", async () => {
   kit = [201, 204, 201];
@@ -174,6 +185,8 @@ test("unknown list, non-JSON, non-object or oversized body: 400 invalid_request,
   const bodies = [
     { email: "reader@example.org", list: "everything" },
     { email: "reader@example.org" },
+    { email: "reader@example.org", list: "constructor" },
+    { email: "reader@example.org", list: "toString" },
     "not json",
     "[1,2]",
     "null",
@@ -195,6 +208,7 @@ test("missing settings: 503 not_configured and no call", async () => {
     { KIT_API_KEY: "" },
     { KIT_FORM_UPDATES: "" },
     { KIT_FORM_UPDATES: "11/../x" },
+    { KIT_FORM_UPDATES: "constructor" },
     { SUBSCRIBE_LIMITER: undefined },
   ];
   for (const m of missing) {
@@ -263,8 +277,8 @@ test("PUT or DELETE: 405, no call", async () => {
 function ask(list) {
   return new Request(`https://site.example/api/updates/subscribe?list=${encodeURIComponent(list)}`);
 }
-// Answers GET /v4/forms with `list`, and GET /v4/tags with `tagList` (the told tag 3333 by default).
-function forms(list, status = 200, tagList = [{ id: 3333, name: "back_online_told" }], tagStatus = 200) {
+// Answers GET /v4/forms with `list`, and GET /v4/tags with `tagList` (the told tag 4444 by default).
+function forms(list, status = 200, tagList = [{ id: 4444, name: "back_online_told" }], tagStatus = 200) {
   return (n, url) =>
     url.includes("/v4/tags")
       ? new Response(JSON.stringify({ tags: tagList, pagination: { has_next_page: false } }), { status: tagStatus })
@@ -290,11 +304,11 @@ test("open only when every setting is present and Kit lists the form as active",
 test("told tag: back_online is closed unless Kit lists the told tag", async () => {
   const cases = [
     ["tag not listed", forms([FORM(2222)], 200, [{ id: 9, name: "x" }])],
-    ["id only as a prefix", forms([FORM(2222)], 200, [{ id: 33330, name: "x" }])],
+    ["id only as a prefix", forms([FORM(2222)], 200, [{ id: 44440, name: "x" }])],
     ["no tags field", (n, url) => new Response(url.includes("/v4/tags") ? "{}" : JSON.stringify({ forms: [FORM(2222)] }), { status: 200 })],
     ["tags not JSON", (n, url) => new Response(url.includes("/v4/tags") ? "<html>PROVIDER_DETAIL</html>" : JSON.stringify({ forms: [FORM(2222)] }), { status: 200 })],
-    ["tags 401", forms([FORM(2222)], 200, [{ id: 3333 }], 401)],
-    ["tags 500", forms([FORM(2222)], 200, [{ id: 3333 }], 500)],
+    ["tags 401", forms([FORM(2222)], 200, [{ id: 4444 }], 401)],
+    ["tags 500", forms([FORM(2222)], 200, [{ id: 4444 }], 500)],
     ["tags throws", (n, url) => { if (url.includes("/v4/tags")) throw new Error("PROVIDER_DETAIL"); return new Response(JSON.stringify({ forms: [FORM(2222)] })); }],
   ];
   for (const [name, k] of cases) {
@@ -359,14 +373,25 @@ test("closed when the form is not among Kit's active forms, or Kit refuses, fail
 });
 
 test("each list is checked against its own form", async () => {
-  kit = forms([FORM(1111)]);
-  assert.deepEqual(await json(await handleSubscribe(ask("updates"), env, 1000)), { status: "open" });
-  assert.deepEqual(await json(await handleSubscribe(ask("back_online"), env, 1000)), { status: "closed" });
+  const own = { updates: 1111, back_online: 2222, gathering: 3333 };
+  for (const [list, id] of Object.entries(own)) {
+    forgetAvailability();
+    kit = forms([FORM(id)]);
+    for (const asked of Object.keys(own)) {
+      const want = asked === list ? "open" : "closed";
+      assert.deepEqual(await json(await handleSubscribe(ask(asked), env, 1000)), { status: want }, `${list} open; ${asked}`);
+    }
+  }
   forgetAvailability();
   calls = [];
   const noTag = { ...env, KIT_TAG_BACK_ONLINE_TOLD: undefined };
-  assert.deepEqual(await json(await handleSubscribe(ask("updates"), noTag, 1000)), { status: "open" }, "updates needs no tag");
-  assert.equal(calls.length, 1, "updates asks for forms only");
+  for (const list of ["updates", "gathering"]) {
+    forgetAvailability();
+    calls = [];
+    kit = forms([FORM(own[list])]);
+    assert.deepEqual(await json(await handleSubscribe(ask(list), noTag, 1000)), { status: "open" }, `${list} needs no tag`);
+    assert.equal(calls.length, 1, `${list} asks for forms only`);
+  }
 });
 
 test("an unknown list: 400 invalid_request, no call", async () => {
@@ -415,4 +440,14 @@ test("the Worker routes /api/updates/subscribe here, not to the tunnel", async (
   const r = await worker.fetch(post({ email: "reader@example.org", list: "updates" }), { ...env, TUNNEL_HOST: "tunnel.example.invalid" }, {});
   assert.equal(r.status, 202);
   assert.equal(calls.some((c) => c.url.includes("tunnel.example.invalid")), false);
+});
+
+test("a list whose form is unset is not configured, while the others still work", async () => {
+  env.KIT_FORM_GATHERING = "";
+  let r = await handleSubscribe(post({ email: "reader@example.org", list: "gathering" }), env);
+  assert.equal(r.status, 503);
+  assert.deepEqual(await json(r), { status: "not_configured" });
+  assert.equal(calls.length, 0);
+  r = await handleSubscribe(post({ email: "reader@example.org", list: "updates" }), env);
+  assert.equal(r.status, 202);
 });
