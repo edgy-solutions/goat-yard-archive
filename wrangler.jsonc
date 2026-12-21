@@ -9,8 +9,18 @@
     "not_found_handling": "single-page-application"
   },
   "vars": {
-    "TUNNEL_HOST": "origin.goatyardarchive.org"
+    "TUNNEL_HOST": "origin.goatyardarchive.org",
+    // The site check (worker/health.js), following Lane A1's answer on #8 (2026-12-20). Until #8 is live this is
+    // the interim GET /api/books: one Weaviate aggregate, no model call. It answers 200 even when Weaviate fails,
+    // with a fallback list, so the body must hold "Genesis-Numbers". It does not prove LiteLLM, the embedding
+    // servers or the vector search. Once #8 is live: "/api/health/search" and "\"status\":\"ok\"".
+    "SITE_ORIGIN": "https://goatyardarchive.org",
+    "HEALTH_SEARCH_PATH": "/api/books",
+    "HEALTH_SEARCH_EXPECT": "\"Genesis-Numbers\"",
+    "HEALTH_SCAN_PATH": "/scans/vol1_page100_image1.png"
   },
+  // Every 5 minutes. A hand-run `versions deploy` does not apply this; see PR "How this reaches visitors".
+  "triggers": { "crons": ["*/5 * * * *"] },
   // POST /api/feedback (worker/feedback.js): at most 5 reports a minute from one network address,
   // counted per Cloudflare location.  Needs wrangler 4.36.0 or later.
   "ratelimits": [

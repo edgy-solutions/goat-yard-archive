@@ -4,12 +4,15 @@
 //   - /api/*   → forwarded to the home cluster via the cloudflared tunnel
 //   - /scans/* → same (Gill scan PNGs come from MinIO behind the tunnel)
 //   - anything else → served from the static SPA bundle in frontend/dist
+//   - every 5 minutes (wrangler.jsonc "triggers") → the site check (worker/health.js), which sends its requests
+//     through this same fetch handler with the public address
 //
 // TUNNEL_HOST is set in wrangler.jsonc and points at the public hostname
 // the cloudflared tunnel exposes for the home cluster's ingress.
 import { handleFeedback } from "./worker/feedback.js";
+import { runRound } from "./worker/health.js";
 
-export default {
+const worker = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
@@ -25,4 +28,11 @@ export default {
 
     return env.ASSETS.fetch(request);
   },
+
+  async scheduled(controller, env, ctx) {
+    const at = new Date(controller.scheduledTime || Date.now()).toISOString();
+    await runRound(env, (request) => worker.fetch(request, env, ctx), at);
+  },
 };
+
+export default worker;
