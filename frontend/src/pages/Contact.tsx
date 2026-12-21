@@ -2,9 +2,12 @@ import React from 'react';
 
 interface PageProps {
     onClose: () => void;
+    // Opens the same form as "Write to us": stored, then sent to Slack (Chris, 2026-12-20: every route on
+    // the site leads to the same report).
+    onReport: () => void;
 }
 
-const Contact: React.FC<PageProps> = ({ onClose }) => {
+const Contact: React.FC<PageProps> = ({ onClose, onReport }) => {
     return (
         <div className="min-h-full bg-[#FDFBF7] text-[#3E2723] font-serif">
             {/* Custom Header for Overlay */}
@@ -80,12 +83,17 @@ const Contact: React.FC<PageProps> = ({ onClose }) => {
                         <p className="mb-4 text-sm text-[#5D4037]">
                             Encountered a bug, a hallucination, or a missing page? We appreciate your feedback.
                         </p>
-                        <a
-                            href="mailto:support@goatyardarchive.org?subject=Dr. Voluminous Bug Report"
+                        <button
+                            type="button"
+                            onClick={onReport}
                             className="inline-block bg-white border border-[#BCAAA4] text-[#3E2723] px-4 py-2 rounded hover:bg-[#FDFBF7] transition no-underline text-sm font-bold shadow-sm"
                         >
                             Submit Feedback
-                        </a>
+                        </button>
+                        <p className="mt-4 mb-0 text-sm text-[#5D4037]">
+                            Prefer email? Write to{' '}
+                            <a href="mailto:support@goatyardarchive.org" className="text-amber-800 hover:text-amber-600 hover:underline">support@goatyardarchive.org</a>.
+                        </p>
                     </section>
 
                 </div>
