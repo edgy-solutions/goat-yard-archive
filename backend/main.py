@@ -41,6 +41,7 @@ from . import answer_failure
 from . import answer_deadline
 from . import debug_gate
 from . import search_check
+from . import answer_status
 
 # Rate Limiting
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -251,6 +252,9 @@ async def lifespan(app: FastAPI):
     try:
         key_main = os.getenv("OPENROUTER_API_KEY")
         key_anon_check = os.getenv("OPENROUTER_API_KEY_ANON") or key_main # Fallback to main if no anon key
+        if answer_status.anonymous_falls_back():
+            # RULING_20261220aa: the fallback is kept, never silent (also in /api/health/search).
+            print("WARNING: " + answer_status.ANON_FALLBACK_WARNING)
 
         if key_main:
             # Initialize Auth LM with usage flag
@@ -1242,6 +1246,9 @@ async def search(request: Request, req: SearchRequest):
             if stages_capture is not None:
                 stages_capture["answer_error"] = _answer_failure_detail
                 stages_capture["answer_failure_kind"] = _answer_failure_kind
+        # RULING_20261220x item 4: the passive answer status /api/health/search
+        # reports. Once per answer-stage attempt; a fixed kind or None.
+        _answer_status.record(_answer_failure_kind)
 
     tf = time.perf_counter()
     print(f"[TIMING] Total request: {tf-t0:.3f}s")
@@ -1327,10 +1334,17 @@ async def feedback(req: FeedbackRequest):
 # retrieval per SEARCH_CHECK_CACHE_S per process; no model call beyond the
 # query embedding; fixed strings only. See backend/search_check.py.
 _search_check = search_check.from_env(lambda: search_engine)
+# RULING_20261220x item 4: passive status of the answer half, which the check
+# above never calls: the last answer-stage outcome in this process, and each
+# OpenRouter key's used share of its limit (a no-model call, cached). The HTTP
+# status stays the search's alone. See backend/answer_status.py.
+_answer_status = answer_status.AnswerStatus()
+_key_usage = answer_status.key_usage_from_env()
 
 @app.get("/api/health/search")
 async def health_search():
-    body, ok = await _search_check.result()
+    (body, ok), usage = await asyncio.gather(_search_check.result(), _key_usage.body())
+    body = dict(body, answer=_answer_status.body(), openrouter=usage)
     return JSONResponse(status_code=200 if ok else 503, content=body,
                         headers={"Cache-Control": "no-store"})
 

@@ -19,7 +19,11 @@ calls it through the public hostname.
 Load and abuse: the address is public. At most one real search runs per
 `cache_s` seconds in each API process; every other request in that window gets
 the stored result and its age. Concurrent requests during a run share that
-run. The run is bounded by `timeout_s`, so a hung dependency answers 503
+run. The default is 240 s (RULING_20261220y item 3): prod runs one API process,
+so the address can start at most 360 real searches a day whoever calls it, and
+a monitor calling every 300 s always finds the stored result older than 240 s
+unless someone else called in between, so it gets a fresh run or one at most
+240 s old (`age_s` in the body says which). gya-test sets 1 s in its values. The run is bounded by `timeout_s`, so a hung dependency answers 503
 "timeout" rather than holding the monitor's connection open.
 
 The response never carries exception text, the probe query's results or any
@@ -53,7 +57,7 @@ class SearchCheck:
     def __init__(
         self,
         probe: Callable[[], Awaitable[List]],
-        cache_s: float = 30.0,
+        cache_s: float = 240.0,
         timeout_s: float = 20.0,
         clock: Callable[[], float] = time.monotonic,
     ):
@@ -116,6 +120,6 @@ def from_env(get_engine: Callable[[], object]) -> SearchCheck:
 
     return SearchCheck(
         probe,
-        cache_s=_float_env("SEARCH_CHECK_CACHE_S", 30.0),
+        cache_s=_float_env("SEARCH_CHECK_CACHE_S", 240.0),
         timeout_s=_float_env("SEARCH_CHECK_TIMEOUT_S", 20.0),
     )

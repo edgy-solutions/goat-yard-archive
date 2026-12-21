@@ -143,7 +143,7 @@ def test_from_env_reads_settings():
         check = sc.from_env(lambda: None)
         assert check.cache_s == 7.0 and check.timeout_s == 3.5, (check.cache_s, check.timeout_s)
         os.environ["SEARCH_CHECK_CACHE_S"] = "not-a-number"
-        assert sc.from_env(lambda: None).cache_s == 30.0
+        assert sc.from_env(lambda: None).cache_s == 240.0  # prod default, RULING_20261220y item 3
     finally:
         for k, v in old.items():
             if v is None:
