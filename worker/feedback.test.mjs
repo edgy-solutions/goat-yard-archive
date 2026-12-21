@@ -3,7 +3,9 @@
 // Every outside service is a fake: no network call is made.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { handleFeedback, escapeSlack, slackPayload, sitePage, LIMITS, ISSUE_TYPES } from "./feedback.js";
+import { handleFeedback, escapeSlack, slackPayload, sitePage, LIMITS, ISSUE_TYPES, isTestReport } from "./feedback.js";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync, readdirSync } from "node:fs";
 import { isEmail } from "./email.js";
 import worker from "../worker.js";
 
@@ -357,7 +359,7 @@ test("error detail: stored and shown in Slack after a failed search, on one line
   const r = await handleFeedback(req({ ...good, error_detail: detail }), env, ctx);
   assert.equal(r.status, 202);
   const row = env.FEEDBACK_DB.rows[0];
-  assert.equal(row.length, 12, "the INSERT binds twelve values");
+  assert.equal(row.length, 13, "the INSERT binds thirteen values (is_test is the 13th)");
   assert.equal(row[11], "Backend Error: 502 upstream <!channel> timed out", "stored on one line, in error_detail");
   await Promise.all(waits);
   const text = JSON.parse(calls.find((c) => c.url === HOOK).init.body).text;
@@ -392,4 +394,87 @@ test("error detail refused: not a string 400, over the limit 413; the limit itse
   assert.equal(LIMITS.errorDetail, 500, "matches ERROR_DETAIL_MAX in frontend/src/visibleText.ts");
   const ok = await handleFeedback(req({ ...good, error_detail: "x".repeat(LIMITS.errorDetail) }), env, ctx);
   assert.equal(ok.status, 202);
+});
+
+// ---- Test reports are marked, not deleted (Chris, 2026-12-20) ----
+
+test("isTestReport: the word TEST first, any case, after optional spaces; not a longer word", () => {
+  for (const s of ["TEST", "test", "Test: search is slow", "  TEST - hello", "TEST\nsecond line", "tEsT."])
+    assert.equal(isTestReport(s), true, JSON.stringify(s));
+  for (const s of ["", "Testing the form", "tests", "TEST1", "TEST_a", "testé", "a TEST", "The test", "[test] x", null, 42])
+    assert.equal(isTestReport(s), false, JSON.stringify(s));
+});
+
+test("a TEST report is stored with is_test 1 and its Slack line begins [test]", async () => {
+  const r = await handleFeedback(req({ ...good, comment: "TEST: does the form store this?" }), env, ctx);
+  assert.equal(r.status, 202);
+  assert.equal(env.FEEDBACK_DB.rows[0][12], 1);
+  await Promise.all(waits);
+  const text = JSON.parse(calls.find((c) => c.url === HOOK).init.body).text;
+  assert.ok(text.startsWith("[test] *Write to us:*"), text.slice(0, 40));
+});
+
+test("a TEST report with a trace id sends no score to Langfuse; an ordinary one still does", async () => {
+  const t = await handleFeedback(req({ ...good, issue_type: "answer_problem", context: "answer", trace_id: "abc-123",
+                                       comment: "test: the answer was fine" }), env, ctx);
+  assert.equal(t.status, 202);
+  assert.equal(env.FEEDBACK_DB.rows[0][12], 1);
+  await Promise.all(waits);
+  assert.equal(calls.filter((c) => c.url.includes("backend.example.invalid")).length, 0, "a test report: no Langfuse call");
+  assert.ok(calls.some((c) => c.url === HOOK), "the test report still goes to Slack");
+  const o = await handleFeedback(req({ ...good, issue_type: "answer_problem", context: "answer", trace_id: "abc-124",
+                                       comment: "the answer was wrong" }), env, ctx);
+  assert.equal(o.status, 202);
+  await Promise.all(waits);
+  const back = calls.filter((c) => c.url === "https://backend.example.invalid/api/feedback");
+  assert.equal(back.length, 1);
+  assert.equal(JSON.parse(back[0].init.body).trace_id, "abc-124");
+});
+
+test("an ordinary report is stored with is_test 0 and its Slack line has no [test]", async () => {
+  const r = await handleFeedback(req({ ...good, comment: "Testing whether search works: it does not" }), env, ctx);
+  assert.equal(r.status, 202);
+  assert.equal(env.FEEDBACK_DB.rows[0][12], 0);
+  await Promise.all(waits);
+  const text = JSON.parse(calls.find((c) => c.url === HOOK).init.body).text;
+  assert.ok(text.startsWith("*Write to us:*"), text.slice(0, 40));
+  assert.doesNotMatch(text, /\[test\]/);
+});
+
+// The fake database above does not read SQL. Here the real migrations run in SQLite (D1 is SQLite), and the
+// Worker's own INSERT runs against them, so a column the INSERT names but no migration adds fails here.
+function sqliteD1(upTo) {
+  const db = new DatabaseSync(":memory:");
+  const dir = new URL("../migrations/", import.meta.url);
+  const files = readdirSync(dir).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
+  assert.ok(files.includes("0005_feedback_is_test.sql"), "migration 0005 is present");
+  for (const f of files.filter((f) => f.slice(0, 4) <= upTo)) db.exec(readFileSync(new URL(f, dir), "utf8"));
+  return {
+    db,
+    prepare: (sql) => ({ bind: (...args) => ({ run: async () => { db.prepare(sql).run(...args); return { success: true }; } }) }),
+  };
+}
+
+test("real SQL: after migrations 0001-0005 the Worker stores is_test; rows from before default to 0", async () => {
+  const d1 = sqliteD1("0005");
+  env.FEEDBACK_DB = d1;
+  d1.db.exec("INSERT INTO feedback (id, received_at, issue_type, comment, context, slack_status) " +
+             "VALUES ('old', '2026-12-20T00:00:00Z', 'other', 'TEST from before', 'answer', 'sent')");
+  for (const comment of ["TEST one", "A real report"]) {
+    const r = await handleFeedback(req({ ...good, comment }), env, ctx);
+    assert.equal(r.status, 202, comment);
+  }
+  await Promise.all(waits);
+  const got = d1.db.prepare("SELECT comment, is_test FROM feedback ORDER BY comment").all().map((x) => [x.comment, x.is_test]);
+  assert.deepEqual(got, [["A real report", 0], ["TEST from before", 0], ["TEST one", 1]]);
+  // Chris's command for the rows sent before the column existed, by id:
+  d1.db.exec("UPDATE feedback SET is_test = 1 WHERE id IN ('old')");
+  assert.equal(d1.db.prepare("SELECT count(*) AS n FROM feedback WHERE is_test = 0").get().n, 1);
+});
+
+test("real SQL: before migration 0005 the new code is refused as not_stored (apply 0005 first)", async () => {
+  env.FEEDBACK_DB = sqliteD1("0004");
+  const r = await handleFeedback(req(good), env, ctx);
+  assert.equal(r.status, 503);
+  assert.deepEqual(await r.json(), { error: "not_stored" });
 });
