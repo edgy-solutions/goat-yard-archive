@@ -19,7 +19,7 @@ const GatheringBlock: React.FC = () => {
             <p className="text-sm text-[#5D4037] font-serif">
                 Sign up and we will email you the link to join. The link goes only to those who sign up.
             </p>
-            <UpdatesBox list="gathering" />
+            <UpdatesBox list="gathering" closedNote="Sign-up for the gathering isn't open right now. Please check back later." />
         </section>
     );
 };

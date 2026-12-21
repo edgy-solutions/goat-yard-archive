@@ -267,9 +267,15 @@ test("closed when the form is not among Kit's active forms, or Kit refuses, fail
 });
 
 test("each list is checked against its own form", async () => {
-  kit = forms([FORM(1111)]);
-  assert.deepEqual(await json(await handleSubscribe(ask("updates"), env, 1000)), { status: "open" });
-  assert.deepEqual(await json(await handleSubscribe(ask("back_online"), env, 1000)), { status: "closed" });
+  const own = { updates: 1111, back_online: 2222, gathering: 3333 };
+  for (const [list, id] of Object.entries(own)) {
+    forgetAvailability();
+    kit = forms([FORM(id)]);
+    for (const asked of Object.keys(own)) {
+      const want = asked === list ? "open" : "closed";
+      assert.deepEqual(await json(await handleSubscribe(ask(asked), env, 1000)), { status: want }, `${list} open; ${asked}`);
+    }
+  }
 });
 
 test("an unknown list: 400 invalid_request, no call", async () => {

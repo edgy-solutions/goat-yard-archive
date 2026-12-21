@@ -35,4 +35,8 @@ test("a date without a UTC offset, or one that does not parse, is ignored", () =
 test("the date is written in the gathering's own time zone, with its label", () => {
   const s = formatGathering(new Date("2027-02-15T01:00:00Z"), "America/Chicago", "Central Time");
   for (const part of ["Sunday", "February 14, 2027", "7:00", "PM", "Central Time"]) assert.ok(s.includes(part), `${part} in ${s}`);
+  // A second zone for the same instant: the machine's own zone can equal at most one of the two, so a formatter
+  // that ignores the zone fails here wherever the test runs (in Central Time the first case alone cannot see it).
+  const t = formatGathering(new Date("2027-02-15T01:00:00Z"), "Asia/Tokyo", "Japan Time");
+  for (const part of ["Monday", "February 15, 2027", "10:00", "AM", "Japan Time"]) assert.ok(t.includes(part), `${part} in ${t}`);
 });

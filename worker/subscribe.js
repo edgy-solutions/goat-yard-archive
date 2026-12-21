@@ -74,7 +74,7 @@ const PROVIDERS = {
     // True only when Kit lists the form among the account's active (not archived, not trashed) forms.
     // GET /v4/forms returns active forms by default; one page of up to 1000 is read.
     async formOpen(env, list) {
-      const form = list === "updates" ? env.KIT_FORM_UPDATES : env.KIT_FORM_BACK_ONLINE;
+      const form = env[KIT_FORM_VAR[list]];
       const res = await fetch(`${KIT_BASE}/v4/forms?status=active&per_page=1000`, {
         method: "GET",
         headers: { Accept: "application/json", "X-Kit-Api-Key": env.KIT_API_KEY },
