@@ -59,10 +59,34 @@ Weaviate's own replication (`replicas: 2` in one cluster) is **not** used:
 - Each copy's readiness probe (`/v1/.well-known/ready`) removes a copy that is up but not ready.
 - Taking a copy out of service means setting that copy's label to `"false"` in its own values and upgrading it.
 
-**Assumed, not yet checked:**
+**Checked 2026-12-21: the upstream chart cannot run two copies in one namespace.** The shape above does not work as written.
 
-- The upstream chart names its StatefulSet and Services from values (`service.name`, `grpcService.name`, a fullname override), so two installs in one namespace need overrides or separate namespaces.
-- helm is not installed on the machine this was written on, so no render was made. This must be rendered before any pull request changes the chart.
+What was checked:
+
+- The upstream chart `weaviate/weaviate` 17.9.1 (appVersion 1.41.3) was fetched with `helm dependency build` and rendered with helm 3.22.2. It was rendered twice into one namespace, as releases `weaviate-a` and `weaviate-b`, with `service.name` and `grpcService.name` overridden.
+- Only the three Service names follow values. The other names are fixed in the templates, so both releases render the same `StatefulSet/weaviate`, `ConfigMap/weaviate-config` and `Secret/weaviate-cluster-api-basic-auth`. A PodDisruptionBudget, when enabled, is also always `weaviate`. helm would refuse the second install, because those objects belong to the first release.
+- Every selector is fixed to `app: weaviate`: the StatefulSet, the HTTP, gRPC and headless Services, and the PDB. The chart has no value that adds a pod label. So a shared label such as `gya/weaviate-serving` cannot be set through values.
+- The live install (release `weaviate` in gya-backend) and the test site's (release `weaviate` in gya-test) show the same pattern: StatefulSet `weaviate`, Services `weaviate` (80 → 8080) and `weaviate-grpc` (50051), all selecting only `app: weaviate`.
+- **A hazard this exposes:** any second Weaviate pod in gya-backend, however it is installed, carries `app: weaviate`. The live `weaviate` and `weaviate-grpc` Services would send visitors to it at once, before it is levelled. A second copy must never be started in gya-backend under this chart.
+- The live install's chart version is not recorded in the repo. `pipeline/scripts/deploy_helm.sh` installs `weaviate/weaviate` with no `--version`, and the objects carry no `helm.sh/chart` label. Any re-run of that script installs whatever chart is newest at the time (17.9.1 today, whose default Weaviate is 1.41.3; live runs 1.34.0). Reading the version needs `helm list`, which is the operator's.
+
+The options this leaves:
+
+1. **Two namespaces, and the API knows both addresses.** Recommended.
+   - Copy B is today's install, unchanged: release `weaviate` in gya-backend, on worker6 in power group b.
+   - Copy A is a new install of the same chart version and Weaviate image, in its own namespace (for example `gya-weaviate-a`), on a named node in power group a.
+   - Both copies are stock upstream installs, with no rename and no rewrite.
+   - The API takes an ordered list of copies in place of one `WEAVIATE_URL` / `WEAVIATE_GRPC_HOST` (backend/gill_search.py). It uses the first copy. On a connection failure or timeout it retries once on the next, and logs the switch.
+   - "In service" means "in that list", a value in the gya chart. Taking a copy out is a gya-frontend upgrade, not a Weaviate upgrade.
+   - Failover is decided by the API's own timeout, not by the node-monitor grace period, so it can be faster than the 40–50 s above.
+   - Cost: a backend change with its own tests, and a config rollout for every swap.
+   - The live install is not touched until its own levelling step.
+2. **The gya chart renders the Weaviate StatefulSet itself.**
+   - Labels and names are then ours, and the shared-Service design above works as written.
+   - Cost: we own the Weaviate manifest. Every Weaviate upgrade becomes a hand port of upstream's template changes. The live install must also move from the upstream release to ours, which is a reinstall of the serving copy.
+3. **Upstream installs plus a helm post-renderer** that renames objects and adds the label. Not recommended: every install and upgrade would depend on a rewrite step that `helm template` does not show.
+
+Which option to take is Chris's decision. Until then, no chart for the second copy is written.
 
 ### What a node failure looks like with two copies
 
@@ -127,7 +151,8 @@ Before the first run, step 0: **take a backup of today's live Weaviate and copy 
 
 ## What this does NOT solve
 
-- **It is a design, not a change.** No chart is changed and nothing is rendered (helm is missing here). Every chart claim above is a claim to check in the render.
+- **It is a design, not a change.** No chart is changed. The upstream chart has been rendered (see "Checked 2026-12-21"), and that render overturned the one-namespace shape. Option 1 or 2 must itself be rendered, and option 1's API change tested, before any pull request changes the chart.
+- **The live chart version is unknown to this ADR.** A second copy must use the same chart version and the same Weaviate image as live. Until `helm list` names that version, "the same chart" cannot be checked.
 - **Failover is not instant.** Node-monitor grace plus per-connection gRPC pinning means failed searches for tens of seconds. That number comes from the drill, not from here.
 - **Client reconnect is unverified.** If the Weaviate client does not reconnect by itself, the API needs a retry on a broken connection before two copies help at all.
 - **The swap window.** During step 4, for seconds, two visitors can see results from different corpora.
