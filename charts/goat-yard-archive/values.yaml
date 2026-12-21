@@ -175,6 +175,22 @@ minio:
 
 litellm:
   enabled: true
+  # Pinned by digest after the 18-20 Dec 2026 outage: on restart the floating
+  # `main-latest` tag pulled a build that refuses to start without a master
+  # key. This is the digest live and gya-test were fixed to by hand on
+  # 2026-12-20. Move it only to a digest that has been started on gya-test.
+  # The digest wins over the tag (see the goat-yard-archive.image helper).
+  image:
+    repository: ghcr.io/berriai/litellm
+    tag: ""
+    digest: "sha256:1a9625b107f09f80f312ffaa3c7f7f3c0b2bf59a49ed0d5b8c3e90edcc30bb90"
+  # Sets LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY=true. Current
+  # LiteLLM builds will not start without a master key, and the site's API
+  # sends none (backend/gill_search.py and baml_src/main.baml both pass the
+  # placeholder "anything"). Remove this only after a real master key is
+  # configured AND the API sends it. Turning it off by itself stops the pod
+  # from starting.
+  permitWeakOrUnsetMasterKey: true
   ollamaNodes:
     - "http://192.168.1.179:11434"
     - "http://192.168.1.188:11434"
