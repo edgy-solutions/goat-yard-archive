@@ -1319,7 +1319,7 @@ async def feedback(req: FeedbackRequest):
         return {"status": "ok"}
     except Exception as e:
         print(f"Failed to submit feedback score: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to record feedback: {e}")
+        raise HTTPException(status_code=500, detail="Failed to record feedback")
 
 @app.get("/health")
 async def health_check():

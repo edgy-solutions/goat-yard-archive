@@ -299,11 +299,30 @@ def test_SOURCE_every_answer_stage_model_call_goes_through_run_bounded():
     assert 0 <= i_start < i_thread, "the deadline must be set before to_thread copies the context"
 
 
+def _page_timeout_ms(root):
+    """The page's search timeout in ms, read from the page's source: the second
+    argument of the one `controller.abort(), X)` in App.tsx. X is a literal, or a
+    name imported into App.tsx and defined once as `export const X = N` there."""
+    import re as _re
+    src = os.path.join(root, "frontend", "src")
+    with open(os.path.join(src, "App.tsx")) as f:
+        app = f.read()
+    args = _re.findall(r"controller\.abort\(\),\s*([A-Za-z_][A-Za-z0-9_]*|[0-9_]+)\)", app)
+    assert len(args) == 1, args
+    arg = args[0]
+    if arg[0].isdigit():
+        return int(arg.replace("_", ""))
+    imp = _re.findall(r"import\s*\{[^}]*\b%s\b[^}]*\}\s*from\s*'\./([A-Za-z0-9_]+)(?:\.tsx?)?'" % arg, app)
+    assert len(imp) == 1, (arg, imp)
+    with open(os.path.join(src, imp[0] + ".ts")) as f:
+        mod = f.read()
+    vals = _re.findall(r"export\s+const\s+%s\s*=\s*([0-9_]+)\s*;" % arg, mod)
+    assert len(vals) == 1, (arg, imp[0], vals)
+    return int(vals[0].replace("_", ""))
+
+
 def test_the_deadline_leaves_a_margin_under_the_PAGE_timeout():
-    app = _read("frontend/src/App.tsx")
-    ms = re.findall(r"controller\.abort\(\),\s*([0-9_]+)\)", app)
-    assert len(ms) == 1, ms
-    page_s = int(ms[0].replace("_", "")) / 1000.0
+    page_s = _page_timeout_ms(_ROOT) / 1000.0
     assert page_s == ad.PAGE_GIVES_UP_S, (page_s, ad.PAGE_GIVES_UP_S)
     assert ad.DEFAULT_DEADLINE_S + ad.MIN_MARGIN_S <= page_s
     saved = os.environ.pop("ANSWER_DEADLINE_S")
