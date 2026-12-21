@@ -38,6 +38,7 @@ from .verse_ref_query import VerseQueryRefused, verse_sort_key
 from . import printed_pages
 from . import stage_health
 from . import answer_failure
+from . import answer_deadline
 from . import debug_gate
 
 # Rate Limiting
@@ -447,6 +448,9 @@ class FeedbackRequest(BaseModel):
 async def search(request: Request, req: SearchRequest):
     import time
     t0 = time.perf_counter()
+    # The answer stage's deadline counts from here (answer_deadline, ruling
+    # 20261220r): the page gives up 90 s after it sent this request.
+    request_started = time.monotonic()
 
     if not search_engine:
         raise HTTPException(status_code=500, detail="Search Engine not initialized")
@@ -1012,15 +1016,21 @@ async def search(request: Request, req: SearchRequest):
                     available_books_str = ", ".join(books) if books else "Unknown"
 
                     t7 = time.perf_counter()
-                    # 90s matches the frontend's per-request timeout. The bot's
-                    # LLM-generation step plus the optional LLM-repair fallback
-                    # (when difflib can't repair an unverified quote) can push
-                    # the total well past 60s on cold cache or with multiple
-                    # repairs needed.
-                    pred = await asyncio.wait_for(
-                        asyncio.to_thread(bot, question=req.query, context_chunks=raw_results, available_books=available_books_str),
-                        timeout=90.0
-                    )
+                    # Ruling 20261220r: every model call the bot makes ends by
+                    # the deadline (answer_deadline.run_bounded cancels it), so
+                    # none is left running after the page gives up. The deadline
+                    # is set BEFORE to_thread, which copies it into the worker
+                    # thread. This wait ends a little after the deadline, so the
+                    # bot's own AnswerDeadlineExceeded (a TimeoutError) is what
+                    # normally lands in the except below.
+                    _deadline_token = answer_deadline.start(request_started)
+                    try:
+                        pred = await asyncio.wait_for(
+                            asyncio.to_thread(bot, question=req.query, context_chunks=raw_results, available_books=available_books_str),
+                            timeout=answer_deadline.server_wait_s(request_started)
+                        )
+                    finally:
+                        answer_deadline.clear(_deadline_token)
                     t8 = time.perf_counter()
                     print(f"[TIMING] LLM generation (bot): {t8-t7:.3f}s")
 
@@ -1117,7 +1127,7 @@ async def search(request: Request, req: SearchRequest):
                         
                 except asyncio.TimeoutError:
                     if generation:
-                        generation.update(level="ERROR", status_message="LLM generation timed out after 60 seconds")
+                        generation.update(level="ERROR", status_message="LLM generation stopped at the answer deadline (answer_deadline)")
                     answer = "The learned Doctor's quill moves slowly, and the ink has dried before a response could be penned. Please try again."
                     verified = False
                 except Exception as e:

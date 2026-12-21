@@ -23,6 +23,13 @@ try:
 except ImportError:
     import structured_answer  # type: ignore
 
+# Ruling 20261220r: every model call in the answer stage ends by the search's
+# deadline, so none is left running after the page has given up.
+try:
+    from . import answer_deadline
+except ImportError:
+    import answer_deadline  # type: ignore
+
 
 # ---------------------------------------------------------------------------
 # Verbatim quote verification (see ADR-0006).
@@ -245,9 +252,13 @@ def _try_repair_quote_llm(quote_raw: str, source_text: str) -> Optional[str]:
     or None.
     """
     try:
-        # Local import to avoid circular import at module load.
-        from baml_client.sync_client import b
-        result = b.RepairQuote(model_quote=quote_raw, source_text=source_text)
+        # Local import to avoid circular import at module load. The async
+        # client, so the call can be cancelled at the search's deadline; an
+        # AnswerDeadlineExceeded lands in the except below like any failure.
+        from baml_client.async_client import b
+        result = answer_deadline.run_bounded(
+            lambda: b.RepairQuote(model_quote=quote_raw, source_text=source_text),
+            "RepairQuote (LocalRouter)")
         repaired = result.repaired_quote
         if not repaired:
             return None
@@ -1092,7 +1103,13 @@ class GroundedGillBot(dspy.Module):
                 reasoning=gill_answer.reasoning or "",
             )
         else:
-            pred = self.generate_answer(context=formatted_context, question=question, available_books=available_books)
+            # The OpenRouter call. Run async and cancelled at the search's
+            # deadline (answer_deadline), so it cannot outlive the page.
+            pred = answer_deadline.run_bounded(
+                lambda: self.generate_answer.acall(
+                    context=formatted_context, question=question,
+                    available_books=available_books),
+                "OpenRouter answer (DSPy)")
         
         # 3. Assertions (The Critic)
         # Check 1: Format
