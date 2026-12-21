@@ -4,10 +4,11 @@
 // The page shows "thank you" only on that answer (Chris, 2026-12-20: "success shows only when the server
 // confirms it").  After the answer, best effort and never changing it:
 //   - forward the report to one Slack channel through an incoming webhook, visitor text escaped;
-//   - when the report carries a trace id, pass it to the backend's Langfuse score.
+//   - when the report carries a trace id and is not a test, pass it to the backend's Langfuse score
+//     (Chris, 2026-12-20: "A report marked as a test sends no score to Langfuse.").
 //
 // Bindings and settings (none of them in this file):
-//   FEEDBACK_DB                D1 database holding the `feedback` table (migrations/0001 to 0003)
+//   FEEDBACK_DB                D1 database holding the `feedback` table (migrations/0001 to 0005)
 //   FEEDBACK_LIMITER           Workers rate-limiting binding
 //   SLACK_FEEDBACK_WEBHOOK_URL secret; if unset, reports are stored and the forward is recorded as skipped
 //   TUNNEL_HOST                where the backend is reached (already set for the /api/* forward)
@@ -30,6 +31,12 @@
 //              server's own error text is never displayed; "the detail may be sent with a feedback report").
 //              Kept only when context is after_failure; dropped otherwise.
 // The network address is used only as the rate-limit key and is never stored.
+//
+// Test reports are marked, not deleted (Chris, 2026-12-20: "The Worker sets it automatically when the message
+// text starts with the word TEST (any case), and the Slack line for such a report begins "[test]". The export,
+// when built, skips marked rows."): column is_test (migrations/0005) is 1 for such a report, else 0.
+// "The word TEST" means TEST followed by anything but a letter, digit or underscore, after optional leading
+// spaces: "TEST", "test: search", "Test - hello" are marked; "Testing", "tests", "a TEST" are not.
 
 import { isEmail } from "./email.js";
 
@@ -50,6 +57,10 @@ const VIEW = /^[a-z_]{1,30}$/;
 export const CONTEXTS = ["answer", "before_search", "after_failure", "who_we_are"];
 const POSITIVE = "positive_feedback";
 const TRACE_ID = /^[A-Za-z0-9_-]{1,100}$/;
+export const TEST_MARK = /^\s*test(?![\p{L}\p{N}_])/iu;
+export function isTestReport(comment) {
+  return typeof comment === "string" && TEST_MARK.test(comment);
+}
 
 function reply(status, obj) {
   return new Response(JSON.stringify(obj), {
@@ -117,13 +128,13 @@ export function validate(raw) {
     ok: true,
     report: { issue_type, comment, query: query || null, trace_id: trace_id || null, context,
               reply_email: reply || null, page_url: page, page_view: page_view || null, passage: shown || null,
-              error_detail: detail || null },
+              error_detail: detail || null, is_test: isTestReport(comment) ? 1 : 0 },
   };
 }
 
 export function slackPayload(id, report) {
   const lines = [
-    `*Write to us:* ${ISSUE_LABELS[report.issue_type]} (${report.context}) — ${id}`,
+    (report.is_test ? "[test] " : "") + `*Write to us:* ${ISSUE_LABELS[report.issue_type]} (${report.context}) — ${id}`,
     report.comment.trim() ? "> " + escapeSlack(report.comment).replace(/\n/g, "\n> ") : "_(no details given)_",
   ];
   if (report.page_url || report.page_view)
@@ -156,7 +167,7 @@ async function forward(env, id, report, receivedAt) {
   } catch {
     // The report itself is stored; only its forward status is missing.
   }
-  if (report.trace_id && env.TUNNEL_HOST) {
+  if (report.trace_id && env.TUNNEL_HOST && !report.is_test) {
     try {
       await fetch(`https://${env.TUNNEL_HOST}/api/feedback`, {
         method: "POST",
@@ -222,11 +233,11 @@ export async function handleFeedback(request, env, ctx) {
   try {
     await env.FEEDBACK_DB.prepare(
       "INSERT INTO feedback (id, received_at, issue_type, comment, query, trace_id, context, reply_email, " +
-        "page_url, page_view, passage, error_detail, slack_status) " +
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'pending')"
+        "page_url, page_view, passage, error_detail, is_test, slack_status) " +
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'pending')"
     )
       .bind(id, receivedAt, r.issue_type, r.comment, r.query, r.trace_id, r.context, r.reply_email,
-            r.page_url, r.page_view, r.passage, r.error_detail)
+            r.page_url, r.page_view, r.passage, r.error_detail, r.is_test)
       .run();
   } catch {
     return reply(503, { error: "not_stored" });
