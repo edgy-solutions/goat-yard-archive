@@ -83,7 +83,7 @@ const HighlightedContent: React.FC<HighlightedContentProps> = ({
                         className={`transition-colors duration-200 ease-in-out px-0.5 rounded
                             ${isHighlighted ? 'bg-yellow-200 text-black border border-yellow-300 font-medium' : 'hover:bg-amber-50'}
                         `}
-                        title={id}
+                        // no title: hovering showed the raw sentence ID (Chris, 2026-12-20: never shown to a visitor)
                     >
                         {/* We use TextWithVerses to parse and add tooltips to Bible refs */}
                         <TextWithVerses text={sent.text} renderMarkdown={true} footnotes={footnotes} />
