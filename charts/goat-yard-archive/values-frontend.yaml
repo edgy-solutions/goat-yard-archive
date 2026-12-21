@@ -16,7 +16,8 @@ imagePullSecrets:
 api:
   enabled: true
   # Two copies, one per power group (item 6). The request limiter (slowapi)
-  # counts in memory, per copy, so each daily limit now applies per copy.
+  # counts in memory, per copy, so the chart halves each daily limit per copy
+  # (api.dailyLimits in values.yaml): 5 anonymous and 50 signed-in a day each.
   replicaCount: 2
   image:
     # Update this to your GitHub repository path:

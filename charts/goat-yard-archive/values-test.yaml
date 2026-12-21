@@ -26,6 +26,15 @@ api:
     # pair the gate's EFFECT clause abstains, so the RATCHET decides that flip.
     GILL_STRUCTURED_ANSWER: "1"
 
+  # gya-test only: the acceptance gate spends 8 anonymous searches from one
+  # address (docs/releases/RELEASE_0_3_4_RUNBOOK.md). With two copies at 5 each
+  # it would be refused part-way whenever 6 or more land on one copy (about 3
+  # runs in 10 with even spreading). A total of 20 gives each copy 10, which is
+  # what the single test copy allowed before. The site's own totals stay in
+  # values.yaml.
+  dailyLimits:
+    anonymous: 20
+
   image:
     # Pinned to the 0.3.4 BACKEND artefact built by CI run 46305854660 from
     # release-0.3.4 @ 155a381 on 2026-11-29. Manifest-list digest, read from

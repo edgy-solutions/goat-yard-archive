@@ -82,6 +82,20 @@ cloudflared:
 api:
   enabled: true
   replicaCount: 1
+  # Daily search limits as TOTALS for the whole site, per visitor: anonymous
+  # visitors are counted by address, signed-in ones by account. Each search
+  # costs a hosted-model call, so these bound spending.
+  #
+  # Each api copy counts on its own (slowapi, in memory, no shared store), so
+  # the chart gives every copy total / replicaCount, rounded down, through
+  # RATE_LIMIT and AUTH_RATE_LIMIT in the ConfigMap. With two copies that is
+  # 5 and 50 a day per copy: a visitor can never get more than the total, but
+  # may be refused after as few as 5 (or 50) if every request lands on one
+  # copy. Exact counting needs a shared counter (proposed, not built).
+  # The render fails if a total is smaller than replicaCount.
+  dailyLimits:
+    anonymous: 10
+    signedIn: 100
   image:
     # Update this to your GitHub repository path:
     # ghcr.io/<USERNAME>/<REPO_NAME>/backend

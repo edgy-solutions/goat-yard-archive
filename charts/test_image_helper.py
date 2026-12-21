@@ -594,12 +594,18 @@ def test_an_unrelated_change_moves_neither_checksum():
     for any edit at all. It would still fix the defect, and it would make every
     upgrade a restart and the annotation useless as a signal of what changed.
     """
+    # The knob was api.replicaCount until the daily limits became per copy
+    # (RULING_20261220o item 1): the ConfigMap now divides each total by the
+    # number of copies, so a replica change IS a config change and rightly rolls
+    # the pods. The pull policy touches neither the ConfigMap nor the Secret.
     _, a, _ = _render(values="values-frontend.yaml")
-    _, b, _ = _render(values="values-frontend.yaml", sets=["api.replicaCount=1"])
+    _, b, _ = _render(values="values-frontend.yaml", sets=["api.image.pullPolicy=IfNotPresent"])
     da, db = _docs(a), _docs(b)
-    ra = _by_name(da, "Deployment/gya-frontend-api")["spec"]["replicas"]
-    rb = _by_name(db, "Deployment/gya-frontend-api")["spec"]["replicas"]
-    assert ra != rb, "replicaCount did not take effect, so this control tests nothing"
+    def _policy(docs):
+        return (_by_name(docs, "Deployment/gya-frontend-api")["spec"]["template"]
+                ["spec"]["containers"][0]["imagePullPolicy"])
+    ra, rb = _policy(da), _policy(db)
+    assert ra != rb, "pullPolicy did not take effect, so this control tests nothing"
     for name in SHARED_CONSUMERS:
         aa = _pod_annotations(_by_name(da, name))
         bb = _pod_annotations(_by_name(db, name))

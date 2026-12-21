@@ -98,6 +98,26 @@ Renders, in this order and each only when it has content:
                 only when dmz.enabled (RULING_20261220k: off until a DMZ exists).
   tolerations   the same, for the dmz taint.
 */}}
+{{/*
+One copy's share of a site-wide daily search total, as a slowapi limit string.
+The limiter counts per process, so N copies each allowing the total would allow
+N times the total. Rounded down: the copies together never exceed the total.
+Fails the render rather than give a copy 0, which would refuse every search.
+Usage: include "goat-yard-archive.perCopyDailyLimit" (dict "total" X "copies" N "name" "anonymous")
+*/}}
+{{- define "goat-yard-archive.perCopyDailyLimit" -}}
+{{- $total := int .total -}}
+{{- $copies := int .copies -}}
+{{- if lt $copies 1 -}}
+{{- fail (printf "api.replicaCount is %d; the daily limits need at least one copy" $copies) -}}
+{{- end -}}
+{{- $share := div $total $copies -}}
+{{- if lt $share 1 -}}
+{{- fail (printf "api.dailyLimits.%s (%d) is smaller than api.replicaCount (%d): a copy would allow 0 searches a day" .name $total $copies) -}}
+{{- end -}}
+{{- printf "%d/day" $share -}}
+{{- end -}}
+
 {{- define "goat-yard-archive.publicPlacement" -}}
 {{- $root := .root -}}
 {{- $c := .c -}}
