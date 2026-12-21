@@ -520,7 +520,7 @@ function App() {
                     <div className="w-full max-w-4xl max-h-[85vh] overflow-hidden rounded-xl shadow-2xl border border-[#D7CCC8] bg-[#FDFBF7] animate-in zoom-in-95 duration-200 flex flex-col">
                         <div className="flex-1 overflow-y-auto custom-scrollbar">
                             {view === 'about' && <About onClose={closeOverlay} />}
-                            {view === 'contact' && <Contact onClose={closeOverlay} />}
+                            {view === 'contact' && <Contact onClose={closeOverlay} onReport={() => handleReportOpen()} />}
                             {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => setView('contact')} />}
                             {view === 'terms' && <Terms onClose={closeOverlay} />}
                             {view === 'updates' && <Updates onClose={closeOverlay} />}
