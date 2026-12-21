@@ -7,7 +7,7 @@
 //   - when the report carries a trace id, pass it to the backend's Langfuse score.
 //
 // Bindings and settings (none of them in this file):
-//   FEEDBACK_DB                D1 database holding the `feedback` table (migrations/0001_feedback.sql)
+//   FEEDBACK_DB                D1 database holding the `feedback` table (migrations/0001 to 0003)
 //   FEEDBACK_LIMITER           Workers rate-limiting binding
 //   SLACK_FEEDBACK_WEBHOOK_URL secret; if unset, reports are stored and the forward is recorded as skipped
 //   TUNNEL_HOST                where the backend is reached (already set for the /api/* forward)
@@ -18,11 +18,32 @@
 //
 // The optional reply_email ("Your email, if you would like a reply", Chris 2026-12-20) is stored with the
 // report and shown in Slack, and goes nowhere else: not to the backend, not to the email list.
+//
+// Where the visitor was (Chris, 2026-12-20: "the page address, the verse or passage on screen if any, and the
+// search text if they had searched. No address or other personal detail beyond the reply email"):
+//   page_url   the site address with only its `view` parameter kept; every other parameter and the fragment
+//              are dropped here, whatever the page sent, so a sign-in token or tracking tag never lands
+//   page_view  which part of the site was showing (the address does not always say)
+//   passage    the passage shown in the scan panel, as the page labels it
+//   query      the search text, as before
+// The network address is used only as the rate-limit key and is never stored.
 
 import { isEmail } from "./email.js";
 
-export const LIMITS = { bodyBytes: 16384, comment: 4000, query: 1000 };
-export const ISSUE_TYPES = ["hallucination", "bad_citation", "formatting", "site_problem", "other"];
+export const LIMITS = { bodyBytes: 16384, comment: 4000, query: 1000, pageUrl: 2048, passage: 300 };
+// The choices under "What's wrong?" (Chris, 2026-12-20), in his order, with the words the form shows.
+export const ISSUE_LABELS = {
+  site_problem: "The site isn't working",
+  gill_text: "A mistake in Gill's text",
+  answer_problem: "A wrong or odd answer",
+  question_or_hello: "A question, or just to say hello",
+  other: "Other",
+};
+export const ISSUE_TYPES = Object.keys(ISSUE_LABELS);
+// Messages that need words to say anything.
+const NEEDS_WORDS = ["question_or_hello", "other"];
+// A view name is checked by shape, not by a list, so a part of the site added later is not refused.
+const VIEW = /^[a-z_]{1,30}$/;
 export const CONTEXTS = ["answer", "before_search", "after_failure", "who_we_are"];
 const POSITIVE = "positive_feedback";
 const TRACE_ID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -40,10 +61,30 @@ export function escapeSlack(text) {
   return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+// The site address reduced to origin, path and the `view` parameter.  undefined when it is not an
+// http(s) address.
+export function sitePage(raw) {
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return undefined;
+  const view = u.searchParams.get("view");
+  return u.origin + u.pathname + (view !== null && VIEW.test(view) ? "?view=" + view : "");
+}
+
+// One line of plain text: runs of whitespace (newlines included) become one space.
+function oneLine(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 // Returns {ok: true, report} or {ok: false, status, error}.
 export function validate(raw) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, status: 400, error: "invalid" };
-  const { issue_type, comment = "", query = null, trace_id = null, context, reply_email = null } = raw;
+  const { issue_type, comment = "", query = null, trace_id = null, context, reply_email = null,
+          page_url = null, page_view = null, passage = null } = raw;
   if (!ISSUE_TYPES.includes(issue_type)) return { ok: false, status: 400, error: "invalid" };
   if (!CONTEXTS.includes(context)) return { ok: false, status: 400, error: "invalid" };
   if (typeof comment !== "string") return { ok: false, status: 400, error: "invalid" };
@@ -53,24 +94,36 @@ export function validate(raw) {
   if (reply_email !== null && typeof reply_email !== "string") return { ok: false, status: 400, error: "invalid" };
   const reply = reply_email === null ? "" : reply_email.trim();
   if (reply !== "" && !isEmail(reply)) return { ok: false, status: 400, error: "invalid_reply_email" };
-  if (comment.length > LIMITS.comment || (query !== null && query.length > LIMITS.query))
+  if (page_url !== null && typeof page_url !== "string") return { ok: false, status: 400, error: "invalid" };
+  if (page_view !== null && (typeof page_view !== "string" || !VIEW.test(page_view)))
+    return { ok: false, status: 400, error: "invalid" };
+  if (passage !== null && typeof passage !== "string") return { ok: false, status: 400, error: "invalid" };
+  if (comment.length > LIMITS.comment || (query !== null && query.length > LIMITS.query) ||
+      (page_url !== null && page_url.length > LIMITS.pageUrl) || (passage !== null && passage.length > LIMITS.passage))
     return { ok: false, status: 413, error: "too_long" };
-  // A report with no words and nothing to point at says nothing.
-  if (comment.trim() === "" && issue_type === "other" && !query && !trace_id)
+  const page = page_url === null || page_url.trim() === "" ? null : sitePage(page_url.trim());
+  if (page === undefined) return { ok: false, status: 400, error: "invalid" };
+  const shown = passage === null ? "" : oneLine(passage);
+  // A message with no words and nothing to point at says nothing.
+  if (comment.trim() === "" && NEEDS_WORDS.includes(issue_type) && !query && !trace_id)
     return { ok: false, status: 400, error: "invalid" };
   return {
     ok: true,
     report: { issue_type, comment, query: query || null, trace_id: trace_id || null, context,
-              reply_email: reply || null },
+              reply_email: reply || null, page_url: page, page_view: page_view || null, passage: shown || null },
   };
 }
 
 export function slackPayload(id, report) {
   const lines = [
-    `*Site report* \`${report.issue_type}\` (${report.context}) — ${id}`,
+    `*Write to us:* ${ISSUE_LABELS[report.issue_type]} (${report.context}) — ${id}`,
     report.comment.trim() ? "> " + escapeSlack(report.comment).replace(/\n/g, "\n> ") : "_(no details given)_",
   ];
-  if (report.query) lines.push("Query: " + escapeSlack(report.query));
+  if (report.page_url || report.page_view)
+    lines.push("Page: " + escapeSlack(report.page_url || "(no address)") +
+      (report.page_view ? " (showing: " + report.page_view + ")" : ""));
+  if (report.passage) lines.push("Passage on screen: " + escapeSlack(report.passage));
+  if (report.query) lines.push("Search: " + escapeSlack(oneLine(report.query)));
   if (report.trace_id) lines.push("Trace: " + report.trace_id);
   lines.push(report.reply_email ? "Reply to: " + escapeSlack(report.reply_email) : "No reply address given.");
   return { text: lines.join("\n") };
@@ -161,9 +214,10 @@ export async function handleFeedback(request, env, ctx) {
   try {
     await env.FEEDBACK_DB.prepare(
       "INSERT INTO feedback (id, received_at, issue_type, comment, query, trace_id, context, reply_email, " +
-        "slack_status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending')"
+        "page_url, page_view, passage, slack_status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending')"
     )
-      .bind(id, receivedAt, r.issue_type, r.comment, r.query, r.trace_id, r.context, r.reply_email)
+      .bind(id, receivedAt, r.issue_type, r.comment, r.query, r.trace_id, r.context, r.reply_email,
+            r.page_url, r.page_view, r.passage)
       .run();
   } catch {
     return reply(503, { error: "not_stored" });
