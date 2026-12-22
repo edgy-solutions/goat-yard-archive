@@ -26,8 +26,13 @@ export default {
       } catch {
         return reply(400, { error: "invalid" });
       }
+      // A control character has no place in any path here, and a trailing newline would match the backend's
+      // route pattern ("$" in Python matches before a final "\n"), so refuse them outright. A space is allowed:
+      // the verse lookup sends references such as "Genesis 1:1" in the path.
+      if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(normal)) return reply(400, { error: "invalid" });
       normal = normal.replace(/\/+/g, "/").split(";")[0];
-      if (/^\/api\/feedback(\/.*)?$/.test(normal)) return reply(404, { error: "not_found" });
+      // Refuse by prefix, not by an exact pattern: nothing that starts like the feedback path may be forwarded.
+      if (normal.startsWith("/api/feedback")) return reply(404, { error: "not_found" });
     }
 
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/scans/")) {

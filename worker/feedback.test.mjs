@@ -434,11 +434,22 @@ test("error detail refused: not a string 400, over the limit 413; the limit itse
 
 test("route guard: non-canonical spellings of /api/feedback are 404 and never forwarded", async () => {
   const e = { ...env, ASSETS: { fetch: async () => new Response("asset") } };
-  for (const p of ["/api/feedback/", "/api/%66eedback", "/api/feedback;x", "/api//feedback", "/api/feedback/x", "/scans/../api/feedback/", "/api/%2Ffeedback"]) {
+  for (const p of ["/api/feedback/", "/api/%66eedback", "/api/feedback;x", "/api//feedback", "/api/feedback/x", "/scans/../api/feedback/", "/api/%2Ffeedback", "/api/feedbackx", "/api/feedback.json", "/api/feedback%20"]) {
     const r = await worker.fetch(new Request("https://site.example.invalid" + p, { method: "POST", body: "{}" }), e, ctx);
     assert.equal(r.status, 404, p);
     assert.deepEqual(await r.json(), { error: "not_found" }, p);
     assert.equal(r.headers.get("Cache-Control"), "no-store");
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("route guard: control characters in a path are 400 and never forwarded", async () => {
+  const e = { ...env, ASSETS: { fetch: async () => new Response("asset") } };
+  for (const p of ["/api/feedback%0A", "/api/feedback%0D", "/api/feedback%0D%0A", "/api/feedback%09",
+                   "/api/feedback%00", "/api/feedback%E2%80%A8", "/api/books%0A", "/scans/x%00.png"]) {
+    const r = await worker.fetch(new Request("https://site.example.invalid" + p, { method: "POST", body: "{}" }), e, ctx);
+    assert.equal(r.status, 400, p);
+    assert.deepEqual(await r.json(), { error: "invalid" }, p);
   }
   assert.equal(calls.length, 0);
 });
@@ -450,6 +461,9 @@ test("route guard: exact path reaches handleFeedback; other /api/ and /scans/ ar
   await worker.fetch(new Request("https://site.example.invalid/scans/x.png"), e, ctx);
   assert.ok(calls.some((c) => c.url === "https://backend.example.invalid/api/books"));
   assert.ok(calls.some((c) => c.url === "https://backend.example.invalid/scans/x.png"));
+  // The verse lookup (frontend TextWithVerses) puts a reference with spaces and a colon in the path.
+  await worker.fetch(new Request("https://site.example.invalid/api/verse/" + encodeURIComponent("Genesis 1:1")), e, ctx);
+  assert.ok(calls.some((c) => c.url === "https://backend.example.invalid/api/verse/Genesis%201%3A1"), calls.map((c) => c.url).join("|"));
   const n = calls.length;
   const r = await worker.fetch(new Request("https://site.example.invalid/api/%E0%A4%A"), e, ctx);
   assert.equal(r.status, 400);
