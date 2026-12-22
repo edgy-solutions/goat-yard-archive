@@ -24,7 +24,8 @@ export default function AnalyticsManager() {
             if (nativeConsent || backfillConsent) {
                 // ✅ They signed the contract -> Turn on Tracking
                 if (!posthog.has_opted_in_capturing()) {
-                    posthog.opt_in_capturing();
+                    // Every visit starts opted out (main.tsx), so this runs once per visit: no $opt_in event each time.
+                    posthog.opt_in_capturing({ captureEventName: false });
 
                     // Identify them now that it is safe
                     posthog.identify(user.id, {
@@ -49,7 +50,9 @@ export default function AnalyticsManager() {
         // 3. ANONYMOUS STRATEGY (The "Visitor")
         else if (!isSignedIn) {
             // Ensure we are NOT tracking anonymous users (as per your compromise)
-            if (posthog.has_opted_in_capturing()) {
+            // Every visit starts opted out (main.tsx), so the saved opt-in is gone by now; clear the identity
+            // left from an earlier signed-in visit, too.
+            if (posthog.has_opted_in_capturing() || posthog.get_property('$user_state') === 'identified') {
                 posthog.opt_out_capturing();
                 posthog.reset(); // Clear any old data
             }

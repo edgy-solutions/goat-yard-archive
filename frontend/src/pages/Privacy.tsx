@@ -76,6 +76,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                                 {' '}It records the pages you view, what you click, and a replay of your screen.
                                 What you type is hidden in the replay, and so is your question where the page shows it back to you.
                                 It also gets your email address.
+                                If you mark an answer as helpful while signed in, PostHog gets your question with it.
                                 If you use "Write to us" or "Report a problem" while signed in, PostHog also gets what you wrote, the question on screen if there was one, and which passages were found for it.
                                 <span className="block mt-1">
                                     If you are not signed in, nothing you do is recorded.

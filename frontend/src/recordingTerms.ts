@@ -10,10 +10,16 @@ export const RECORDING_SENTENCE =
 export const clerkLocalization = {
     signUp: {
         legalConsent: {
+            // Clerk shows one of three labels, depending on which of the two links are set in Clerk; each
+            // carries the sentence.
             checkbox: {
                 label__termsOfServiceAndPrivacyPolicy:
                     'I agree to the {{ termsOfServiceLink || link("Terms of Service") }} and the {{ privacyPolicyLink || link("Privacy Policy") }}. ' +
                     RECORDING_SENTENCE,
+                label__onlyTermsOfService:
+                    'I agree to the {{ termsOfServiceLink || link("Terms of Service") }}. ' + RECORDING_SENTENCE,
+                label__onlyPrivacyPolicy:
+                    'I agree to the {{ privacyPolicyLink || link("Privacy Policy") }}. ' + RECORDING_SENTENCE,
             },
         },
     },

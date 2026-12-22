@@ -31,6 +31,14 @@ if (POSTHOG_KEY) {
         // client: posthog-js lets the client's maskAllInputs win over the project setting in PostHog.
         session_recording: {
             maskAllInputs: true
+        },
+        // posthog-js keeps a visitor's opt-in in the browser between visits. A visit must not be recorded on
+        // that alone: whoever opens the page may have signed out elsewhere, or Clerk may never load. So every
+        // visit starts opted out, and AnalyticsManager opts in again only once Clerk says this visitor is
+        // signed in and has accepted the terms. `loaded` runs before the first pageview and before any queued
+        // event is sent.
+        loaded: (ph) => {
+            if (ph.has_opted_in_capturing()) ph.opt_out_capturing()
         }
     })
 }
