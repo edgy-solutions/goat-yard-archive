@@ -108,6 +108,14 @@ test("times are said in Central time, CST in winter and CDT in summer", () => {
 
 // ---- One check ----
 
+test("a check that answers in time leaves no timer behind to abort its request later", async () => {
+  const seen = [];
+  const r = await checkPart("search", env, fetcher(ok, seen), at(0), 50);
+  assert.equal(r.ok, true);
+  await new Promise((res) => setTimeout(res, 150));
+  assert.equal(seen[0].signal.aborted, false, "the timeout was not cleared");
+});
+
 test("search check: 200 with the expected text passes; the request is a GET of the public address", async () => {
   const seen = [];
   const r = await checkPart("search", env, fetcher(ok, seen), at(0));
@@ -222,6 +230,21 @@ test("state: no reminder while the latest round was good and the window has not 
   assert.equal(notice(s, at(125)), null, "no reminder after a good round");
   s = step(s, { ok: false, detail: "x" }, at(130));
   assert.equal(notice(s, at(130)), "reminder", "a failed round brings the reminder back");
+});
+
+test("state: a recovered line Slack refused does not hide the next outage", () => {
+  let s = step(step(fresh(), { ok: false, detail: "x" }, at(0)), { ok: false, detail: "x" }, at(5));
+  s = told(s, "down", at(5));
+  s = step(step(s, { ok: true }, at(10)), { ok: true }, at(15));
+  assert.equal(notice(s, at(15)), "recovered");                       // Slack refuses it: told() is not called
+  for (let i = 0; i < 12; i++) s = step(s, { ok: true }, at(20 + i * 5));   // a clean window: the first outage is gone
+  s = step(step(s, { ok: false, detail: "y" }, at(200)), { ok: false, detail: "y" }, at(205));
+  assert.equal(s.status, "down");
+  assert.equal(s.failing_since, at(200));
+  assert.equal(notice(s, at(205)), "down", "a new outage is told as down, not as a reminder of the old one");
+  s = told(s, "down", at(205));
+  assert.equal(s.told_since, at(200));
+  assert.equal(notice(s, at(210)), null, "and is told once");
 });
 
 test("state: a part that recovers before Slack heard it was down says nothing", () => {
@@ -532,6 +555,15 @@ test("daily search: an answer is 200, readable, not unavailable, not refused and
     [200, J({ answer: null }), "it answered 200 with an empty answer"],
     [200, J({}), "it answered 200 with an empty answer"],
   ]) assert.equal(answerFailure(st, body), words, `${st} ${body}`);
+});
+
+test("daily search: an answer in time leaves no timer behind to abort its request later", async () => {
+  env.HEALTH_DAILY_SEARCH_QUERY = Q;
+  const calls = [];
+  const r = await dailySearch(env, withSearch(ok, ANSWER, calls), 50);
+  assert.equal(r.ok, true);
+  await new Promise((res) => setTimeout(res, 150));
+  assert.equal(calls[0].signal.aborted, false, "the timeout was not cleared");
 });
 
 test("daily search: one POST of the fixed question to the public /api/search, not signed in; failures in fixed words", async () => {

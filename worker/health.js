@@ -332,7 +332,9 @@ export function step(prev, result, nowIso) {
 
 // What Slack should hear about one part now, or null. Pure.
 export function notice(s, nowIso) {
-  if (s.status === "down" && s.told !== "down") return "down";
+  // A down line is owed for each outage, so compare the outage's start with the one Slack was told about: if a
+  // "recovered" line was refused by Slack, told stays "down", and the next outage would otherwise post nothing.
+  if (s.status === "down" && (s.told !== "down" || s.told_since !== s.failing_since)) return "down";
   if (s.status === "up" && s.told === "down") return "recovered";
   // No "still down" while the latest round was good: the part is on its way back (waiting for UP_AFTER good rounds
   // and a clear window), and the reminder would say it is not working when the last check passed.
