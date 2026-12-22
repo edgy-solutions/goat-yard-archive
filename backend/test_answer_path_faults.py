@@ -457,17 +457,20 @@ def _checked_strings(tree):
     return out
 
 
-def _class_root_unsafe(tree, root, cls=None):
+def _class_root_unsafe(tree, root, cls=()):
     """Why a registration's class root may not be the class at run time (round 14, AH-3), or None. `cls` is the
     class name of a dotted registration `root.sub.Cls`: a store of an attribute named Cls through any alias of
-    the module (`_e = slowapi.errors; _e.Cls = X`) swaps the class too (round 15, cold review of f3b809c, AJ-3)."""
+    the module (`_e = slowapi.errors; _e.Cls = X`) swaps the class too (round 15, cold review of f3b809c, AJ-3).
+    `cls` is every part after the root: a store of the middle part (`_s = slowapi; _s.errors = X`) swaps the class
+    as well (round 16, cold review of b530b70, AM-3)."""
     roots, attrs, _ = _stores(tree)
     if root in roots:
         return "main.py stores to or deletes an attribute or item of %s" % root
     if root in attrs:
         return "main.py stores an attribute named %s" % root
-    if cls is not None and cls in attrs:
-        return "main.py stores an attribute named %s (round 15, AJ-3)" % cls
+    for part in cls:
+        if part in attrs:
+            return "main.py stores an attribute named %s (round 15, AJ-3; round 16, AM-3)" % part
     if set(_all_bindings(tree).get(root, [])) != {"import"} and any(s == root for s, _n in _checked_strings(tree)):
         return "main.py names %s in a string" % root   # a plain-import root: see the module-object routes (14b)
     mod = _module_scope(tree)
@@ -588,9 +591,9 @@ def _unread_routes(tree):
             elif not (_CLASS_SHAPED.fullmatch(parts[-1]) and all(_MODULE_SHAPED.fullmatch(x) for x in parts[:-1])):
                 add("a registration whose first argument %s is not shaped module.Class; it may be a status code such "
                     "as 429 (round 12, cold review of a9b43cd, I-2)" % ast.unparse(first), node)
-            elif _class_root_unsafe(tree, root.id, parts[-1]):
+            elif _class_root_unsafe(tree, root.id, parts):
                 add("a registration whose first argument %s may not be the class at run time: %s (round 14, AH-3)"
-                    % (ast.unparse(first), _class_root_unsafe(tree, root.id, parts[-1])), node)
+                    % (ast.unparse(first), _class_root_unsafe(tree, root.id, parts)), node)
         else:
             add("a registration whose first argument (%s) is not a bare class name" % ast.unparse(first), node)
     return sorted(set(found), key=lambda x: x[1])
@@ -724,7 +727,8 @@ def _module_bindings(tree):
     Module level is everything outside function, lambda and class bodies, so a name bound inside a top-level
     `if`/`try`/`for`/`while`/`with`/`match` counts, as do all binding forms: assignment targets (tuples too), an
     annotated assignment with a value, `+=`, `for` targets, `with ... as`, `except ... as`, walrus, import aliases,
-    match captures, `del`, and a def or class name (cold review of d27c29c, I-3)."""
+    match captures, `del`, and a def or class name (cold review of d27c29c, I-3). A walrus in a parameter, return
+    or module-level annotation binds too (round 16, cold review of b530b70, AM-1)."""
     count, nested = {}, set()
 
     def add(name, direct):
@@ -743,6 +747,14 @@ def _module_bindings(tree):
             else:
                 for d in n.args.defaults + [x for x in n.args.kw_defaults if x is not None]:
                     walk(d)
+                # round 16 (cold review of b530b70, AM-1): annotations run when the def does, so a walrus in one
+                # binds a module-level name, as in `_module_scope` (round 15, AJ-4)
+                a = n.args
+                for x in a.posonlyargs + a.args + a.kwonlyargs + [a.vararg, a.kwarg]:
+                    if x is not None and x.annotation is not None:
+                        walk(x.annotation)
+                if n.returns is not None:
+                    walk(n.returns)
             return
         if isinstance(n, ast.Lambda):
             for d in n.args.defaults + [x for x in n.args.kw_defaults if x is not None]:
@@ -779,6 +791,7 @@ def _module_bindings(tree):
             if n.value is not None:  # an annotation alone binds nothing
                 walk(n.target, True)
                 walk(n.value)
+            walk(n.annotation)   # round 16, AM-1: a walrus in a module-level annotation binds
         else:
             for c in ast.iter_child_nodes(n):
                 walk(c)
@@ -1459,7 +1472,10 @@ def _dynamic_scan(tree):
     route, a string naming a module-level name, a store on a backend module or through a call (round 14)."""
     touched, dyn = set(), []
     _b = _all_bindings(tree)
-    module_names = {x for x in _module_bindings(tree)[0] if set(_b.get(x, [])) != {"import"}}   # 14b: not plain imports
+    # 14b: not names bound only by plain `import X`. A name bound by `from M import Y` counts, so a forward-reference
+    # annotation such as `request: "Request"` exits 2 (stated, the safe direction; round 16, cold review of b530b70,
+    # AM-4).
+    module_names = {x for x in _module_bindings(tree)[0] if set(_b.get(x, [])) != {"import"}}
     for n in _module_scope(tree):
         if isinstance(n, ast.Name) and n.id == "locals":
             dyn.append("locals at module level")   # round 14, AH-1: there it is the module's own dict
@@ -1708,7 +1724,10 @@ def _helper_text(call):
     # Read the def only when it IS what the name is at run time (cold review of 94a4783, I-3): the name is bound once,
     # by its own def (not in `_rebound`), the def has no decorator, and the name is bound nowhere inside the handler
     # or the delegate being read (a local def, lambda, assignment, import, loop or with target, walrus, parameter).
-    if f.name in _MAIN_REBOUND or f.decorator_list or any(_binds_name(x, f.name) for x in FNS):
+    # Round 16 (cold review of b530b70, AM-2): nor when main.py stores an attribute named like it anywhere
+    # (`_holder.m._limit_text = old`), as for the handler and a delegate.
+    if (f.name in _MAIN_REBOUND or f.decorator_list or any(_binds_name(x, f.name) for x in FNS)
+            or f.name in _TOUCHED):
         return None
     ps = _params(f)
     bind = {nm: d for nm, d in ps}
