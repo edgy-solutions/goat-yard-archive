@@ -7,7 +7,7 @@
 //
 // TUNNEL_HOST is set in wrangler.jsonc and points at the public hostname
 // the cloudflared tunnel exposes for the home cluster's ingress.
-import { handleFeedback } from "./worker/feedback.js";
+import { handleFeedback, reply } from "./worker/feedback.js";
 
 export default {
   async fetch(request, env, ctx) {
@@ -15,6 +15,19 @@ export default {
 
     if (url.pathname === "/api/feedback") {
       return handleFeedback(request, env, ctx);
+    }
+
+    // Other spellings of the feedback path (trailing slash, percent-encoding, ";" suffix, doubled "/")
+    // must not slip past handleFeedback's checks to the backend's own endpoint, so compare a normal form.
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/scans/")) {
+      let normal;
+      try {
+        normal = decodeURIComponent(url.pathname);
+      } catch {
+        return reply(400, { error: "invalid" });
+      }
+      normal = normal.replace(/\/+/g, "/").split(";")[0];
+      if (/^\/api\/feedback(\/.*)?$/.test(normal)) return reply(404, { error: "not_found" });
     }
 
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/scans/")) {
