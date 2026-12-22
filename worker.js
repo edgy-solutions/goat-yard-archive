@@ -30,7 +30,12 @@ export default {
       // route pattern ("$" in Python matches before a final "\n"), so refuse them outright. A space is allowed:
       // the verse lookup sends references such as "Genesis 1:1" in the path.
       if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(normal)) return reply(400, { error: "invalid" });
-      normal = normal.replace(/\/+/g, "/").split(";")[0];
+      // The path is forwarded as received, so the check must not depend on what decodes or resolves it later.
+      // A percent-escape left after one decoding (double encoding, "%2566") or a "." or ".." segment made with
+      // an encoded "/" ("%2F..%2F") is refused: no caller of this site sends either.
+      normal = normal.replace(/\/+/g, "/");
+      if (/%[0-9A-Fa-f]{2}/.test(normal) || normal.split("/").some((seg) => seg === "." || seg === ".."))
+        return reply(400, { error: "invalid" });
       // Refuse by prefix, not by an exact pattern: nothing that starts like the feedback path may be forwarded.
       if (normal.startsWith("/api/feedback")) return reply(404, { error: "not_found" });
     }

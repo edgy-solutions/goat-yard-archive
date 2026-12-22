@@ -446,12 +446,28 @@ test("route guard: non-canonical spellings of /api/feedback are 404 and never fo
 test("route guard: control characters in a path are 400 and never forwarded", async () => {
   const e = { ...env, ASSETS: { fetch: async () => new Response("asset") } };
   for (const p of ["/api/feedback%0A", "/api/feedback%0D", "/api/feedback%0D%0A", "/api/feedback%09",
-                   "/api/feedback%00", "/api/feedback%E2%80%A8", "/api/books%0A", "/scans/x%00.png"]) {
+                   "/api/feedback%00", "/api/feedback%E2%80%A8", "/api/books%0A", "/scans/x%00.png",
+                   "/api/verse/%C2%85", "/api/verse/%C2%9F", "/api/verse/%7F"]) {
     const r = await worker.fetch(new Request("https://site.example.invalid" + p, { method: "POST", body: "{}" }), e, ctx);
     assert.equal(r.status, 400, p);
     assert.deepEqual(await r.json(), { error: "invalid" }, p);
   }
   assert.equal(calls.length, 0);
+});
+
+test("route guard: double encoding and encoded dot segments are 400 and never forwarded", async () => {
+  const e = { ...env, ASSETS: { fetch: async () => new Response("asset") } };
+  for (const p of ["/api/%2566eedback", "/api/%2566eedback/", "/api/books%2500", "/api/x%2F..%2Ffeedback",
+                   "/api/x%2F.%2Ffeedback", "/scans/a%2F..%2F..%2Fapi%2Ffeedback", "/api/verse/Genesis%25201%253A1"]) {
+    const r = await worker.fetch(new Request("https://site.example.invalid" + p, { method: "POST", body: "{}" }), e, ctx);
+    assert.equal(r.status, 400, p);
+    assert.deepEqual(await r.json(), { error: "invalid" }, p);
+  }
+  assert.equal(calls.length, 0);
+  // A dot inside a segment is not a dot segment: still forwarded.
+  await worker.fetch(new Request("https://site.example.invalid/api/verse/" + encodeURIComponent("Gen. 1:1")), e, ctx);
+  await worker.fetch(new Request("https://site.example.invalid/scans/volume1/page100_image1.png"), e, ctx);
+  assert.equal(calls.length, 2, calls.map((c) => c.url).join("|"));
 });
 
 test("route guard: exact path reaches handleFeedback; other /api/ and /scans/ are still forwarded; bad encoding is 400", async () => {
