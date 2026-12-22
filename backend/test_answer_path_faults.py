@@ -50,6 +50,107 @@ call), or none, is could-not-judge (exit 2). A clean return beside a non-clean o
 beside a judged-fault return reads as could-not (exit 2): the register is not sure what is sent.
 Stated limits kept: a write to `answer` before the block is not run (N-3 of d27c29c); a delegate read by F8 is read as
 its def (only a helper CALLED in the text gets the I-3 test).
+
+Cold review of e83469d (direction rule: when this file cannot be sure, it exits 2, never 0):
+I-1, N-2. Exception-handler registration is an ALLOW-LIST. Counted: a top-level call statement
+`X.add_exception_handler(...)` and a decorator `@X.exception_handler(...)` on a top-level def. Any other mention of
+`add_exception_handler`, `exception_handler` or `exception_handlers` (a stored alias, `functools.partial(...)`), a
+counted form inside a loop, comprehension, `if`, `with`, `try` or function body, any `from M import *`, and
+RateLimitExceeded bound any way but one plain `from M import RateLimitExceeded` (no `as`) fail the precondition (exit
+2). First argument of a counted form: the class RateLimitExceeded (counted); an int other than 429, such as 404
+(ignored, N-2); another name only if main.py binds it exactly once, by `from M import Name`; an attribute only if its
+root is bound exactly once by a plain `import`; anything else exits 2. The int 429, and a name or attribute whose last
+part has no lower-case letter (a constant such as HTTP_429_TOO_MANY_REQUESTS), exit 2: starlette consults a
+status-code handler before a class handler when the exception is an HTTPException, and this file cannot see offline
+whether slowapi's RateLimitExceeded is one (round 11, R7).
+I-2. F8 reads a def only when it is what runs: a name main.py stores an attribute on (`name.__code__ = ...`), deletes
+(`del name`) or passes to `setattr` is unsure (F8 could-not, exit 2), and ANY call of `globals`, `vars`, `setattr`,
+`exec` or `eval` in main.py makes every read def unsure: a fix that uses one of these exits 2. The star import is
+closed by I-1.
+I-3. The forked child moves the pipe's write end to a random fd in 200..999 before the block runs, keeps the number in
+a local, and ends with status 3 if that fd's inode changed or its own write fails. The parent keeps a nonce in a local
+and requires child status 0 and exactly one JSON object on the pipe holding the nonce and `done: true`. The block's
+builtins copy also stops `open`, `compile`, `exec`, `eval`, `globals`, `vars`, `breakpoint`, `input` and `setattr`.
+STATED: this file defends against shapes of a fix, not against code written to attack it. A block that reaches the
+register's own objects (for example through a stand-in's `__globals__`) can still forge a result.
+N-1. A `return` inside the failure block still exits 2 (the block runs as module code); the message now says so.
+
+Cold review of a9b43cd (round 12; same direction rule):
+I-1. The child picks its pipe's fd BELOW the open-file soft limit (RLIMIT_NOFILE): in 200..999 when at least 64
+numbers there are below the limit, else in 3..limit-1. It tries another number when one is open or `dup2` refuses it
+(up to 200 tries). If none is free it ends with status 4 and the parent names the limit (exit 2; raise `ulimit -n`).
+Before this, under `ulimit -n 256` most runs exited 2 whatever main.py held. Under a low limit the number is easier
+to guess; the inode check and the nonce still apply.
+I-2. First argument of a counted form, now an allow-list of shapes: the class RateLimitExceeded (counted); an int
+literal other than 429 (ignored, N-2); a class-shaped name (CapWords: a capital first, a lower-case letter, no `_`)
+bound exactly once by a plain `from M import Name`; a builtin exception class that main.py never binds (N-5); an
+attribute `module.sub.Class` whose root is bound exactly once by a plain `import`, whose middle parts are lower-case
+module names and whose last part is class-shaped. Anything else exits 2: the int 429, an enum value such as
+`http.HTTPStatus.TOO_MANY_REQUESTS.value` (which passed F8 in a9b43cd), and any constant-shaped or lower-case name.
+STATED: a class-shaped name that main.py imports but that holds a status code (`from M import TooMany`, where M sets
+TooMany = 429) is read as a class.
+N-3. STATED: text read from a handler parameter or from app state (`request.app.state.msg`, set by main.py to the old
+text) reads as no literal, so as reworded: F8 passes while the visitor sees the old text. This file reads the
+handler's literals; it does not follow values through the request, app state or settings. Same family as round 10's
+"context that does not tell who was limited still counts".
+N-4. A method named like a dynamic builtin (`r.eval(...)`, `session.exec(...)`) still makes every read def unsure
+(exit 2, the safe direction). The message names a method with a leading dot (".eval") and says this file reads names,
+not what they are bound to. A bare reference (`f = setattr`, then `f(...)`) now counts as well as a call; before
+this, that route put the old handler's code back and passed F8.
+N-5. A handler for a builtin exception class that main.py does not rebind (`ValueError`, `Exception`) no longer exits 2.
+N-6. STATED, widened: code in the block can reach the child's frames (a `with` whose `__exit__` receives a traceback:
+`tb.tb_frame.f_back`), and so the nonce, the fd and `os`, without naming any register object. Code written to attack
+this file can forge a result through frames as well as through a stand-in's `__globals__`.
+
+Cold review of 62e2509 (round 13; same direction rule):
+F-1. Round 12 counted a bare NAME `setattr`, but the same code swap spelled another way still passed F8: `from builtins
+import setattr as _sa`, `builtins.setattr` not called, `getattr(builtins, 'setattr')`, `object.__setattr__(h,
+'__code__', ...)` and `h.__setattr__(...)`. Each put the old handler's code back. Rather than add these one by one,
+every read def is now unsure (exit 2) when main.py has ANY of the following:
+- an attribute of a dynamic name (`x.setattr`, `x.eval`), called or not;
+- an attribute that reaches a function's or module's inside: `__setattr__`, `__delattr__`, `__getattribute__`,
+  `__code__`, `__dict__`, `__globals__`, `__builtins__`, `__closure__`, `__defaults__`, `__kwdefaults__`;
+- an import of the `builtins` module, or an import of a dynamic name (`from M import setattr`);
+- the names `__builtins__` or `__import__`;
+- a string equal to a dynamic name, to one of those attribute names, or to "builtins" (a getattr or import route).
+STATED: a name built at run time from pieces (`"set" + "attr"`) is code written to attack this file, and is not seen.
+F-2. An edit of the builtins module (`builtins.ValueError = 429`, `__builtins__.ValueError = 429`,
+`sys.modules['builtins']...`) is closed by F-1's rule: each needs `builtins` as a name, a string or an import.
+F-3. A dotted class registration whose root is bound only by plain imports (`import starlette.exceptions` and `import
+starlette.status`, both binding `starlette`) is accepted; before, the second import made it exit 2.
+
+Cold review of 5aa4b1d (round 14; same direction rule):
+AH-1. The module's namespace could still be written without one of round 13's routes, and F8 passed with the old
+text: `locals()[...] = old` at module level, `sys._getframe().f_globals[...]`, `inspect.currentframe().f_globals[...]`,
+`sys.modules[__name__].handler = old`, and `mock.patch.object(sys.modules[__name__], 'handler', old).start()`. Every
+read def is now also unsure (exit 2) when main.py has:
+- `locals` at module level (outside def, lambda and class bodies; inside a function it reads that function only);
+- `delattr`, counted like the five dynamic names;
+- a frame or module-table route, as an attribute, an imported name or a string: `f_globals`, `f_locals`,
+  `f_builtins`, `f_back`, `gi_frame`, `cr_frame`, `ag_frame`, `tb_frame`, `_getframe`, `currentframe`, `modules`;
+- a string equal to a name main.py binds at module level (a def, a class, a `from` import, an assignment): a write
+  by name (`d['handler']`, `patch.object(m, 'handler', ...)`) needs one. A name bound ONLY by plain `import`
+  statements (`import http`) is left out: `@app.middleware("http")` and logger names are common, and a fix that
+  adds `import http` must still be able to pass;
+- an import of `importlib`, `gc`, `inspect`, `ctypes`, `unittest` or `mock`, or an attribute `import_module`,
+  `get_referrers`, `get_objects` or `getmodule`: the routes to main.py's module object or dict by which such a
+  plain-import name could be written by name;
+- an attribute store or `del` whose attribute is a top-level def's name (`<anything>.handler = old`): that def is
+  unsure.
+AH-2. A store or `del` on an attribute or item of a backend module main.py imports (`from . import m` then
+`m.TEXT = old`) makes every read def unsure: the register reads that module's literals from its source. So does a
+store whose target chain passes through a call (`f().TEXT = old`), whose object it cannot name.
+AH-3. A registration's class root (`codes.TooMany`, or a bare `TooMany`) is a route not read (exit 2) when main.py
+also stores to or deletes an attribute of it (`codes.TooMany = 429`), stores an attribute of that name anywhere
+(`sys.modules[__name__].codes = ...`), or names it in a string (`locals()['codes'] = ...`); and it must be bound by an
+import AT MODULE LEVEL (an import found only inside a function is a NameError when main.py loads, an outage).
+`x.RateLimitExceeded` now has its root read by the same rule as any dotted class.
+AH-4. A string piece of an f-string that also has a `{...}` part (`f"eval{run_id}"`) is not a string this file
+checks; an f-string with no `{...}` part is checked as its whole value.
+AH-5. `from .builtins import x` (a backend file named builtins) is not the builtins module and no longer counts.
+STATED, unchanged: a name built at run time from pieces, including from f-string pieces, is code written to attack
+this file and is not seen. A store on a module main.py did not import itself (reached by `importlib`, a call or a
+table) is seen only through the routes above.
 """
 import ast
 import os
@@ -250,33 +351,160 @@ def _attr_named(n, name):
     return isinstance(n, ast.Attribute) and n.attr == name
 
 
-def _assigned_at_top(tree):
-    """Names main.py binds by assignment outside def, class and lambda bodies (an alias such as `_E = RateLimitExceeded`)."""
-    out = set()
+def _all_bindings(tree):
+    """{name: [kind, ...]} for EVERY binding of a name anywhere in main.py (any scope). kind is "from" for
+    `from M import X` (no `as`), "import" for `import X` (no `as`), "other" for everything else: an `as` alias, an
+    assignment, a for or with target, a def, class or parameter, an except or match name, a walrus, `del`, `global`
+    (cold review of e83469d, I-1: an alias, a loop target or a partial let a second handler in unseen)."""
+    out = {}
 
-    def walk(n):
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            return
-        if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
-            if not (isinstance(n, ast.AnnAssign) and n.value is None):
-                for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
-                    out.update(x.id for x in ast.walk(t) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store))
-        for c in ast.iter_child_nodes(n):
-            walk(c)
+    def add(name, kind):
+        out.setdefault(name, []).append(kind)
 
-    for s in tree.body:
-        walk(s)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            add(n.id, "other")
+        elif isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                if a.name != "*":
+                    add(a.asname or a.name, "other" if a.asname else "from")
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                add(a.asname or a.name.split(".")[0], "other" if a.asname else "import")
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            add(n.name, "other")
+        elif isinstance(n, ast.arg):
+            add(n.arg, "other")
+        elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name:
+            add(n.name, "other")
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            add(n.rest, "other")
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            for x in n.names:
+                add(x, "other")
     return out
 
 
+_CLASS_SHAPED = re.compile(r"[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*")   # CapWords: fullmatch only
+_MODULE_SHAPED = re.compile(r"[a-z_][a-z0-9_]*")                    # a lower-case module name: fullmatch only
+
+
+def _builtin_exception_class(name):
+    import builtins
+    v = getattr(builtins, name, None)
+    return isinstance(v, type) and issubclass(v, BaseException)
+
+
+def _module_scope(tree):
+    """Every node main.py runs at module level: all of it except the bodies of defs, lambdas and classes (their
+    decorators, defaults and bases are module level). Round 14 (cold review of 5aa4b1d, AH-1, AH-3)."""
+    out, todo = [], list(tree.body)
+    while todo:
+        n = todo.pop()
+        out.append(n)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            todo.extend(n.decorator_list + n.args.defaults + [x for x in n.args.kw_defaults if x is not None])
+            if n.returns is not None:
+                todo.append(n.returns)
+        elif isinstance(n, ast.Lambda):
+            todo.extend(n.args.defaults + [x for x in n.args.kw_defaults if x is not None])
+        elif isinstance(n, ast.ClassDef):
+            todo.extend(n.decorator_list + n.bases + [k.value for k in n.keywords])
+        else:
+            todo.extend(ast.iter_child_nodes(n))
+    return out
+
+
+def _stores(tree):
+    """(chain roots stored to or deleted, attribute names stored to or deleted, whether a stored chain passes through a
+    call) for every attribute or item target in main.py: `a.b.c = x` gives root `a` and attribute `c`."""
+    roots, attrs, via_call = set(), set(), False
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Attribute, ast.Subscript)) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            if isinstance(n, ast.Attribute):
+                attrs.add(n.attr)
+            root = n.value
+            while isinstance(root, (ast.Attribute, ast.Subscript, ast.Call)):
+                if isinstance(root, ast.Call):
+                    via_call = True
+                    root = root.func
+                else:
+                    root = root.value
+            if isinstance(root, ast.Name):
+                roots.add(root.id)
+    return roots, attrs, via_call
+
+
+def _checked_strings(tree):
+    """[(string, node)] for every string constant this file checks: each one, except a piece of an f-string that also
+    has a `{...}` part; an f-string with no `{...}` part is checked as its whole value (round 14, AH-4)."""
+    skip, out = set(), []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.JoinedStr):
+            if any(isinstance(v, ast.FormattedValue) for v in n.values):
+                skip.update(id(v) for v in n.values)
+            else:
+                skip.update(id(v) for v in n.values)
+                out.append(("".join(v.value for v in n.values if isinstance(v, ast.Constant)), n))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip:
+            out.append((n.value, n))
+    return out
+
+
+def _class_root_unsafe(tree, root):
+    """Why a registration's class root may not be the class at run time (round 14, AH-3), or None."""
+    roots, attrs, _ = _stores(tree)
+    if root in roots:
+        return "main.py stores to or deletes an attribute or item of %s" % root
+    if root in attrs:
+        return "main.py stores an attribute named %s" % root
+    if set(_all_bindings(tree).get(root, [])) != {"import"} and any(s == root for s, _n in _checked_strings(tree)):
+        return "main.py names %s in a string" % root   # a plain-import root: see the module-object routes (14b)
+    mod = _module_scope(tree)
+    if not any(isinstance(n, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name.split(".")[0]) == root
+                                                                    for a in n.names) for n in mod):
+        return "%s is not imported at module level (an import only inside a function fails when main.py loads)" % root
+    return None
+
+
 def _unread_routes(tree):
-    """[(what, line)] for each way main.py sets exception handlers that this file does not read."""
-    bound, found = _assigned_at_top(tree), []
+    """[(what, line)] for each way main.py sets exception handlers that this file does not read. An allow-list (cold
+    review of e83469d, I-1, N-2): the only counted forms are a top-level call statement `X.add_exception_handler(...)`
+    and a decorator `@X.exception_handler(...)` on a top-level def. Any other mention of those attribute names (a
+    reference such as `_add = app.add_exception_handler`, a `functools.partial`) is a route this file does not read;
+    so is a counted form inside a loop, comprehension, `if`, `with`, `try` or function body, a star import, a
+    RateLimitExceeded bound any way but one plain `from M import RateLimitExceeded`, and a first argument that is not
+    one of the allowed shapes (round 12, cold review of a9b43cd, I-2, N-5): the class, an int literal other than 429
+    (ignored: N-2), a class-shaped name bound exactly once by a plain `from M import Name`, a builtin exception class
+    main.py never binds, or `module.sub.Class` whose root is bound only by plain `import` statements (round 13)."""
+    binds, found = _all_bindings(tree), []
+    counted = {}   # id(func Attribute node) -> first-argument node (or None) of a counted form
 
     def add(what, n):
         found.append((what, n.lineno))
 
+    for s in tree.body:
+        if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and _attr_named(s.value.func, "add_exception_handler"):
+            c = s.value
+            counted[id(c.func)] = c.args[0] if c.args else next(
+                (k.value for k in c.keywords if k.arg == "exc_class_or_status_code"), None)
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in s.decorator_list:
+                if isinstance(d, ast.Call) and _attr_named(d.func, "exception_handler"):
+                    counted[id(d.func)] = d.args[0] if d.args else next(
+                        (k.value for k in d.keywords if k.arg == "exc_class_or_status_code"), None)
+    if binds.get("RateLimitExceeded") not in (None, ["from"]):
+        found.append(("RateLimitExceeded bound other than once by `from M import RateLimitExceeded` (an alias, a "
+                      "second binding or an assignment)", 1))
     for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names):
+            add("a star import (`from %s import *`), which can rebind any name" % (n.module or "."), n)
+        if isinstance(n, ast.ImportFrom) and any(a.name == "RateLimitExceeded" and a.asname for a in n.names):
+            add("RateLimitExceeded imported `as` another name", n)
+        if isinstance(n, ast.Attribute) and n.attr in _HANDLER_WORDS and id(n) not in counted:
+            add("a reference to .%s that is not a counted registration (a stored alias, a partial, a nested or "
+                "conditional registration)" % n.attr, n)
         if isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)):
             if (isinstance(n, ast.Subscript) and _attr_named(n.value, "exception_handlers")) or _attr_named(n, "exception_handlers"):
                 add("a store to .exception_handlers", n)
@@ -288,14 +516,51 @@ def _unread_routes(tree):
             add("a call of .exception_handlers.%s(...)" % n.func.attr, n)
         if any(k.arg == "exception_handlers" for k in n.keywords):
             add("an exception_handlers= keyword", n)
-        fname = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id if isinstance(n.func, ast.Name) else None
-        if fname in ("add_exception_handler", "exception_handler"):
-            first = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "exc_class_or_status_code"), None)
-            if first is None or not isinstance(first, (ast.Name, ast.Attribute)):
-                add("%s(%s, ...), whose first argument is not a bare class name" % (
-                    fname, ast.unparse(first) if first is not None else "nothing"), n)
-            elif isinstance(first, ast.Name) and first.id in bound:
-                add("%s(%s, ...), whose first argument is a name main.py assigns (an alias)" % (fname, first.id), n)
+    for fid, first in counted.items():
+        node = next(x for x in ast.walk(tree) if isinstance(x, ast.Attribute) and id(x) == fid)
+        if first is None:
+            add("a registration with no first argument", node)
+        elif isinstance(first, ast.Name) and first.id == "RateLimitExceeded":
+            if binds.get("RateLimitExceeded") != ["from"]:
+                add("a registration of RateLimitExceeded, which is not bound exactly once by `from M import "
+                    "RateLimitExceeded`", node)
+            elif _class_root_unsafe(tree, "RateLimitExceeded"):
+                add("a registration of RateLimitExceeded, which may not be the class at run time: %s (round 14, AH-3)"
+                    % _class_root_unsafe(tree, "RateLimitExceeded"), node)
+        elif isinstance(first, ast.Constant) and type(first.value) is int and first.value == 429:
+            add("a registration for status code 429, which starlette consults before the class handler when the "
+                "exception is an HTTPException (round 11, R7: not judged offline)", node)
+        elif isinstance(first, ast.Constant) and type(first.value) is int:
+            pass   # a status code other than 429 (ignored, N-2); `x.RateLimitExceeded` is read as a dotted class below
+        elif isinstance(first, ast.Name):
+            if first.id not in binds and _builtin_exception_class(first.id):
+                pass   # a builtin exception class main.py never binds (round 12, N-5)
+            elif not _CLASS_SHAPED.fullmatch(first.id):
+                add("a registration whose first argument %s is not class-shaped (CapWords); it may be a status code "
+                    "such as 429 (round 12, cold review of a9b43cd, I-2)" % first.id, node)
+            elif binds.get(first.id) != ["from"]:
+                add("a registration whose first argument %s is not bound exactly once by a plain `from M import %s`"
+                    % (first.id, first.id), node)
+            elif _class_root_unsafe(tree, first.id):
+                add("a registration whose first argument %s may not be the class at run time: %s (round 14, AH-3)"
+                    % (first.id, _class_root_unsafe(tree, first.id)), node)
+        elif isinstance(first, ast.Attribute):
+            parts, root = [], first
+            while isinstance(root, ast.Attribute):
+                parts.insert(0, root.attr)
+                root = root.value
+            # round 13 (cold review of 62e2509, F-3): `import a.b` and `import a.c` both bind `a` to package a
+            if not (isinstance(root, ast.Name) and binds.get(root.id) and set(binds[root.id]) == {"import"}):
+                add("a registration whose first argument %s has a root not bound only by plain `import` statements"
+                    % ast.unparse(first), node)
+            elif not (_CLASS_SHAPED.fullmatch(parts[-1]) and all(_MODULE_SHAPED.fullmatch(x) for x in parts[:-1])):
+                add("a registration whose first argument %s is not shaped module.Class; it may be a status code such "
+                    "as 429 (round 12, cold review of a9b43cd, I-2)" % ast.unparse(first), node)
+            elif _class_root_unsafe(tree, root.id):
+                add("a registration whose first argument %s may not be the class at run time: %s (round 14, AH-3)"
+                    % (ast.unparse(first), _class_root_unsafe(tree, root.id)), node)
+        else:
+            add("a registration whose first argument (%s) is not a bare class name" % ast.unparse(first), node)
     return sorted(set(found), key=lambda x: x[1])
 
 
@@ -419,6 +684,7 @@ import json as _json
 import select as _select
 import signal as _signal
 import time as _time
+import resource as _resource
 
 
 def _module_bindings(tree):
@@ -787,6 +1053,9 @@ def _block_builtins():
 
     b = dict(vars(_builtins))
     b["exit"], b["quit"], b["__import__"] = stop("exit()"), stop("quit()"), stop("an import")
+    # Cold review of e83469d, I-3: no file access, no code from text, no namespace reach, no debugger or prompt.
+    for name in ("open", "compile", "exec", "eval", "globals", "vars", "breakpoint", "input", "setattr"):
+        b[name] = stop(name + "()")
     return b
 
 
@@ -798,22 +1067,55 @@ def _in_child(work):
     (cold review of 94a4783, I-1)."""
     sys.stdout.flush()
     sys.stderr.flush()
+    # Cold review of e83469d, I-3: the parent's nonce lives in this local only (never a module global); the child
+    # writes it back, and the parent accepts exactly one JSON object holding it. The child moves the pipe's write end
+    # to a random fd before the block runs, keeps the number in a local, and ends with status 3 if the pipe's inode
+    # changed during the block or its own write fails. Round 12 (cold review of a9b43cd, I-1): the fd is below the
+    # open-file soft limit (200..999 when 64 or more of those are below it, else 3..limit-1); a number that is open or
+    # that dup2 refuses is skipped, up to 200 tries; none free ends the child with status 4, named by the parent.
+    nonce = os.urandom(16).hex()
+    soft = _resource.getrlimit(_resource.RLIMIT_NOFILE)[0]
+    fd_hi = 1000 if soft == _resource.RLIM_INFINITY or soft > 1000 else soft
+    fd_lo = 200 if fd_hi - 200 >= 64 else 3
     rfd, wfd = os.pipe()
     pid = os.fork()
     if pid == 0:
+        code = 3
         try:
             os.close(rfd)
+            spare = os.dup(wfd)
+            out_fd = None
+            for _try in range(200 if fd_hi > fd_lo else 0):
+                cand = fd_lo + int.from_bytes(os.urandom(2), "big") % (fd_hi - fd_lo)
+                try:
+                    os.fstat(cand)      # open already: try another
+                    continue
+                except OSError:
+                    pass
+                try:
+                    os.dup2(spare, cand)
+                except OSError:
+                    continue
+                out_fd = cand
+                break
+            if out_fd is None:
+                os._exit(4)             # no free fd below the open-file limit: the parent names it
+            os.close(spare)
+            os.close(wfd)
+            ino = os.fstat(out_fd).st_ino
             try:
-                msg = {"done": True, "ok": True, "value": work()}
+                msg = {"done": True, "nonce": nonce, "ok": True, "value": work()}
             except BaseException as e:  # SystemExit and KeyboardInterrupt too: they are a result, not an exit
-                msg = {"done": True, "ok": False, "reason": "%s: %s" % (type(e).__name__, e)}
-            data = _json.dumps(msg).encode("utf-8")
-            while data:
-                data = data[os.write(wfd, data):]
+                msg = {"done": True, "nonce": nonce, "ok": False, "reason": "%s: %s" % (type(e).__name__, e)}
+            if os.fstat(out_fd).st_ino == ino:
+                data = _json.dumps(msg).encode("utf-8")
+                while data:
+                    data = data[os.write(out_fd, data):]
+                code = 0
         except BaseException:
-            pass
+            code = 3    # a failed result write is never swallowed into a pass
         finally:
-            os._exit(0)
+            os._exit(code)
     os.close(wfd)
     buf, deadline, overran = b"", _time.monotonic() + 10, False
     while True:
@@ -837,11 +1139,19 @@ def _in_child(work):
         how = "exited with status %d" % os.WEXITSTATUS(status)
     else:
         how = "ended in a way this file cannot name"
-    try:
-        msg = _json.loads(buf.decode("utf-8"))
+    if how == "exited with status 4":
+        return None, ("the child process that runs main.py's block found no free file descriptor in %d..%d below the "
+                      "open-file soft limit (%s), so it could not move its result pipe; raise `ulimit -n`"
+                      % (fd_lo, fd_hi - 1, "unlimited" if soft == _resource.RLIM_INFINITY else soft))
+    try:  # exactly ONE JSON object and nothing else on the pipe (two objects, or text round one, do not parse)
+        text = buf.decode("utf-8")
+        msg, end = _json.JSONDecoder().raw_decode(text)
+        if end != len(text):
+            msg = None
     except Exception:
         msg = None
-    if not (isinstance(msg, dict) and msg.get("done") is True and "ok" in msg) or overran or how != "exited with status 0":
+    if not (isinstance(msg, dict) and msg.get("done") is True and "ok" in msg and msg.get("nonce") == nonce) \
+            or overran or how != "exited with status 0":
         return None, "the child process that runs main.py's block %s without a complete result" % how
     if not msg["ok"]:
         return None, str(msg.get("reason"))
@@ -891,6 +1201,9 @@ def _main_block_answer(sent):
                                    "main.py", "exec")
                     exec(code, g)
             except BaseException as e:  # the block cannot run here: say so, never pass on it (SystemExit too)
+                if isinstance(e, SyntaxError) and "'return' outside function" in str(e):   # cold review of e83469d, N-1
+                    return [None, "main.py's failure block holds a `return`; this file runs the block as module code "
+                                  "and cannot judge it (block at line %d)" % blk.lineno]
                 return [None, "main.py's block at line %d could not run here: %s: %s" % (blk.lineno, type(e).__name__, e)]
             finally:
                 _signal.setitimer(_signal.ITIMER_REAL, 0)
@@ -1058,11 +1371,104 @@ fn = ast.Module(body=FNS, type_ignores=[])
 # of the cold review of 94a4783, applied here too, Lane A1 round 10): not rebound at module level, no decorator other
 # than the one registration this file counts, and the delegate's name not bound inside the handler. Otherwise F8
 # could not judge (exit 2), even when the def it would read looks fixed.
+# Cold review of e83469d, I-2: the def read must also be what runs after main.py has loaded. A name is unsure when main.py
+# has, anywhere, an attribute store on it (`name.__code__ = ...`, plain, augmented or annotated), `del name`, or
+# `setattr(name, ...)`; and EVERY read def is unsure when main.py calls `globals`, `vars`, `setattr`, `exec` or `eval`
+# at all (a fix that uses one of these exits 2: the register cannot say what the name is afterwards). A star import is
+# closed by the precondition (`_unread_routes`). Stated: this reads shapes of a fix, not code written to attack it.
+# Round 12 (cold review of a9b43cd, N-4): a bare reference to one of these names counts as well as a call (`_sa =
+# setattr; _sa(h, "__code__", old.__code__)` passed F8 before); a METHOD of the same name (`r.eval(...)`) also counts,
+# and is named with a leading dot: this reads names, not what they are bound to (exit 2, the safe direction).
+_DYNAMIC_CALLS = ("globals", "vars", "setattr", "exec", "eval", "delattr")   # delattr: round 14, AH-1
+# Round 13 (cold review of 62e2509, F-1, F-2): the routes to the same swap that do not name one of the five.
+_DUNDER_ROUTES = ("__setattr__", "__delattr__", "__getattribute__", "__code__", "__dict__", "__globals__",
+                  "__builtins__", "__closure__", "__defaults__", "__kwdefaults__")
+_DYNAMIC_NAMES = ("__builtins__", "__import__")
+# Round 14 (cold review of 5aa4b1d, AH-1): the routes to the module's own namespace through a frame or the module table.
+_FRAME_ROUTES = ("f_globals", "f_locals", "f_builtins", "f_back", "gi_frame", "cr_frame", "ag_frame", "tb_frame",
+                 "_getframe", "currentframe", "modules", "import_module", "get_referrers", "get_objects", "getmodule")
+# Round 14b: a module that hands out main.py's module object or dict (needed to write a plain-import name by string).
+_MODULE_ROUTES = ("importlib", "gc", "inspect", "ctypes", "unittest", "mock")
+_DYNAMIC_STRINGS = frozenset(_DYNAMIC_CALLS + _DUNDER_ROUTES + _FRAME_ROUTES + ("builtins", "locals"))
+
+
+def _dynamic_scan(tree):
+    """(names stored to / deleted / setattr'd, list of dynamic routes found) in main.py's whole tree. A dynamic route
+    is a dynamic name, an attribute of one or of a function's or module's inside, an import of builtins or of a
+    dynamic name, or a string naming one of those (round 13); `locals` at module level, a frame or module-table
+    route, a string naming a module-level name, a store on a backend module or through a call (round 14)."""
+    touched, dyn = set(), []
+    _b = _all_bindings(tree)
+    module_names = {x for x in _module_bindings(tree)[0] if set(_b.get(x, [])) != {"import"}}   # 14b: not plain imports
+    for n in _module_scope(tree):
+        if isinstance(n, ast.Name) and n.id == "locals":
+            dyn.append("locals at module level")   # round 14, AH-1: there it is the module's own dict
+    sib = set()   # names bound to a backend module main.py imports (round 14, AH-2)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.level >= 1:
+            sib.update(a.asname or a.name for a in n.names if a.name != "*")
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                top = a.name.split(".")[0]
+                if os.path.exists(os.path.join(HERE, top + ".py")) or os.path.isdir(os.path.join(HERE, top)):
+                    sib.add(a.asname or top)
+    roots, _attrs, via_call = _stores(tree)
+    for r in sorted(roots & sib):
+        dyn.append("a store on " + r)   # AH-2: the register reads that module's literals from its source
+    if via_call:
+        dyn.append("a store through a call")   # AH-2: an object the register cannot name
+    for s, _n in _checked_strings(tree):
+        if s in _DYNAMIC_STRINGS:
+            dyn.append("the string %r" % s)   # a getattr or import route (round 13, F-1, F-2; round 14, AH-4)
+        elif s in module_names:
+            dyn.append("the string %r" % s)   # round 14, AH-1: a write by name needs the name
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)) and n.attr in _TOP_FNS:
+            touched.add(n.attr)   # round 14, AH-1: `<anything>.handler = old`
+        if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            root = n
+            while isinstance(root, (ast.Attribute, ast.Subscript)):
+                root = root.value
+            if isinstance(root, ast.Name):
+                touched.add(root.id)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Del):
+            touched.add(n.id)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in _DYNAMIC_CALLS + _DYNAMIC_NAMES:
+            dyn.append(n.id)   # a call or a bare reference (round 12, N-4; round 13: __builtins__, __import__)
+        if isinstance(n, ast.Attribute) and n.attr in _DYNAMIC_CALLS + _DUNDER_ROUTES + _FRAME_ROUTES:
+            dyn.append("." + n.attr)   # called or not, any context (round 12, N-4; round 13, F-1; round 14, AH-1)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in ("_getframe", "currentframe"):
+            dyn.append(n.id)   # round 14, AH-1
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.split(".")[0] == "builtins":
+                    dyn.append("import builtins")   # round 13, F-1, F-2
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.split(".")[0] in _MODULE_ROUTES:
+                    dyn.append("import " + a.name)   # round 14b
+        if isinstance(n, ast.ImportFrom) and n.level == 0 and (n.module or "").split(".")[0] in _MODULE_ROUTES:
+            dyn.append("from %s import" % n.module)   # round 14b
+        if isinstance(n, ast.ImportFrom):
+            if n.level == 0 and (n.module or "").split(".")[0] == "builtins":
+                dyn.append("from builtins import")   # round 13, F-1; round 14, AH-5: not `from .builtins`
+            for a in n.names:
+                if a.name in _DYNAMIC_CALLS + _DYNAMIC_NAMES + _FRAME_ROUTES:
+                    dyn.append("an import of " + a.name)   # round 13, F-1; round 14, AH-1
+        if isinstance(n, ast.Call):
+            if isinstance(n.func, ast.Name) and n.func.id == "setattr" and n.args and isinstance(n.args[0], ast.Name):
+                touched.add(n.args[0].id)
+    return touched, dyn
+
+
+_TOUCHED, _DYN = _dynamic_scan(ast.parse(MAIN_SRC))
+
+
 def _def_unsure(f, is_handler):
     decos = [d for d in f.decorator_list
              if not (is_handler and isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
                      and d.func.attr == "exception_handler" and d.args and _is_rle(d.args[0]))]
-    return (f.name in _MAIN_REBOUND or bool(decos)
+    return (f.name in _MAIN_REBOUND or bool(decos) or f.name in _TOUCHED or bool(_DYN)
             or (not is_handler and _binds_name(handler[0], f.name)))
 
 
@@ -1323,8 +1729,10 @@ _F8_OK = (uses_context or reworded) and not _DEFS_UNSURE
 check("F8: the 429 text varies with who was limited or the configured limit, or does not say "
       "'signing in' and 'ten inquiries' to everyone",
       _F8_OK,
-      ("read by a def that may not be what runs (rebound, decorated or bound in the handler): %s; "
-       % ", ".join(_DEFS_UNSURE) if _DEFS_UNSURE else "")
+      ("read by a def that may not be what runs (rebound, decorated, stored to, deleted, or bound in the handler%s): %s; "
+       % ("; main.py uses %s (this file reads names, not what they are bound to; a leading dot is an attribute), so "
+          "a fix that uses one exits 2" % "/".join(sorted(set(_DYN))) if _DYN else "",
+          ", ".join(_DEFS_UNSURE)) if _DEFS_UNSURE else "")
       + ("" if text_read or _F8_OK else "the 429 text could not be read here; ")
       + "composed=%s branched=%s 429 text read=%s (returns: %d) context names in handler: %s"
       % (composed, branched, text_read, len(rets_429), names),
