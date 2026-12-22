@@ -9,8 +9,22 @@
     "not_found_handling": "single-page-application"
   },
   "vars": {
-    "TUNNEL_HOST": "origin.goatyardarchive.org"
+    "TUNNEL_HOST": "origin.goatyardarchive.org",
+    // The site check (worker/health.js), following Lane A1's answer on #8 (2026-12-20). Until #8 is live this is
+    // the interim GET /api/books: one Weaviate aggregate, no model call. It answers 200 even when Weaviate fails,
+    // with a fallback list, so the body must hold "Genesis-Numbers". It does not prove LiteLLM, the embedding
+    // servers or the vector search. Once #8 is live: "/api/health/search" and "\"status\":\"ok\"".
+    "SITE_ORIGIN": "https://goatyardarchive.org",
+    "HEALTH_SEARCH_PATH": "/api/books",
+    "HEALTH_SEARCH_EXPECT": "\"Genesis-Numbers\"",
+    "HEALTH_SCAN_PATH": "/scans/vol1_page100_image1.png",
+    // The daily real search (Chris, ruling 5009ec68b3f5cd8a): one POST /api/search a day with this fixed question,
+    // in the 7:55 am Central round; one hosted call. Empty turns the daily search off. It is an ordinary anonymous
+    // search, one of the ten a day (ruling e1c14f877cd83a97).
+    "HEALTH_DAILY_SEARCH_QUERY": "Why did God rest on the seventh day?"
   },
+  // Every 5 minutes. A hand-run `versions deploy` does not apply this; see PR "How this reaches visitors".
+  "triggers": { "crons": ["*/5 * * * *"] },
   // POST /api/feedback (worker/feedback.js): at most 5 reports a minute from one network address,
   // counted per Cloudflare location.  Needs wrangler 4.36.0 or later.
   "ratelimits": [
