@@ -458,7 +458,8 @@ test("route guard: control characters in a path are 400 and never forwarded", as
 test("route guard: double encoding and encoded dot segments are 400 and never forwarded", async () => {
   const e = { ...env, ASSETS: { fetch: async () => new Response("asset") } };
   for (const p of ["/api/%2566eedback", "/api/%2566eedback/", "/api/books%2500", "/api/x%2F..%2Ffeedback",
-                   "/api/x%2F.%2Ffeedback", "/scans/a%2F..%2F..%2Fapi%2Ffeedback", "/api/verse/Genesis%25201%253A1"]) {
+                   "/api/x%2F.%2Ffeedback", "/scans/a%2F..%2F..%2Fapi%2Ffeedback", "/api/verse/Genesis%25201%253A1",
+                   "/api/x%25aa", "/api/x%25AA", "/api/x%25eF"]) {
     const r = await worker.fetch(new Request("https://site.example.invalid" + p, { method: "POST", body: "{}" }), e, ctx);
     assert.equal(r.status, 400, p);
     assert.deepEqual(await r.json(), { error: "invalid" }, p);
