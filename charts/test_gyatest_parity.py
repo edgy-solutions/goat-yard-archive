@@ -64,12 +64,31 @@ APP_ENV_READERS = {"backend/main.py", "backend/gill_search.py"}
 # rendering and flattening
 
 # The operator names the stored credential Secrets on the install line; no
-# values file holds them, and from #7 on the chart refuses to render without
-# them. Both sites get the same stand-in names here, so they add no
-# difference. Whether the real names match is a cluster question for the
+# values file holds them today, and from #7 on the chart refuses to render
+# without them. A render gets a stand-in name only for a key that none of its
+# values files sets, so a name a values file does set is rendered as written
+# and a difference between the sites is seen (cold review, 2026-12-22: an
+# unconditional --set-string overrode every values file and hid one). Whether
+# the names given on the install lines match is a cluster question for the
 # parity script, not for this render.
 STORED_SECRET_NAMES = ["minio.existingSecret=test-only-minio-root",
                        "postgres.auth.existingSecret=test-only-postgres"]
+
+
+def _values_set(values, dotted):
+    """True if any of the values files gives `dotted` a non-empty value."""
+    for v in values:
+        with open(os.path.join(_CHART, v), encoding="utf-8") as f:
+            d = yaml.safe_load(f) or {}
+        for k in dotted.split("."):
+            d = d.get(k) if isinstance(d, dict) else None
+        if d not in (None, ""):
+            return True
+    return False
+
+
+def _stand_ins(values):
+    return [s for s in STORED_SECRET_NAMES if not _values_set(values, s.split("=", 1)[0])]
 
 
 def _render_one(release, namespace, values, sets=()):
@@ -77,7 +96,7 @@ def _render_one(release, namespace, values, sets=()):
            "--kube-version", KUBE_VERSION]
     for v in values:
         cmd += ["-f", os.path.join(_CHART, v)]
-    for s in list(STORED_SECRET_NAMES) + list(sets):
+    for s in _stand_ins(values) + list(sets):
         cmd += ["--set-string", s]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode != 0:
@@ -480,6 +499,70 @@ def test_reversing_the_overlay_order_is_seen():
                for p in problems), problems
 
 
+def test_a_stored_secret_name_set_in_a_values_file_is_seen():
+    """A values file that names a stored Secret is rendered as written: the
+    stand-in must not paper over a name that differs between the sites. A key
+    counts as read when forcing another name with --set-string changes test's
+    render; for every key read, the same name from a values file must show as
+    a difference. At least one key must be read, or this checks nothing."""
+    import tempfile
+    live, test, spec = _committed()
+    read = []
+    for key in [s.split("=", 1)[0] for s in STORED_SECRET_NAMES]:
+        name = "other-name-from-a-values-file"
+        forced = _test_with([key + "=" + name])
+        is_read = forced != test
+        with tempfile.TemporaryDirectory() as tmp:
+            extra = os.path.join(tmp, "values-extra.yaml")
+            node = name
+            for k in reversed(key.split(".")):
+                node = {k: node}
+            with open(extra, "w", encoding="utf-8") as f:
+                yaml.safe_dump(node, f)
+            assert _stand_ins([extra]) == [s for s in STORED_SECRET_NAMES if not s.startswith(key + "=")]
+            changed = [(r, ns, v + [extra] if r.startswith("gya-frontend") else v) for r, ns, v in TEST]
+            from_file = _site(changed)
+        assert from_file == forced, "%s: a values-file name renders unlike the same name on --set-string" % key
+        if is_read:
+            read.append(key)
+            hit = [p for p in check(live, from_file, spec) if p.startswith("UNDECLARED:")]
+            assert hit, "%s: a values-file name was not seen as a difference" % key
+    assert read, "the chart reads none of %s; this test checks nothing" % STORED_SECRET_NAMES
+    print("  stored-Secret keys the chart reads: %s" % read)
+
+
+def test_unparseable_render_output_is_refused_without_its_text():
+    """The parse guard reports a position only; the rendered line can hold a value."""
+    sentinel = "SNTL91c2"
+    bad = "a: b\nkey: [" + sentinel + "\n"
+    # The probe must be able to see a leak: the parser's own message quotes the
+    # line (cut short past about 75 characters, so the sentinel is short and early).
+    try:
+        list(yaml.safe_load_all(bad))
+    except yaml.YAMLError as e:
+        assert sentinel in str(e), "probe cannot see a leak: the parser's message lacks the sentinel"
+    else:
+        raise AssertionError("probe text parses; it tests nothing")
+
+    class _P:
+        returncode = 0
+        stderr = ""
+        stdout = bad
+
+    real = subprocess.run
+    subprocess.run = lambda *a, **k: _P()
+    try:
+        _render_one("gya-frontend", "gya-frontend", ["values-frontend.yaml"])
+    except AssertionError as e:
+        msg = str(e)
+    else:
+        msg = None
+    finally:
+        subprocess.run = real
+    assert msg is not None, "an unparseable render was accepted"
+    assert "does not parse (line" in msg and sentinel not in msg, msg
+
+
 if __name__ == "__main__":
     if yaml is None:
         print("PRECONDITION: PyYAML is not importable; nothing was checked")
@@ -488,7 +571,7 @@ if __name__ == "__main__":
     if p.returncode != 0:
         print("PRECONDITION: helm is not on PATH; nothing was checked")
         sys.exit(2)
-    EXPECTED_TEST_COUNT = 18
+    EXPECTED_TEST_COUNT = 20
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
