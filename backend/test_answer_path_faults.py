@@ -118,6 +118,39 @@ F-2. An edit of the builtins module (`builtins.ValueError = 429`, `__builtins__.
 `sys.modules['builtins']...`) is closed by F-1's rule: each needs `builtins` as a name, a string or an import.
 F-3. A dotted class registration whose root is bound only by plain imports (`import starlette.exceptions` and `import
 starlette.status`, both binding `starlette`) is accepted; before, the second import made it exit 2.
+
+Cold review of 5aa4b1d (round 14; same direction rule):
+AH-1. The module's namespace could still be written without one of round 13's routes, and F8 passed with the old
+text: `locals()[...] = old` at module level, `sys._getframe().f_globals[...]`, `inspect.currentframe().f_globals[...]`,
+`sys.modules[__name__].handler = old`, and `mock.patch.object(sys.modules[__name__], 'handler', old).start()`. Every
+read def is now also unsure (exit 2) when main.py has:
+- `locals` at module level (outside def, lambda and class bodies; inside a function it reads that function only);
+- `delattr`, counted like the five dynamic names;
+- a frame or module-table route, as an attribute, an imported name or a string: `f_globals`, `f_locals`,
+  `f_builtins`, `f_back`, `gi_frame`, `cr_frame`, `ag_frame`, `tb_frame`, `_getframe`, `currentframe`, `modules`;
+- a string equal to a name main.py binds at module level (a def, a class, a `from` import, an assignment): a write
+  by name (`d['handler']`, `patch.object(m, 'handler', ...)`) needs one. A name bound ONLY by plain `import`
+  statements (`import http`) is left out: `@app.middleware("http")` and logger names are common, and a fix that
+  adds `import http` must still be able to pass;
+- an import of `importlib`, `gc`, `inspect`, `ctypes`, `unittest` or `mock`, or an attribute `import_module`,
+  `get_referrers`, `get_objects` or `getmodule`: the routes to main.py's module object or dict by which such a
+  plain-import name could be written by name;
+- an attribute store or `del` whose attribute is a top-level def's name (`<anything>.handler = old`): that def is
+  unsure.
+AH-2. A store or `del` on an attribute or item of a backend module main.py imports (`from . import m` then
+`m.TEXT = old`) makes every read def unsure: the register reads that module's literals from its source. So does a
+store whose target chain passes through a call (`f().TEXT = old`), whose object it cannot name.
+AH-3. A registration's class root (`codes.TooMany`, or a bare `TooMany`) is a route not read (exit 2) when main.py
+also stores to or deletes an attribute of it (`codes.TooMany = 429`), stores an attribute of that name anywhere
+(`sys.modules[__name__].codes = ...`), or names it in a string (`locals()['codes'] = ...`); and it must be bound by an
+import AT MODULE LEVEL (an import found only inside a function is a NameError when main.py loads, an outage).
+`x.RateLimitExceeded` now has its root read by the same rule as any dotted class.
+AH-4. A string piece of an f-string that also has a `{...}` part (`f"eval{run_id}"`) is not a string this file
+checks; an f-string with no `{...}` part is checked as its whole value.
+AH-5. `from .builtins import x` (a backend file named builtins) is not the builtins module and no longer counts.
+STATED, unchanged: a name built at run time from pieces, including from f-string pieces, is code written to attack
+this file and is not seen. A store on a module main.py did not import itself (reached by `importlib`, a call or a
+table) is seen only through the routes above.
 """
 import ast
 import os
@@ -362,6 +395,79 @@ def _builtin_exception_class(name):
     return isinstance(v, type) and issubclass(v, BaseException)
 
 
+def _module_scope(tree):
+    """Every node main.py runs at module level: all of it except the bodies of defs, lambdas and classes (their
+    decorators, defaults and bases are module level). Round 14 (cold review of 5aa4b1d, AH-1, AH-3)."""
+    out, todo = [], list(tree.body)
+    while todo:
+        n = todo.pop()
+        out.append(n)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            todo.extend(n.decorator_list + n.args.defaults + [x for x in n.args.kw_defaults if x is not None])
+            if n.returns is not None:
+                todo.append(n.returns)
+        elif isinstance(n, ast.Lambda):
+            todo.extend(n.args.defaults + [x for x in n.args.kw_defaults if x is not None])
+        elif isinstance(n, ast.ClassDef):
+            todo.extend(n.decorator_list + n.bases + [k.value for k in n.keywords])
+        else:
+            todo.extend(ast.iter_child_nodes(n))
+    return out
+
+
+def _stores(tree):
+    """(chain roots stored to or deleted, attribute names stored to or deleted, whether a stored chain passes through a
+    call) for every attribute or item target in main.py: `a.b.c = x` gives root `a` and attribute `c`."""
+    roots, attrs, via_call = set(), set(), False
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Attribute, ast.Subscript)) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            if isinstance(n, ast.Attribute):
+                attrs.add(n.attr)
+            root = n.value
+            while isinstance(root, (ast.Attribute, ast.Subscript, ast.Call)):
+                if isinstance(root, ast.Call):
+                    via_call = True
+                    root = root.func
+                else:
+                    root = root.value
+            if isinstance(root, ast.Name):
+                roots.add(root.id)
+    return roots, attrs, via_call
+
+
+def _checked_strings(tree):
+    """[(string, node)] for every string constant this file checks: each one, except a piece of an f-string that also
+    has a `{...}` part; an f-string with no `{...}` part is checked as its whole value (round 14, AH-4)."""
+    skip, out = set(), []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.JoinedStr):
+            if any(isinstance(v, ast.FormattedValue) for v in n.values):
+                skip.update(id(v) for v in n.values)
+            else:
+                skip.update(id(v) for v in n.values)
+                out.append(("".join(v.value for v in n.values if isinstance(v, ast.Constant)), n))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip:
+            out.append((n.value, n))
+    return out
+
+
+def _class_root_unsafe(tree, root):
+    """Why a registration's class root may not be the class at run time (round 14, AH-3), or None."""
+    roots, attrs, _ = _stores(tree)
+    if root in roots:
+        return "main.py stores to or deletes an attribute or item of %s" % root
+    if root in attrs:
+        return "main.py stores an attribute named %s" % root
+    if set(_all_bindings(tree).get(root, [])) != {"import"} and any(s == root for s, _n in _checked_strings(tree)):
+        return "main.py names %s in a string" % root   # a plain-import root: see the module-object routes (14b)
+    mod = _module_scope(tree)
+    if not any(isinstance(n, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name.split(".")[0]) == root
+                                                                    for a in n.names) for n in mod):
+        return "%s is not imported at module level (an import only inside a function fails when main.py loads)" % root
+    return None
+
+
 def _unread_routes(tree):
     """[(what, line)] for each way main.py sets exception handlers that this file does not read. An allow-list (cold
     review of e83469d, I-1, N-2): the only counted forms are a top-level call statement `X.add_exception_handler(...)`
@@ -418,11 +524,14 @@ def _unread_routes(tree):
             if binds.get("RateLimitExceeded") != ["from"]:
                 add("a registration of RateLimitExceeded, which is not bound exactly once by `from M import "
                     "RateLimitExceeded`", node)
+            elif _class_root_unsafe(tree, "RateLimitExceeded"):
+                add("a registration of RateLimitExceeded, which may not be the class at run time: %s (round 14, AH-3)"
+                    % _class_root_unsafe(tree, "RateLimitExceeded"), node)
         elif isinstance(first, ast.Constant) and type(first.value) is int and first.value == 429:
             add("a registration for status code 429, which starlette consults before the class handler when the "
                 "exception is an HTTPException (round 11, R7: not judged offline)", node)
-        elif _is_rle(first) or (isinstance(first, ast.Constant) and type(first.value) is int):
-            pass   # the class (counted), or a status code other than 429 (ignored, N-2)
+        elif isinstance(first, ast.Constant) and type(first.value) is int:
+            pass   # a status code other than 429 (ignored, N-2); `x.RateLimitExceeded` is read as a dotted class below
         elif isinstance(first, ast.Name):
             if first.id not in binds and _builtin_exception_class(first.id):
                 pass   # a builtin exception class main.py never binds (round 12, N-5)
@@ -432,6 +541,9 @@ def _unread_routes(tree):
             elif binds.get(first.id) != ["from"]:
                 add("a registration whose first argument %s is not bound exactly once by a plain `from M import %s`"
                     % (first.id, first.id), node)
+            elif _class_root_unsafe(tree, first.id):
+                add("a registration whose first argument %s may not be the class at run time: %s (round 14, AH-3)"
+                    % (first.id, _class_root_unsafe(tree, first.id)), node)
         elif isinstance(first, ast.Attribute):
             parts, root = [], first
             while isinstance(root, ast.Attribute):
@@ -444,6 +556,9 @@ def _unread_routes(tree):
             elif not (_CLASS_SHAPED.fullmatch(parts[-1]) and all(_MODULE_SHAPED.fullmatch(x) for x in parts[:-1])):
                 add("a registration whose first argument %s is not shaped module.Class; it may be a status code such "
                     "as 429 (round 12, cold review of a9b43cd, I-2)" % ast.unparse(first), node)
+            elif _class_root_unsafe(tree, root.id):
+                add("a registration whose first argument %s may not be the class at run time: %s (round 14, AH-3)"
+                    % (ast.unparse(first), _class_root_unsafe(tree, root.id)), node)
         else:
             add("a registration whose first argument (%s) is not a bare class name" % ast.unparse(first), node)
     return sorted(set(found), key=lambda x: x[1])
@@ -1264,20 +1379,52 @@ fn = ast.Module(body=FNS, type_ignores=[])
 # Round 12 (cold review of a9b43cd, N-4): a bare reference to one of these names counts as well as a call (`_sa =
 # setattr; _sa(h, "__code__", old.__code__)` passed F8 before); a METHOD of the same name (`r.eval(...)`) also counts,
 # and is named with a leading dot: this reads names, not what they are bound to (exit 2, the safe direction).
-_DYNAMIC_CALLS = ("globals", "vars", "setattr", "exec", "eval")
+_DYNAMIC_CALLS = ("globals", "vars", "setattr", "exec", "eval", "delattr")   # delattr: round 14, AH-1
 # Round 13 (cold review of 62e2509, F-1, F-2): the routes to the same swap that do not name one of the five.
 _DUNDER_ROUTES = ("__setattr__", "__delattr__", "__getattribute__", "__code__", "__dict__", "__globals__",
                   "__builtins__", "__closure__", "__defaults__", "__kwdefaults__")
 _DYNAMIC_NAMES = ("__builtins__", "__import__")
-_DYNAMIC_STRINGS = frozenset(_DYNAMIC_CALLS + _DUNDER_ROUTES + ("builtins",))
+# Round 14 (cold review of 5aa4b1d, AH-1): the routes to the module's own namespace through a frame or the module table.
+_FRAME_ROUTES = ("f_globals", "f_locals", "f_builtins", "f_back", "gi_frame", "cr_frame", "ag_frame", "tb_frame",
+                 "_getframe", "currentframe", "modules", "import_module", "get_referrers", "get_objects", "getmodule")
+# Round 14b: a module that hands out main.py's module object or dict (needed to write a plain-import name by string).
+_MODULE_ROUTES = ("importlib", "gc", "inspect", "ctypes", "unittest", "mock")
+_DYNAMIC_STRINGS = frozenset(_DYNAMIC_CALLS + _DUNDER_ROUTES + _FRAME_ROUTES + ("builtins", "locals"))
 
 
 def _dynamic_scan(tree):
     """(names stored to / deleted / setattr'd, list of dynamic routes found) in main.py's whole tree. A dynamic route
     is a dynamic name, an attribute of one or of a function's or module's inside, an import of builtins or of a
-    dynamic name, or a string naming one of those (round 13)."""
+    dynamic name, or a string naming one of those (round 13); `locals` at module level, a frame or module-table
+    route, a string naming a module-level name, a store on a backend module or through a call (round 14)."""
     touched, dyn = set(), []
+    _b = _all_bindings(tree)
+    module_names = {x for x in _module_bindings(tree)[0] if set(_b.get(x, [])) != {"import"}}   # 14b: not plain imports
+    for n in _module_scope(tree):
+        if isinstance(n, ast.Name) and n.id == "locals":
+            dyn.append("locals at module level")   # round 14, AH-1: there it is the module's own dict
+    sib = set()   # names bound to a backend module main.py imports (round 14, AH-2)
     for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.level >= 1:
+            sib.update(a.asname or a.name for a in n.names if a.name != "*")
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                top = a.name.split(".")[0]
+                if os.path.exists(os.path.join(HERE, top + ".py")) or os.path.isdir(os.path.join(HERE, top)):
+                    sib.add(a.asname or top)
+    roots, _attrs, via_call = _stores(tree)
+    for r in sorted(roots & sib):
+        dyn.append("a store on " + r)   # AH-2: the register reads that module's literals from its source
+    if via_call:
+        dyn.append("a store through a call")   # AH-2: an object the register cannot name
+    for s, _n in _checked_strings(tree):
+        if s in _DYNAMIC_STRINGS:
+            dyn.append("the string %r" % s)   # a getattr or import route (round 13, F-1, F-2; round 14, AH-4)
+        elif s in module_names:
+            dyn.append("the string %r" % s)   # round 14, AH-1: a write by name needs the name
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)) and n.attr in _TOP_FNS:
+            touched.add(n.attr)   # round 14, AH-1: `<anything>.handler = old`
         if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)):
             root = n
             while isinstance(root, (ast.Attribute, ast.Subscript)):
@@ -1288,20 +1435,26 @@ def _dynamic_scan(tree):
             touched.add(n.id)
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in _DYNAMIC_CALLS + _DYNAMIC_NAMES:
             dyn.append(n.id)   # a call or a bare reference (round 12, N-4; round 13: __builtins__, __import__)
-        if isinstance(n, ast.Attribute) and n.attr in _DYNAMIC_CALLS + _DUNDER_ROUTES:
-            dyn.append("." + n.attr)   # called or not, any context (round 12, N-4; round 13, F-1)
+        if isinstance(n, ast.Attribute) and n.attr in _DYNAMIC_CALLS + _DUNDER_ROUTES + _FRAME_ROUTES:
+            dyn.append("." + n.attr)   # called or not, any context (round 12, N-4; round 13, F-1; round 14, AH-1)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in ("_getframe", "currentframe"):
+            dyn.append(n.id)   # round 14, AH-1
         if isinstance(n, ast.Import):
             for a in n.names:
                 if a.name.split(".")[0] == "builtins":
                     dyn.append("import builtins")   # round 13, F-1, F-2
-        if isinstance(n, ast.ImportFrom):
-            if (n.module or "").split(".")[0] == "builtins":
-                dyn.append("from builtins import")   # round 13, F-1
+        if isinstance(n, ast.Import):
             for a in n.names:
-                if a.name in _DYNAMIC_CALLS + _DYNAMIC_NAMES:
-                    dyn.append("an import of " + a.name)   # round 13, F-1
-        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in _DYNAMIC_STRINGS:
-            dyn.append("the string %r" % n.value)   # a getattr or import route (round 13, F-1, F-2)
+                if a.name.split(".")[0] in _MODULE_ROUTES:
+                    dyn.append("import " + a.name)   # round 14b
+        if isinstance(n, ast.ImportFrom) and n.level == 0 and (n.module or "").split(".")[0] in _MODULE_ROUTES:
+            dyn.append("from %s import" % n.module)   # round 14b
+        if isinstance(n, ast.ImportFrom):
+            if n.level == 0 and (n.module or "").split(".")[0] == "builtins":
+                dyn.append("from builtins import")   # round 13, F-1; round 14, AH-5: not `from .builtins`
+            for a in n.names:
+                if a.name in _DYNAMIC_CALLS + _DYNAMIC_NAMES + _FRAME_ROUTES:
+                    dyn.append("an import of " + a.name)   # round 13, F-1; round 14, AH-1
         if isinstance(n, ast.Call):
             if isinstance(n.func, ast.Name) and n.func.id == "setattr" and n.args and isinstance(n.args[0], ast.Name):
                 touched.add(n.args[0].id)
