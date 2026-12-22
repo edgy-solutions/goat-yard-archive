@@ -25,7 +25,7 @@ commits and no rebase:
 | #32 Weaviate option 1 | 4aa0eb9 | clean |
 | #33 KJV Scripture marks | a450916 | clean |
 | #37 chart version 0.4.0 (carries #35, #36) | f267bde | clean |
-| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1 | clean |
+| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf | clean |
 | #41 P0-4 read-only parity check against live | 077869c | clean |
 
 #15 and #4 were merged after the others, so their conflicts are resolved
@@ -90,10 +90,10 @@ docs/reviews/COLD_REVIEW_REHEARSAL_AND_PORTS_20261222.md records the review and 
 
 ## The fault register (#40), listed apart from the green suites
 
-Each check asserts the correct behaviour, so it fails while its fault is present. On this tree, at aa09573 (#40 at a2ff9a1):
+Each check asserts the correct behaviour, so it fails while its fault is present. On this tree, at 96af013 (#40 at 7a671bf):
 - `backend/test_answer_path_faults.py`: rc 1, 12 preconditions pass, 12 checks. F2 ×2 pass (fixed by #30), and 10 fail: F4 ×4, F5 ×2, F6 ×2, F7 and F8.
 - `frontend/test/answerPathFaults.test.mjs`: 5 pass (3 preconditions, F2, the F3 badge) and 5 fail (F1, F5 on the page, and the three F3 field reads). Page F5 is new in a2ff9a1.
-- The a2ff9a1 merge changes only #40's two test files and its two review documents, so the green suites and the helm render are not rerun for it.
+- The a2ff9a1 and 7a671bf merges change only #40's two test files and its review documents, so the green suites and the helm render are not rerun for it.
 
 Still open on the stack: F1, F4, F5, F6, F7, F8 and the three F3 reads.
 
