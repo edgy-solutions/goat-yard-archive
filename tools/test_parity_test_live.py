@@ -588,7 +588,8 @@ def test_o_the_cloudflared_row_is_unread_by_design_and_prints_no_field():
     row = line_with(out, "gya-frontend-cloudflared")
     assert "UNREAD-BY-DESIGN" in row and "Deployment/gya-frontend-cloudflared" in row, row
     assert ("letters ABN;" if _shape() == "old" else "letters N;") in row, row
-    assert sum("cloudflared" in l.lower() for l in out.splitlines()) == 1, out
+    # one row; the NOTE lines (a declared difference whose object is not read) name an object, not a row
+    assert sum("cloudflared" in l.lower() for l in out.splitlines() if not l.startswith("NOTE:")) == 1, out
     assert "unread=11" in out and "undeclared=0" in out and "missing=0" in out and "drift=0" in out
     low = (out + err).lower()
     for bad in ("--token", "image", "args", "command", "tunnel run", "cloudflare/"):
@@ -642,15 +643,16 @@ def test_q_b_the_structural_detector_alone_catches_the_unread_set():
 
 
 @contextlib.contextmanager
-def scratch_chart(env_name, value_expr, as_ref=False, extra_file=None):
+def scratch_chart(env_name, value_expr, as_ref=False, extra_file=None, values_extra=""):
     """A copy of the chart with one extra inline env entry on the ui Deployment,
-    and optionally one more template (templates/zz-extra.yaml)."""
+    optionally one more template (templates/zz-extra.yaml) and more values.yaml text."""
     saved = CHART._CHART
     with tempfile.TemporaryDirectory() as tmp:
         dst = os.path.join(tmp, "goat-yard-archive")
         shutil.copytree(saved, dst)
         with open(os.path.join(dst, "values.yaml"), "a", encoding="utf-8") as f:
             f.write('\nfoo:\n  password: ""\n  conf: ""\n  users:\n    - accessKey: ""\n      note: x\n')
+            f.write(values_extra)
         t = os.path.join(dst, "templates", "frontend-deployment.yaml")
         text = open(t, encoding="utf-8").read()
         anchor = "          imagePullPolicy: {{ .Values.ui.image.pullPolicy }}\n"
@@ -983,7 +985,7 @@ def test_zf_the_password_shape_reads_a_word_inside_a_name_json_quotes_and_user_f
     for v in hit:
         assert P.PW_ASSIGN_RE.search(v) and P._value_shape(v), "missed: %s" % v.replace(P1, "<v>")
     miss = ["password: $(X)", "PASSWORD=${X}", "token=$TOKEN_VAR", '"password": ""', "password: ''",
-            "AUTH_TYPE=basic", "-p8080", "token: $(cat /f)"]
+            "-p8080", "token: $(cat /f)"]  # AUTH_TYPE=basic is a finding since round 7 (auth word; see test_zt)
     for v in miss:
         assert not P._value_shape(v), "fired on a clean shape: %s" % v
     # --user in one item, and as a pair
@@ -1106,9 +1108,21 @@ def _no_unread(site, plan):
     return plan[0], {}, []
 
 
+@contextlib.contextmanager
+def _no_not_compared():
+    """not_compared() with nothing in it: the Ingress, PVC and ServiceAccount rows are gaps."""
+    orig = P.not_compared
+    P.not_compared = lambda chart, site, role=None: []
+    try:
+        yield
+    finally:
+        P.not_compared = orig
+
+
 def test_zj_an_unplaced_list_leaf_and_nothing_else_exits_3():
     patterns = _SPEC_DROP + (r"UNCHECKABLE:(\S+)",)
-    code, out, err = _run_with(patterns, plan_edit=_no_unread)
+    with _no_not_compared():
+        code, out, err = _run_with(patterns, plan_edit=_no_unread)
     assert code == 0 and "unread=0" in out and "uncheckable=0" in out, (code, out)
 
     def unplaced(site, plan):
@@ -1257,6 +1271,226 @@ def test_zo_a_site_with_nothing_planned_to_read_is_a_fault_exit_2():
     assert code == 2 and "the test site" in err, (code, err)
 
 
+# --------------------------------------------------------------------------
+# round 7 (cold review of 0e77ac3): every value is made up
+
+FK = "FAKEPLANT123"
+_DIGEST = "a1b2c3d4" * 8  # 64 hex, made up
+
+
+def _cm(value, key="a.conf"):
+    return {"kind": "ConfigMap", "metadata": {"name": "x"}, "data": {key: value}}
+
+
+def test_zr_the_word_list_login_references_and_linear_time():
+    import time
+    hit = ["general_settings:\n  master_key: " + FK, "pass: " + FK, "passphrase: " + FK, "auth: " + FK,
+           "key: " + FK, "login: u:" + FK, "login=bob:" + FK, '"login": "bob:%s"' % FK,
+           '{"accessKey": "%s"}' % FK, '{"privateKey": "%s"}' % FK, "access_key=" + FK,
+           "creds: " + FK, "cred=" + FK, "dsn=" + FK, "jwt: " + FK, "salt=" + FK, "cookie: " + FK,
+           "signing: " + FK, "monkey: " + FK, "bypass: " + FK, "oauth: " + FK]
+    for v in hit:
+        assert P.PW_ASSIGN_RE.search(v) and P._value_shape(v), "missed: %s" % v.replace(FK, "<v>")
+        assert P.b_findings(_cm(v)) == ["data.a.conf (value shape)"], v.replace(FK, "<v>")
+    clean = ["login: bob", "login: $(X)", "key: ", "key: $(K)", "the password is " + FK, "loginx: y"]
+    for v in clean:
+        assert not P._value_shape(v), "fired on a clean shape: %s" % v.replace(FK, "<v>")
+    # 1b: LiteLLM's reference form is a reference only when NAME ends at the end, a space, a quote or a comma
+    for v in ("api_key: os.environ/OPENAI_API_KEY", "api_key: os.environ/OPENAI_API_KEY\n",
+              '"api_key": "os.environ/OPENAI_API_KEY"', "api_key: os.environ/NAME_2,"):
+        assert not P._value_shape(v), "a reference was flagged: %s" % v
+    for v in ("api_key: os.environ/OPENAI_API_KEY!x", "api_key: os.environ/OPENAI_API_KEYx",
+              "api_key: os.environ/OPENAI_API_KEY.x", "api_key: os.environ/"):
+        assert P._value_shape(v), "not a reference but not flagged: %s" % v
+    # 1a: linear. A 200 000-character unbroken value, in the shapes that make a search quadratic
+    n = 200000
+    adversaries = ["a" * n, "key" * (n // 3), "password" * (n // 8), "=a:" * (n // 3), "://" * (n // 3),
+                   "sk-" * (n // 3), "login" * (n // 5), "a:b@" * (n // 4), "basic " * (n // 6),
+                   "-" * n, "." * n, "@" * n, "k" * (n - 1) + "="]
+    import signal
+
+    def _too_slow(signum, frame):
+        raise AssertionError("a search took over 20 s: it is not linear")
+    old = signal.signal(signal.SIGALRM, _too_slow)
+    try:
+        for s in adversaries:
+            signal.alarm(20)  # a quadratic search is stopped here instead of hanging the run
+            t0 = time.perf_counter()
+            P._value_shape(s)
+            P.b_findings(_env_doc([{"name": "A", "value": s}], [s, "--" + s + "!"]))
+            dt = time.perf_counter() - t0
+            signal.alarm(0)
+            assert dt < 1.0, "a %d-character value took %.2f s: %r" % (len(s), dt, s[:12])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_zs_url_userinfo_with_an_empty_user_or_no_password_and_schemeless_userinfo():
+    hit = ["redis://:%s@h:6379" % FK, "https://%s@github.com/x" % FK, "postgres://user@host",
+           "--db=u:%s@h" % FK, "u:%s@h:5432/db" % FK, "x;u:%s@h" % FK, "a,u:%s@h" % FK,
+           "--db=u:" + "p=w==@h", "postgres://u:%s@h/db" % FK]
+    for v in hit:
+        assert P._value_shape(v), "missed: %s" % v.replace(FK, "<v>")
+        assert P.b_findings(_env_doc([{"name": "OPTS", "value": v}])), v.replace(FK, "<v>")
+        assert P.b_findings(_env_doc([], ["run", v])), v.replace(FK, "<v>")
+    clean = ["x/y:1.2@sha256:" + _DIGEST, "x/y:1.2@sha512:" + _DIGEST * 2, "redis:7@sha256:" + _DIGEST,
+             "ghcr.io/o/r/backend@sha256:" + _DIGEST, "postgres://u:$(PGPASSWORD)@h/db",
+             "https://$(TOK)@h/x", "https://${TOK}@h", "u:$(PW)@h", "--db=u:$PW@h", "git@github.com:o/r.git",
+             "plain"]
+    for v in clean:
+        assert not P._value_shape(v), "fired on a clean shape: %s" % v
+    image = "x/y:1.2@sha256:" + _DIGEST
+    assert not P.b_findings(_c_doc({"image": image})), "an image with a digest was flagged"
+    assert not P.b_findings(_env_doc([{"name": "IMG", "value": image}]))
+
+
+def test_zt_basic_tokens_and_known_token_shapes_anywhere_in_a_value():
+    hit = ["Basic " + FK, "authorization: x", "BASIC " + "dGVzdDp0" + "ZXN0", "-----BEGIN RSA PRIVATE " + "KEY-----",
+           "-----BEGIN PRIVATE " + "KEY-----", "-----BEGIN OPENSSH PRIVATE " + "KEY-----",
+           "ghp_" + "A1b2" * 9, "gho_" + "Z" * 36, "AKIA" + "FAKEPLANT" + "1234567", "ASIA" + "FAKEPLANT" + "1234567",
+           "sk-" + "FAKE" * 5, "sk-" + "a-b_" * 6, "xoxb-1", "xoxs-1", "glpat-" + "x"]
+    for v in hit:
+        assert P._value_shape(v), "missed: %s" % v
+        assert P.b_findings(_cm("see " + v + " end", key="tls.pem")) == ["data.tls.pem (value shape)"], v
+    clean = ["Basic", "Basic FAKE", "basic 1234567", "-----BEGIN CERTIFICATE-----", "ghp_" + "A" * 35,
+             "AKIA" + "F" * 15, "sk-" + "a" * 19, "xoxz-1", "glpa-x", "sk" + "a" * 30]
+    for v in clean:
+        assert not P._value_shape(v), "fired on a clean shape: %s" % v
+    assert P.AUTH_WORD_RE.search("Basic " + FK) and not P.AUTH_WORD_RE.search("Basic 1234567")
+
+
+def test_zu_names_args_and_binary_data():
+    # 1g: names (env names and ConfigMap data keys)
+    for n in ("DB_CREDS", "CRED", "creds", "JWT", "SALT", "SIGNING", "COOKIE", "SIGNING_KEY", "AUTH", "BASIC_AUTH"):
+        assert P.CRED_NAME_RE.search(n), n
+        assert P.b_findings(_env_doc([{"name": n, "value": "x"}])) == ["containers[c].env[%s] (name)" % n], n
+        assert P.b_findings({"kind": "ConfigMap", "metadata": {"name": "x"}, "data": {n: "x"}}) == [
+            "data.%s (key)" % n], n
+    for n in ("CREDIT_LIMIT", "AUTH_TYPE", "APP_ENV"):
+        assert not P.CRED_NAME_RE.search(n), n
+    # 1h: a bare -p followed by an item that is not a number and does not start with -
+    assert P.b_findings(_env_doc([], ["-p", FK])) == ["containers[c].args[0]"]
+    assert P.b_findings(_env_doc([], ["run", "-p", FK])) == ["containers[c].args[1]"]
+    assert not P.b_findings(_env_doc([], ["-p", "5432"])), "-p 5432 is a port"
+    assert not P.b_findings(_env_doc([], ["-p", "-v"])) and not P.b_findings(_env_doc([], ["x", "-p"]))
+    assert P._paired_user(["-p", FK], 0) and not P._paired_user(["-p", "80"], 0)
+    for flag in ("--password", "--pass", "--token", "--basic", "--auth"):
+        assert P._paired_user([flag, FK], 0), flag
+        assert not P._paired_user([flag], 0), flag
+        assert P.b_findings(_env_doc([], [flag, FK])), flag
+    assert P.CRED_FLAG_RE.search("--basic") and P.CRED_FLAG_RE.search("-basic=x")
+    assert P.b_findings(_c_doc({"lifecycle": {"preStop": {"exec": {"command": ["tool", "-p", FK]}}}})) == [
+        "containers[ui].lifecycle.preStop.exec.command[1]"]
+    # 1i: binaryData cannot be read, so any key is a finding
+    cm = {"kind": "ConfigMap", "metadata": {"name": "x"}, "binaryData": {"blob.bin": "AAAA"}}
+    assert P.b_findings(cm) == ["binaryData.blob.bin (not readable)"]
+    assert P.detect_b([cm]) == {"ConfigMap/x"}
+    assert not P.b_findings({"kind": "ConfigMap", "metadata": {"name": "x"}, "binaryData": {}, "data": {"a": "b"}})
+
+
+def test_zv_the_stated_limits_are_pinned_both_ways():
+    # not caught, by statement (docstring "Does NOT see")
+    for v in ("the password is " + FK, "my login is bob and the secret is " + FK, FK, "abc" + FK + "def",
+              "password=$ECRETNAME", "https://u:$ECRETNAME@h/x", "token: $TOKEN_VAR", "Basic short"):
+        assert not P._value_shape(v), "the stated limit moved (now caught): %s" % v.replace(FK, "<v>")
+    # overmatch, by statement
+    for v in ("monkey: x", "AUTH_TYPE=basic", "postgres://user@host", "basic configuration"):
+        assert P._value_shape(v), "the stated overmatch is gone: %s" % v
+    # the limits are in the docstring
+    for phrase in ("prose that", "$ECRETNAME", "os.environ/NAME", "N-1", "N-2", "N-3", "cold review of 0e77ac3"):
+        assert phrase in P.__doc__, phrase
+
+
+def test_zw_a_leaf_names_parents_lists_integers_and_keys_set_cannot_address():
+    tree = {"creds": "x", "auth": None, "pwd": "", "dsn": "d", "salt": "s", "jwt": "j", "bearer": "b",
+            "cookie": "c", "signing": "g", "passphrase": "p",
+            "credentials": {"admin": "a", "nested": {"deep": "d"}, "port": 8080},
+            "secrets": {"db": "x"}, "token": {"a": {"b": "y"}},
+            "apiTokens": [{"v": "x", "w": "y"}], "plain": {"x": "y", "n": 5, "f": True},
+            "secretFlag": True, "password": 12345678, "ratio": 1.5, "keyRatio": 2.5,
+            "tolerations": [{"key": "k", "operator": "Exists"}]}
+    leaves, odd = P.credential_leaf_info(tree)
+    got = {p: i for p, i in leaves}
+    want_str = ["creds", "auth", "pwd", "dsn", "salt", "jwt", "bearer", "cookie", "signing", "passphrase",
+                "credentials.admin", "credentials.nested.deep", "secrets.db", "token.a.b",
+                "apiTokens[0].v", "apiTokens[0].w"]
+    for p in want_str:
+        assert got.get(p) is False, (p, sorted(got))
+    assert got.get("password") is True and got.get("credentials.port") is True, sorted(got)
+    assert sorted(got) == sorted(want_str + ["password", "credentials.port"]), sorted(got)
+    assert "secretFlag" not in got and "keyRatio" not in got, "a boolean or a float was set"
+    assert odd == [] and sorted(P.credential_leaves(tree)) == sorted(got)
+    # 2e: a key --set cannot address, under a credential-named path, is reported (once per key)
+    tree = {"secrets": {"a,b": "x", "c": "y"}, "tokenMap": {"k=v": {"deep": "x", "deeper": "z"}},
+            "x,y": {"password": "z"}, "plain": {"p,q": "y"}, "creds": {"l[0]": 1},
+            "tolerations": [{"key,k": "k"}]}
+    leaves, odd = P.credential_leaf_info(tree)
+    assert odd == ["creds.l[0]", "secrets.a,b", "tokenMap.k=v", "x,y"], odd
+    assert sorted(p for p, _ in leaves) == ["secrets.c"], leaves
+    with scratch_chart("FOO_CONF", '"x"', values_extra='\nbarcreds:\n  "a,b": x\n  plain: y\n'):
+        a, changed = _a_keys(CHART.LIVE)
+    odd_hits = [c for c in changed if c.endswith(P.UNADDRESSABLE)]
+    # one per release: every release reads the same values.yaml
+    assert len(odd_hits) == len(CHART.LIVE) and all("barcreds.a,b" in c for c in odd_hits), changed
+    # and it is a gap: exit 3, counted on its own
+    patterns = _SPEC_DROP + (r"UNCHECKABLE:(\S+)",)
+
+    def odd_key(site, plan):
+        return plan[0], {}, (["rel:barcreds.a,b" + P.UNADDRESSABLE] if site == "live" else [])
+    with _no_not_compared():
+        code, out, err = _run_with(patterns, plan_edit=odd_key)
+    assert code == 3 and re.search(r"0 leaves that change which objects render, 1 keys --set cannot address",
+                                   out), (code, out)
+    assert "barcreds" not in out, "the key path is not printed"
+
+
+def test_zx_an_integer_leaf_under_a_credential_name_is_found_by_the_differs_test():
+    values = '\nbar:\n  authPin: 12345678\n  authOn: true\n'
+    with scratch_chart("FOO_CONF", '"x"', values_extra=values,
+                       extra_file=_extra_cm(".Values.bar.authPin")):
+        leaves, odd = P.credential_leaf_info(P.merged_values(CHART, CHART.LIVE[0][2]))
+        assert ("bar.authPin", True) in leaves and not any(p == "bar.authOn" for p, _ in leaves), leaves
+        a, changed = _a_keys(CHART.LIVE)
+        assert any(k.endswith("-zz-extra") for k in a), "an integer leaf that reaches an object was not found"
+        assert not any("authOn" in c for c in changed), changed
+    # the two numeric sentinels differ and have one digit count
+    s = [str(base + 7) for base in P.INT_SENTINELS]
+    assert s[0] != s[1] and len(s[0]) == len(s[1]) and all(x.isdigit() for x in s), s
+
+
+def test_zy_rendered_kinds_that_are_not_compared_are_rows_and_gaps():
+    for site in ("live", "test"):
+        nc = P.not_compared(CHART, site)
+        kinds = {k.split("/")[0] for k in nc}
+        assert {"Ingress", "PersistentVolumeClaim"} <= kinds and "Secret" not in kinds, (site, sorted(kinds))
+        assert not kinds & set(P.COMPARED_KINDS), kinds
+    code, out, err = offline()
+    rows = [l for l in out.splitlines() if "NOT-COMPARED-KIND" in l]
+    want = len(P.not_compared(CHART, "live")) + len(P.not_compared(CHART, "test"))
+    assert len(rows) == want and want >= 4, (len(rows), want)
+    assert any(l.startswith("Ingress/") and "(kind not compared; live)" in l for l in rows), rows
+    assert any(l.startswith("PersistentVolumeClaim/") and "(kind not compared; test)" in l for l in rows), rows
+    assert "not-compared=%d" % want in out, out
+    # a declared difference about an object that is read on neither site is named, once per entry
+    notes = [l for l in out.splitlines() if l.startswith("NOTE: declared difference #")]
+    assert any("(Ingress/gya-frontend)" in l and l.endswith("is not checked: the object is not read")
+               for l in notes), notes
+    assert any("(Secret/" in l for l in notes), notes
+    # they count toward exit 3 and are named in the LEVEL WITH GAPS line
+    patterns = _SPEC_DROP + (r"UNCHECKABLE:(\S+)",)
+    code, out, err = _run_with(patterns, plan_edit=_no_unread)
+    assert "unread=0" in out and "uncheckable=0" in out and "undeclared=0" in out, out
+    assert code == 3, "rendered kinds that are not compared must be a gap, got %s" % code
+    assert re.search(r"LEVEL WITH GAPS: 0 unread, 0 uncheckable, 0 list leaves unplaced, 0 leaves that change "
+                     r"which objects render, 0 keys --set cannot address, %d objects of kinds not compared" % want,
+                     out), out
+    assert P.exit_code(0, 0, 0, 0, want, 0) == 3
+    with _no_not_compared():
+        code, out, err = _run_with(patterns, plan_edit=_no_unread)
+    assert code == 0 and "NOT-COMPARED-KIND" not in out, (code, out)
+
+
 if __name__ == "__main__":
     if yaml is None:
         print("PRECONDITION: PyYAML is not importable; nothing was checked")
@@ -1265,7 +1499,7 @@ if __name__ == "__main__":
     if p.returncode != 0:
         print("PRECONDITION: helm is not on PATH; nothing was checked")
         sys.exit(2)
-    EXPECTED_TEST_COUNT = 44
+    EXPECTED_TEST_COUNT = 52
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
