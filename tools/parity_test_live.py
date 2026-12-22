@@ -12,9 +12,16 @@ minus every object in which a credential sits in plain view. Two detectors
 decide that, each reading something different (neither is a proof); an object
 where either fires gets one UNREAD-BY-DESIGN row (name and letters only) and
 is never read:
-  A. reads the VALUES tree: each string or null leaf whose own key looks like a
-     credential (maps by dotted path, lists by index path key[0].leaf) is set,
-     one at a time, to a unique sentinel; any rendered object other than a
+  A. reads the VALUES tree: each string or null leaf whose own key, or the key of
+     any map or list above it, looks like a credential (LEAF_RE; maps by dotted
+     path, lists by index path key[0].leaf; a list's key is carried into the
+     fields of its map items, a map's key into everything beneath it) is set,
+     one at a time, to a unique sentinel; an integer leaf (never a boolean, never
+     a float) under such a name is set to two distinct numeric sentinels of one
+     digit count, so only the "differs between two renders" test can see it. A
+     key that --set cannot address (a `,`, `=`, `[` or `]` in it) on the way to
+     such a leaf is a gap, counted once per key (cold review of 0e77ac3, I-3).
+     Any rendered object other than a
      Secret that carries a sentinel is unread. Each leaf is rendered twice,
      with two sentinels of one length; an object is also unread when it differs
      between the two renders (a value that reaches it through b64enc, sha256sum,
@@ -28,9 +35,12 @@ is never read:
      one), a credential-shaped flag or short flag (-u user:pw, -phunter2) in
      container or initContainer args or command, a ConfigMap data key of that
      shape, and, for env values, args and ConfigMap data VALUES, a value shape:
-     userinfo in a URL, an Authorization or Bearer token, password= or
-     password: text. Values are tested and never printed or kept; a finding is
-     a path only. B reads every string of every container, initContainer and
+     userinfo in a URL (with or without a user or a password, and without a
+     scheme: u:pw@host), an Authorization, Bearer or Basic token, a password,
+     key, token, auth, login, ... assignment, a known token shape (PEM private
+     key, ghp_, AKIA, sk-, xox, glpat-). A ConfigMap binaryData key is a finding
+     (it cannot be read). Values are tested and never printed or kept; a finding
+     is a path only. B reads every string of every container, initContainer and
      ephemeralContainer (probes, lifecycle hooks, httpHeaders, workingDir, ...)
      and the value shapes in the rest of the pod spec (see b_findings);
   N. the tunnel, by name, whatever A and B say (live's tunnel Deployment is
@@ -57,12 +67,31 @@ ReplicaSet names are generated, so the role (tools/parity-reader-rbac.yaml) is
 
 Does NOT see:
   - objects on the cluster that the chart does not render (nothing is listed);
+  - objects of a rendered kind that is not compared (Ingress, PersistentVolumeClaim,
+    ...): each is a NOT-COMPARED-KIND row and a gap (cold review of 0e77ac3, I-4);
+    a `differences` entry about one is reported as a NOTE "is not checked";
   - running image digests (no pod access, by design);
   - every object marked unread, by A, B, N or R (the list, with letters, is
     printed on each run). A credential is still read if it sits under a value
     name A does not match, reaches the object by a route B does not match, and
     is not in a Secret. Moving these values into Secret references in the chart
     (the P0-5 class) would make those objects readable again;
+  - what B does not catch, in full (cold review of 0e77ac3, I-1, I-2): prose that
+    names a credential ("the password is x"); a credential that is a bare value
+    with no name, URL, flag or known shape around it (a random token in a data
+    value, a base64 blob under a harmless name); a Basic token shorter than 8
+    characters; a literal that starts with $ and capitals is read as a reference
+    ($ECRETNAME is exempt, like $(NAME) and ${NAME}); a `-p` value that is all
+    digits; os.environ/NAME (NAME in capitals, digits and _, then end, space, quote
+    or comma) is a reference too; a token shape other than the six in
+    TOKEN_SHAPE_RE; a secret split across two strings; a value under a name no word
+    in PW_ASSIGN_RE or CRED_NAME_RE matches, in a form none of the shapes matches.
+    B overmatches on purpose (monkey:, bypass:, oauth:, postgres://user@host,
+    "basic configuration" and AUTH_TYPE=basic are findings): an object unread by
+    mistake costs a row, one read by mistake costs a credential in memory;
+  - the same-named object in two namespaces of one site (cold review of 0e77ac3,
+    N-1): object keys are Kind/name with no namespace, so the pair collapses to
+    the last one; the render-time duplicate check lives in charts/test_gyatest_parity.py;
   - Secrets (so the `cluster` entries about Secret keys are UNCHECKABLE).
 
 Does NOT prevent: the detectors judge the chart's render, but the role reads
@@ -75,12 +104,18 @@ Exit: 0 every planned object was read and nothing differs; 1 an UNDECLARED
 difference, a MISSING object, a DRIFT row or a STALE entry; 2 a read fault
 (Forbidden or any kubectl error other than NotFound, a kubectl that times out,
 or a crash) or a spec that fails to load; 3 no undeclared difference in what
-was read, but gaps exist (UNREAD-BY-DESIGN objects, UNCHECKABLE entries, or sentinel
-leaves that were placed nowhere or changed what renders), and the line
+was read, but gaps exist (UNREAD-BY-DESIGN objects, NOT-COMPARED-KIND objects,
+UNCHECKABLE entries, sentinel leaves that were placed nowhere or changed what renders,
+or keys --set cannot address), and the line
 "LEVEL WITH GAPS: ..." is printed with each count. A site with nothing planned
 to read is a fault, not a pass. A fault is
 never a pass. An error is reported as its exit code and a fixed class
 (Forbidden or other); kubectl's own text is never printed.
+
+Stated, not fixed (cold review of 0e77ac3): N-2 the headline run exits 1, not 3, for
+as long as the spec holds the STALE entry test-minio-memory-request; N-3 the fixtures
+the tests serve are the render itself, so "level" on what is read is by construction,
+and exit 0 is not reachable on this chart (something is always unread or not compared).
 
     python tools/parity_test_live.py --live-context CTX --test-context CTX
     python tools/parity_test_live.py --live-context x --test-context y --from-dir DIR
@@ -174,26 +209,76 @@ def build_argv(context, namespace, resource, name):
 # in plain view. An object either fires is UNREAD-BY-DESIGN: never read, and
 # the role has no name for it.
 # AUTH counts as the last word of a name (BASIC_AUTH) or as AUTHORIZATION; AUTH_TYPE is not a credential
-CRED_NAME_RE = re.compile(r"(PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|DSN|AUTHORIZATION|(^|_)AUTH$)", re.I)
+# CRED / CREDS count as a word (DB_CREDS), not inside CREDIT.
+CRED_NAME_RE = re.compile(r"(PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|(^|_)CREDS?(_|$)|DSN|JWT|SALT|SIGNING"
+                          r"|COOKIE|AUTHORIZATION|(^|_)AUTH$)", re.I)
 USER_NAME_RE = re.compile(r"USER", re.I)  # a credential only when paired with a password-shaped name
-LEAF_RE = re.compile(r"(pass(word|wd)?|secret|token|key|credential)", re.I)
-CRED_FLAG_RE = re.compile(r"(^|\s)--?[\w-]*(pass|pwd|secret|token|key|credential|auth)[\w-]*(=|\s|$)", re.I)
+# A's leaf names: the words of CRED_NAME_RE plus pwd, dsn, creds, auth, jwt, salt, bearer, cookie,
+# signing, passphrase, anywhere in the key, any case (overmatch: author, authType)
+LEAF_RE = re.compile(r"(pass(word|wd|phrase)?|pwd|secret|token|key|credential|creds?|dsn|auth|jwt|salt"
+                     r"|bearer|cookie|signing)", re.I)
+# `(?=[\w-]*?(alt))` finds the word once, `[\w-]*+` then takes the whole token: linear, and the
+# same strings as `[\w-]*(alt)[\w-]*` followed by (=|\s|$)
+CRED_FLAG_RE = re.compile(r"(^|\s)--?(?=[\w-]*?(?:pass|pwd|secret|token|key|credential|auth|basic))"
+                          r"[\w-]*+(=|\s|$)", re.I)
 # short flags that carry the credential in the same item: -u user:pw, -phunter2,
 # --user=user:pw, "--user user:pw"
 CRED_SHORT_RE = re.compile(r"(^|\s)(-u\s*\S*:\S+|--user[=\s]\s*\S*:\S+|-p(?!\d+(\s|$))\S+)")
 # value shapes (a value is tested, never printed or kept)
 # a reference is not a literal: $(NAME) or $(command), ${NAME}, or $NAME with NAME in capitals.
 # Anything else that starts with $ (a lower-case $word, $!x) is tested as a literal.
-_REF = r"(?!\$\(|\$\{|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_]))"
-URL_USERINFO_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:" + _REF + r"[^/\s@]+@")
-AUTH_WORD_RE = re.compile(r"\bauthorization\b|\bbearer\s+\S", re.I)
+# LiteLLM's reference form os.environ/NAME (NAME in capitals, digits, _) is a reference too, but
+# only when NAME is followed by the end, a space, a quote or a comma (cold review of 0e77ac3, N-4).
+# Limit (I-2): a literal that starts with $ and capitals is read as a reference.
+# (?-i:...): capitals mean capitals even inside a regex compiled with re.I.
+_REF = (r"(?!(?-i:\$\(|\$\{|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])"
+        r"|os\.environ/[A-Z0-9_]+(?=$|[\s\"',])))")
+_NOT_REF_RE = re.compile(_REF)
+# userinfo in a URL: `scheme://user:pw@`, `scheme://:pw@` (empty user), and `scheme://tok@` (a user,
+# no password). A reference as the password, or as the whole user, is not a literal. The scheme
+# starts at a boundary (lookbehind) and is possessive, so a long unbroken run is scanned once.
+# Overmatch accepted: postgres://user@host.
+_SCHEME = r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*+://"
+URL_USERINFO_RE = re.compile(
+    _SCHEME + r"(?:[^/\s:@]*+:" + _REF + r"[^/\s@]++|" + _REF + r"[^/\s:@]++)@")
+AUTH_WORD_RE = re.compile(r"\bauthorization\b|\bbearer\s+\S|\bbasic\s+[A-Za-z0-9+/=]{8}", re.I)
+# Known token shapes, anywhere in a value (fixed lengths: `{20}` finds every `{20,}`)
+TOKEN_SHAPE_RE = re.compile(
+    r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36}|A[KS]IA[A-Z0-9]{16}"
+    r"|sk-[A-Za-z0-9_-]{20}|xox[abprs]-|glpat-")
 # A credential word anywhere inside a name (DB_PASSWORD, client_secret, AWS_SECRET_ACCESS_KEY,
-# dbPassword), an optional closing quote (JSON), then : or =, then a value that is not a
-# reference and not empty. No leading \b and no leading [\w.-]*: for a search the
-# latter matches the same strings and is quadratic on a long unbroken value.
+# dbPassword, master_key, accessKey, a bare key, pass, auth, creds, dsn, jwt, salt, cookie,
+# signing), an optional closing quote (JSON), then : or =, then a value that is not a reference
+# and not empty. Any name ENDING in key counts, any case. Overmatch accepted (monkey:, bypass:,
+# oauth:). A `login` name is a finding when its value holds user:password.
+# Linear: the token (a maximal run of name characters) is the only place a search can start
+# (lookbehind); the lookahead finds a word in it once (atomic); the run is then taken possessively.
+# No leading [\w.-]* in the match and no backtracking into the run: either is quadratic on a
+# long unbroken value.
+_PW_WORDS = (r"password|passwd|passphrase|pwd|secret|api[_-]?key|token|credential|pass|key|auth|creds?"
+             r"|dsn|jwt|salt|cookie|signing")
+_NAME_END = r"[\w.-]++[\"']?\s*[:=]\s*[\"']?"
 PW_ASSIGN_RE = re.compile(
-    r"(?:password|passwd|pwd|secret|api[_-]?key|token|credential)[\w.-]*[\"']?\s*[:=]\s*[\"']?"
-    + _REF + r"[^\s\"']", re.I)
+    r"(?<![\w.-])(?:(?=[\w.-]*?(?:" + _PW_WORDS + r"))" + _NAME_END + _REF + r"[^\s\"']"
+    r"|(?=[\w.-]*?login)" + _NAME_END + r"[^\s\"':]++:[^\s\"'])", re.I)
+# Schemeless userinfo: u:pw@host after the start or a space, =, /, , or ; (--db=u:pw@h,
+# u:pw@h:5432/db). Not an image with a digest (repo/name:tag@sha256:...). A function and not
+# one regex: the password may hold = , ; so a regex would rescan it from each delimiter.
+_AT_SEG_RE = re.compile(r"(?<![^\s@/])([^\s@/]++)@(?!sha256:|sha512:)")
+
+
+def _schemeless_userinfo(v):
+    for m in _AT_SEG_RE.finditer(v):
+        seg = m.group(1)
+        qstart, seen = 0, False
+        for i, ch in enumerate(seg):
+            if ch in "=,;":
+                qstart, seen = i + 1, False
+            elif ch == ":" and not seen:
+                seen = True
+                if i > qstart and i + 1 < len(seg) and _NOT_REF_RE.match(seg, i + 1):
+                    return True
+    return False
 # list-valued keys that hold Kubernetes scheduling, not credentials (a toleration has a `key`)
 SCHEDULING_KEYS = {"tolerations", "affinity", "nodeSelector", "topologySpreadConstraints"}
 SENTINEL_PREFIX = "PARITYSENTINEL"
@@ -209,23 +294,36 @@ def _pod_specs(doc):
 
 
 def _value_shape(v):
-    """True when a string has the shape of a credential: userinfo in a URL, an
-    Authorization or Bearer token, a password or key assignment, a short
-    credential flag. The string is tested and dropped; it is never reported."""
+    """True when a string has the shape of a credential: userinfo in a URL or without
+    a scheme, an Authorization, Bearer or Basic token, a password or key assignment,
+    a short credential flag, a known token shape. The string is tested and dropped;
+    it is never reported."""
     v = str(v)
     return bool(URL_USERINFO_RE.search(v) or AUTH_WORD_RE.search(v) or PW_ASSIGN_RE.search(v)
-                or CRED_SHORT_RE.search(v))
+                or CRED_SHORT_RE.search(v) or TOKEN_SHAPE_RE.search(v) or _schemeless_userinfo(v))
 
 
 _CRED_USER_ITEMS = ("-u", "--user")
+# a bare flag whose NEXT list item is the credential (`-p` only when that item is not a number
+# and does not start with -, so `-p 5432` stays clean)
+_CRED_NEXT_ITEMS = ("--password", "--pass", "--token", "--basic", "--auth")
+_NUMBER_RE = re.compile(r"\d+")
 _CONTAINER_LISTS = ("containers", "initContainers", "ephemeralContainers")
 _OLD_FIELDS = ("env", "args", "command")  # read by the older, named rules in b_findings
 
 
 def _paired_user(items, i):
-    """A bare -u or --user followed by an item that holds user:password."""
-    return (isinstance(items[i], str) and items[i] in _CRED_USER_ITEMS and i + 1 < len(items)
-            and isinstance(items[i + 1], str) and ":" in items[i + 1])
+    """A bare -u or --user followed by an item that holds user:password; a bare
+    --password, --pass, --token, --basic or --auth followed by any item; a bare -p
+    followed by an item that is not a number and does not start with -."""
+    if not (isinstance(items[i], str) and i + 1 < len(items) and isinstance(items[i + 1], str)):
+        return False
+    nxt = items[i + 1]
+    if items[i] in _CRED_USER_ITEMS:
+        return ":" in nxt
+    if items[i] in _CRED_NEXT_ITEMS:
+        return True
+    return items[i] == "-p" and not _NUMBER_RE.fullmatch(nxt) and not nxt.startswith("-")
 
 
 def _walk(node, path, out, full):
@@ -276,6 +374,8 @@ def b_findings(doc):
         for part in ("annotations", "labels"):
             _walk(md.get(part) or {}, "%s.%s" % (where, part), out, False)
     if doc.get("kind") == "ConfigMap":
+        for k in doc.get("binaryData") or {}:  # bytes this tool cannot test: any key is a finding
+            out.append("binaryData.%s (not readable)" % k)
         for k, v in (doc.get("data") or {}).items():
             if CRED_NAME_RE.search(str(k)):
                 out.append("data.%s (key)" % k)
@@ -338,28 +438,54 @@ def merged_values(chart, value_files):
     return out
 
 
-def credential_leaves(tree, prefix="", own=""):
-    """Paths of string or null leaves whose own key looks like a credential,
-    dotted for maps and indexed (key[0].leaf) for lists, so a list value is set
-    like any other. A string inside a list counts when the list's key matches.
-    Booleans and numbers are never set."""
+UNADDRESSABLE = " (key --set cannot address)"
+INT_SENTINELS = (9137000, 9248000)  # two numeric sentinels (+n) of one digit count
+
+
+def _leaves(tree, prefix, cred, bad, out, odd):
+    """Walk tree. out gets (path, is_int) for each leaf under a credential name (cred:
+    this key, or a key above it, matches LEAF_RE); odd gets the path of each key that
+    --set cannot address (`,` `=` `[` `]` in it) with a leaf of that kind beneath it
+    (bad: the path of the first such key above, or None). A list passes its key's
+    cred down to its items, a map to everything beneath it."""
     if isinstance(tree, dict):
         items = [(str(k), v) for k, v in tree.items()]
     else:
         items = [(None, v) for v in tree]
     for i, (k, v) in enumerate(items):
         if k is not None:
-            if any(ch in k for ch in ",[]=") or k in SCHEDULING_KEYS:
+            if k in SCHEDULING_KEYS:
                 continue
             path = prefix + k.replace(".", "\\.")
-            key = k
+            here = cred or bool(LEAF_RE.search(k))
+            there = bad or (path if any(ch in k for ch in ",[]=") else None)
         else:
             path = "%s[%d]" % (prefix, i)
-            key = own
+            here, there = cred, bad
         if isinstance(v, (dict, list)):
-            yield from credential_leaves(v, path + ("." if isinstance(v, dict) else ""), key)
-        elif (v is None or isinstance(v, str)) and LEAF_RE.search(key):
-            yield path
+            _leaves(v, path + ("." if isinstance(v, dict) else ""), here, there, out, odd)
+        elif here and (v is None or isinstance(v, str)
+                       or (isinstance(v, int) and not isinstance(v, bool))):
+            if there:
+                odd.add(there)
+            else:
+                out.append((path, isinstance(v, int)))
+
+
+def credential_leaf_info(tree):
+    """([(path, is_int)], sorted paths of keys --set cannot address) for a values tree."""
+    out, odd = [], set()
+    _leaves(tree, "", False, None, out, odd)
+    return out, sorted(odd)
+
+
+def credential_leaves(tree, prefix="", own=""):
+    """Paths of string, null and integer leaves under a credential name, dotted for
+    maps and indexed (key[0].leaf) for lists, so a list value is set like any other.
+    The name is the leaf's own key or the key of any map or list above it. Booleans
+    (and floats) are never set; an integer is, with a numeric sentinel (see detect_a).
+    A key --set cannot address is not here: credential_leaf_info reports it."""
+    return iter([p for p, _ in credential_leaf_info(tree)[0]])
 
 
 def strip_secret_refs(doc):
@@ -422,11 +548,16 @@ def detect_a(chart, releases):
     hit, changed, n = {}, [], 0
     for release, ns, values in releases:
         plain = {_key(d) for d in chart._render_one(release, ns, values)}
-        for leaf in credential_leaves(merged_values(chart, values)):
+        leaves, odd = credential_leaf_info(merged_values(chart, values))
+        for key_path in odd:  # a key --set cannot address: never set, so a gap, never a pass
+            changed.append("%s:%s%s" % (release, key_path, UNADDRESSABLE))
+        for leaf, is_int in leaves:
             n += 1
             renders = []
-            for prefix in (SENTINEL_PREFIX, SENTINEL_PREFIX_2):
-                sentinel = "%s%04d" % (prefix, n)
+            for j, prefix in enumerate((SENTINEL_PREFIX, SENTINEL_PREFIX_2)):
+                # an integer leaf: two distinct numbers of one digit count (the "differs"
+                # test finds it; `carries` may not fire for a number)
+                sentinel = str(INT_SENTINELS[j] + n) if is_int else "%s%04d" % (prefix, n)
                 try:
                     docs = chart._render_one(release, ns, values, ["%s=%s" % (leaf, sentinel)])
                 except AssertionError:
@@ -478,6 +609,20 @@ def load_role(chart, path):
 
 
 _PLAN = {}
+_NOT_COMPARED = {}
+
+
+def not_compared(chart, site, role=None):
+    """Sorted Kind/name of every object this site renders whose kind is neither
+    compared (COMPARED_KINDS) nor a Secret (Ingress, PersistentVolumeClaim, ...). Names
+    and kinds only. Each is a NOT-COMPARED-KIND row and a gap (cold review of 0e77ac3, I-4).
+    Filled by read_plan, so a caller that replaces read_plan still gets it."""
+    k = (site, role or DEFAULT_ROLE)
+    read_plan(chart, site, role)
+    if k not in _NOT_COMPARED:  # _PLAN was filled some other way: build both again
+        _PLAN.pop(k, None)
+        read_plan(chart, site, role)
+    return list(_NOT_COMPARED[k])
 
 
 def read_plan(chart, site, role=None):
@@ -494,12 +639,14 @@ def read_plan(chart, site, role=None):
     if (site, role) not in _PLAN:
         releases = chart.LIVE if site == "live" else chart.TEST
         allowed = load_role(chart, role)
-        plain, ns_of = [], {}
+        plain, ns_of, other = [], {}, set()
         for release, ns, values in releases:
             for d in chart._render_one(release, ns, values):
                 if d.get("kind") in COMPARED_KINDS:
                     plain.append(d)
                     ns_of["%s/%s" % (d["kind"], d["metadata"]["name"])] = ns
+                elif d.get("kind") != "Secret":
+                    other.add("%s/%s" % (d.get("kind"), (d.get("metadata") or {}).get("name")))
         by_b = detect_b(plain)
         by_a, changed = detect_a(chart, releases)
         unread = {}
@@ -529,6 +676,7 @@ def read_plan(chart, site, role=None):
             for lst in per.values():
                 lst.sort()
         _PLAN[(site, role)] = (names, unread, sorted(changed))
+        _NOT_COMPARED[(site, role)] = sorted(other)
         del plain
     return _PLAN[(site, role)]
 
@@ -838,6 +986,10 @@ def run(args):
         for key, letters in sorted(unread.items()):
             rows.append((key, "(not read; letters %s; %s)" % (letters, site),
                          "-", "-", "UNREAD-BY-DESIGN"))
+    lnc, tnc = not_compared(chart, "live", args.role), not_compared(chart, "test", args.role)
+    for site, nc in (("live", lnc), ("test", tnc)):
+        for key in nc:  # rendered, of a kind this tool does not compare: a gap, never a pass
+            rows.append((key, "(kind not compared; %s)" % site, "-", "-", "NOT-COMPARED-KIND"))
     same = sum(fired.values())
 
     out = [("object", "path", "live", "test", "status")]
@@ -861,26 +1013,37 @@ def run(args):
     if not drift:
         print("  none")
 
+    # a declared difference about an object that is read on neither site is not checked at all
+    # (cold review of 0e77ac3, I-4); not counted, the object is already a gap
+    never = set(lunread) | set(tunread) | set(lnc) | set(tnc)
+    for ei, d in enumerate(spec.get("differences") or []):
+        obj = str(d.get("object"))
+        if obj not in live and obj not in test and (obj in never or obj.startswith("Secret/")):
+            print("NOTE: declared difference #%d (%s) is not checked: the object is not read"
+                  % (ei, _safe_path(obj)))
+
     statuses = [r[4] for r in rows]
     undeclared = sum(s == "UNDECLARED" for s in statuses)
     missing = sum(s.startswith("MISSING:") for s in statuses)
     stale = sum(s.startswith("STALE:") for s in statuses)
     uncheck = sum(s.startswith("UNCHECKABLE:") for s in statuses)
     declared = sum(s.startswith("declared:") for s in statuses)
-    print("\nSUMMARY: declared=%d undeclared=%d missing=%d uncheckable=%d stale=%d drift=%d "
-          "unread=%d same-after-normalize=%d" % (
-              declared, undeclared, missing, uncheck, stale, len(drift),
-              len(lunread) + len(tunread), same))
     unread_n = len(lunread) + len(tunread)
+    nc_n = len(lnc) + len(tnc)
+    print("\nSUMMARY: declared=%d undeclared=%d missing=%d uncheckable=%d stale=%d drift=%d "
+          "unread=%d not-compared=%d same-after-normalize=%d" % (
+              declared, undeclared, missing, uncheck, stale, len(drift), unread_n, nc_n, same))
     unplaced = [c for c in lchanged + tchanged if c.endswith(UNPLACED)]
-    moved = len(lchanged) + len(tchanged) - len(unplaced)  # a leaf that changed which objects render
+    odd = [c for c in lchanged + tchanged if c.endswith(UNADDRESSABLE)]
+    moved = len(lchanged) + len(tchanged) - len(unplaced) - len(odd)  # a leaf that changed which objects render
     code = exit_code(undeclared, missing, stale, drift,
-                     unread_n + len(unplaced) + moved, uncheck)
+                     unread_n + nc_n + len(unplaced) + moved + len(odd), uncheck)
     if code == 3:
         print("LEVEL WITH GAPS: %d unread, %d uncheckable, %d list leaves unplaced, "
-              "%d leaves that change which objects render "
+              "%d leaves that change which objects render, %d keys --set cannot address, "
+              "%d objects of kinds not compared "
               "(no undeclared difference in what was read)"
-              % (unread_n, uncheck, len(unplaced), moved))
+              % (unread_n, uncheck, len(unplaced), moved, len(odd), nc_n))
     return code
 
 
