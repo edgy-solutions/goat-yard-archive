@@ -249,7 +249,7 @@ def test_STRUCTURED_answer_on_a_hung_server_ends_at_the_deadline_and_the_connect
     srv = _StandIn("hang")
     _, err, wall = _under_deadline(lambda: sa.generate(
         context="ctx", question="What is grace?", available_books="Genesis",
-        baml_options={"client_registry": _registry(srv.port)}))
+        signed_in=False, baml_options={"client_registry": _registry(srv.port)}))
     assert isinstance(err, ad.AnswerDeadlineExceeded), repr(err)
     assert srv.count >= 1, "the call never reached the stand-in"
     assert BUDGET_S - 0.3 <= wall < BUDGET_S + SLACK_S, wall
