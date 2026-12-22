@@ -165,8 +165,49 @@ test('F1: bracketed words in a quoted Gill passage stay visible', () => {
 //   Missing: ['']" under "⚠️ Unverified".
 // Source: bot.py ~1323 text; App.tsx ~740-797 drops the bracketed label and leaves "['']".
 // COPY: visibleText() mirrors the render; input is exactly the bot answer.
+// The phrases are looked for in the text as a reader sees it (cold review of d27c29c, I-1): NFKC, every format
+// character (\p{Cf}: zero-width, soft hyphen) removed, every space-like character one space; matched
+// case-insensitively with optional space between the words. For checking only. Stated limit: a look-alike letter
+// from another script (a Cyrillic "e") is NOT handled.
+const readable = (s) => s.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[\s\p{Z}]+/gu, ' ');
+const VF_RE = /verification\s*failed/i;
+const MISSING_RE = /missing\s*:/i;
+// What `search` gives SearchResponse after the failure block must be `answer` itself (cold review of d27c29c, I-2).
+// Read by text: the first `return SearchResponse(` after the block must hold `answer=answer` at its own bracket
+// depth, before its closing bracket. A write to `answer` before the block is not read (stated, N-3), and a name
+// bound in a branch is judged by the backend half.
+function responseProblem(lines, from) {
+    const code = lines.slice(from).join('\n');
+    const at = code.search(/\breturn\s+SearchResponse\s*\(/);
+    if (at < 0) return 'no return SearchResponse after the block';
+    const open = code.indexOf('(', at);
+    let depth = 0, piece = '', args = [], q = null;
+    for (let k = open; k < code.length; k++) {
+        const c = code[k];
+        if (q) { piece += c; if (c === '\\') { piece += code[++k] ?? ''; } else if (c === q) q = null; continue; }
+        if (c === '#') { while (k < code.length && code[k] !== '\n') k++; continue; }
+        if (c === '"' || c === "'") { q = c; piece += c; continue; }
+        if ('([{'.includes(c)) { depth++; if (depth > 1) piece += c; continue; }
+        if (')]}'.includes(c)) { depth--; if (depth === 0) { args.push(piece); break; } piece += c; continue; }
+        if (c === ',' && depth === 1) { args.push(piece); piece = ''; continue; }
+        piece += c;
+    }
+    const lineNo = from + code.slice(0, at).split('\n').length;
+    if (args.some((a) => /^\s*answer\s*=\s*answer\s*$/.test(a))) return null;
+    const given = args.map((a) => a.trim()).find((a) => /^answer\s*=/.test(a));
+    return `main.py sends ${given ? given.replace(/^answer\s*=\s*/, '') : 'no answer='} at line ${lineNo}, not the answer the block fixes`;
+}
 test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\']"', (t) => {
     assert.ok(SPLIT_RE && MATCH_RE);
+    const mainLines = MAIN_PY.split('\n');
+    const blockAt = mainLines.findIndex((l) => /^\s*if "Verification Failed:" in answer:/.test(l));
+    if (blockAt >= 0) {
+        let end = blockAt + 1;
+        const ind0 = mainLines[blockAt].match(/^\s*/)[0].length;
+        while (end < mainLines.length && (mainLines[end].trim() === '' || mainLines[end].match(/^\s*/)[0].length > ind0)) end++;
+        const wrong = responseProblem(mainLines, end);
+        assert.equal(wrong, null, String(wrong));
+    }
     const evidence = [{ sentence_data: [{ sentence_id: 'NUMBERS_10_5_S01' }] }];
     const answer = "Verification Failed: Cited sources not found in context. Missing: ['[NUMBERS_11_5_S01]']";
     // ONE FAULT, EITHER SIDE: if bot no longer writes the sentence, or main.py's "Verification Failed:" block
@@ -183,7 +224,8 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
         // #30: the page receives CITATION_CHECK_FAILED's text. Render it, so this passes on the real text, not on nothing.
         assert.ok(CCF_TEXT && CCF_TEXT.length > 40, `CITATION_CHECK_FAILED's text not read from bot.py: ${JSON.stringify(CCF_TEXT)}`);
         const shownNew = visibleText(CCF_TEXT, evidence);
-        assert.ok(!/Verification Failed|Missing:/.test(shownNew) && !shownNew.includes("['']"), JSON.stringify(shownNew));
+        const seenNew = readable(shownNew);
+        assert.ok(!VF_RE.test(seenNew) && !MISSING_RE.test(seenNew) && !seenNew.includes("['']"), JSON.stringify(shownNew));
         assert.equal(shownNew, CCF_TEXT, 'the page changed the text of CITATION_CHECK_FAILED');
         if (!botOld) { t.diagnostic('fixed on this tree by #30 (62a0b5e)'); return; }
     }
@@ -228,9 +270,10 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
         }
     }
     const shown = visibleText(replaced ?? answer, evidence);
-    assert.ok(!/Verification Failed/.test(shown), JSON.stringify(shown));
-    assert.ok(!/Missing:/.test(shown), JSON.stringify(shown));
-    assert.ok(!shown.includes("['']"), JSON.stringify(shown));
+    const seen = readable(shown);
+    assert.ok(!VF_RE.test(seen), JSON.stringify(shown));
+    assert.ok(!MISSING_RE.test(seen), JSON.stringify(shown));
+    assert.ok(!seen.includes("['']"), JSON.stringify(shown));
 });
 
 // F5 (page half)
