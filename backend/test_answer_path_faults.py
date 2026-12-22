@@ -50,6 +50,30 @@ call), or none, is could-not-judge (exit 2). A clean return beside a non-clean o
 beside a judged-fault return reads as could-not (exit 2): the register is not sure what is sent.
 Stated limits kept: a write to `answer` before the block is not run (N-3 of d27c29c); a delegate read by F8 is read as
 its def (only a helper CALLED in the text gets the I-3 test).
+
+Cold review of e83469d (direction rule: when this file cannot be sure, it exits 2, never 0):
+I-1, N-2. Exception-handler registration is an ALLOW-LIST. Counted: a top-level call statement
+`X.add_exception_handler(...)` and a decorator `@X.exception_handler(...)` on a top-level def. Any other mention of
+`add_exception_handler`, `exception_handler` or `exception_handlers` (a stored alias, `functools.partial(...)`), a
+counted form inside a loop, comprehension, `if`, `with`, `try` or function body, any `from M import *`, and
+RateLimitExceeded bound any way but one plain `from M import RateLimitExceeded` (no `as`) fail the precondition (exit
+2). First argument of a counted form: the class RateLimitExceeded (counted); an int other than 429, such as 404
+(ignored, N-2); another name only if main.py binds it exactly once, by `from M import Name`; an attribute only if its
+root is bound exactly once by a plain `import`; anything else exits 2. The int 429, and a name or attribute whose last
+part has no lower-case letter (a constant such as HTTP_429_TOO_MANY_REQUESTS), exit 2: starlette consults a
+status-code handler before a class handler when the exception is an HTTPException, and this file cannot see offline
+whether slowapi's RateLimitExceeded is one (round 11, R7).
+I-2. F8 reads a def only when it is what runs: a name main.py stores an attribute on (`name.__code__ = ...`), deletes
+(`del name`) or passes to `setattr` is unsure (F8 could-not, exit 2), and ANY call of `globals`, `vars`, `setattr`,
+`exec` or `eval` in main.py makes every read def unsure: a fix that uses one of these exits 2. The star import is
+closed by I-1.
+I-3. The forked child moves the pipe's write end to a random fd in 200..999 before the block runs, keeps the number in
+a local, and ends with status 3 if that fd's inode changed or its own write fails. The parent keeps a nonce in a local
+and requires child status 0 and exactly one JSON object on the pipe holding the nonce and `done: true`. The block's
+builtins copy also stops `open`, `compile`, `exec`, `eval`, `globals`, `vars`, `breakpoint`, `input` and `setattr`.
+STATED: this file defends against shapes of a fix, not against code written to attack it. A block that reaches the
+register's own objects (for example through a stand-in's `__globals__`) can still forge a result.
+N-1. A `return` inside the failure block still exits 2 (the block runs as module code); the message now says so.
 """
 import ast
 import os
@@ -250,33 +274,76 @@ def _attr_named(n, name):
     return isinstance(n, ast.Attribute) and n.attr == name
 
 
-def _assigned_at_top(tree):
-    """Names main.py binds by assignment outside def, class and lambda bodies (an alias such as `_E = RateLimitExceeded`)."""
-    out = set()
+def _all_bindings(tree):
+    """{name: [kind, ...]} for EVERY binding of a name anywhere in main.py (any scope). kind is "from" for
+    `from M import X` (no `as`), "import" for `import X` (no `as`), "other" for everything else: an `as` alias, an
+    assignment, a for or with target, a def, class or parameter, an except or match name, a walrus, `del`, `global`
+    (cold review of e83469d, I-1: an alias, a loop target or a partial let a second handler in unseen)."""
+    out = {}
 
-    def walk(n):
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            return
-        if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
-            if not (isinstance(n, ast.AnnAssign) and n.value is None):
-                for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
-                    out.update(x.id for x in ast.walk(t) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store))
-        for c in ast.iter_child_nodes(n):
-            walk(c)
+    def add(name, kind):
+        out.setdefault(name, []).append(kind)
 
-    for s in tree.body:
-        walk(s)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            add(n.id, "other")
+        elif isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                if a.name != "*":
+                    add(a.asname or a.name, "other" if a.asname else "from")
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                add(a.asname or a.name.split(".")[0], "other" if a.asname else "import")
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            add(n.name, "other")
+        elif isinstance(n, ast.arg):
+            add(n.arg, "other")
+        elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name:
+            add(n.name, "other")
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            add(n.rest, "other")
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            for x in n.names:
+                add(x, "other")
     return out
 
 
 def _unread_routes(tree):
-    """[(what, line)] for each way main.py sets exception handlers that this file does not read."""
-    bound, found = _assigned_at_top(tree), []
+    """[(what, line)] for each way main.py sets exception handlers that this file does not read. An allow-list (cold
+    review of e83469d, I-1, N-2): the only counted forms are a top-level call statement `X.add_exception_handler(...)`
+    and a decorator `@X.exception_handler(...)` on a top-level def. Any other mention of those attribute names (a
+    reference such as `_add = app.add_exception_handler`, a `functools.partial`) is a route this file does not read;
+    so is a counted form inside a loop, comprehension, `if`, `with`, `try` or function body, a star import, a
+    RateLimitExceeded bound any way but one plain `from M import RateLimitExceeded`, and a first argument that is not
+    the class, an int status code (ignored: N-2) or a name bound exactly once by a plain `from M import Name` (or an
+    attribute whose root is a name bound exactly once by a plain `import`)."""
+    binds, found = _all_bindings(tree), []
+    counted = {}   # id(func Attribute node) -> first-argument node (or None) of a counted form
 
     def add(what, n):
         found.append((what, n.lineno))
 
+    for s in tree.body:
+        if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and _attr_named(s.value.func, "add_exception_handler"):
+            c = s.value
+            counted[id(c.func)] = c.args[0] if c.args else next(
+                (k.value for k in c.keywords if k.arg == "exc_class_or_status_code"), None)
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in s.decorator_list:
+                if isinstance(d, ast.Call) and _attr_named(d.func, "exception_handler"):
+                    counted[id(d.func)] = d.args[0] if d.args else next(
+                        (k.value for k in d.keywords if k.arg == "exc_class_or_status_code"), None)
+    if binds.get("RateLimitExceeded") not in (None, ["from"]):
+        found.append(("RateLimitExceeded bound other than once by `from M import RateLimitExceeded` (an alias, a "
+                      "second binding or an assignment)", 1))
     for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names):
+            add("a star import (`from %s import *`), which can rebind any name" % (n.module or "."), n)
+        if isinstance(n, ast.ImportFrom) and any(a.name == "RateLimitExceeded" and a.asname for a in n.names):
+            add("RateLimitExceeded imported `as` another name", n)
+        if isinstance(n, ast.Attribute) and n.attr in _HANDLER_WORDS and id(n) not in counted:
+            add("a reference to .%s that is not a counted registration (a stored alias, a partial, a nested or "
+                "conditional registration)" % n.attr, n)
         if isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)):
             if (isinstance(n, ast.Subscript) and _attr_named(n.value, "exception_handlers")) or _attr_named(n, "exception_handlers"):
                 add("a store to .exception_handlers", n)
@@ -288,14 +355,36 @@ def _unread_routes(tree):
             add("a call of .exception_handlers.%s(...)" % n.func.attr, n)
         if any(k.arg == "exception_handlers" for k in n.keywords):
             add("an exception_handlers= keyword", n)
-        fname = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id if isinstance(n.func, ast.Name) else None
-        if fname in ("add_exception_handler", "exception_handler"):
-            first = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "exc_class_or_status_code"), None)
-            if first is None or not isinstance(first, (ast.Name, ast.Attribute)):
-                add("%s(%s, ...), whose first argument is not a bare class name" % (
-                    fname, ast.unparse(first) if first is not None else "nothing"), n)
-            elif isinstance(first, ast.Name) and first.id in bound:
-                add("%s(%s, ...), whose first argument is a name main.py assigns (an alias)" % (fname, first.id), n)
+    for fid, first in counted.items():
+        node = next(x for x in ast.walk(tree) if isinstance(x, ast.Attribute) and id(x) == fid)
+        if first is None:
+            add("a registration with no first argument", node)
+        elif isinstance(first, ast.Name) and first.id == "RateLimitExceeded":
+            if binds.get("RateLimitExceeded") != ["from"]:
+                add("a registration of RateLimitExceeded, which is not bound exactly once by `from M import "
+                    "RateLimitExceeded`", node)
+        elif isinstance(first, ast.Constant) and type(first.value) is int and first.value == 429:
+            add("a registration for status code 429, which starlette consults before the class handler when the "
+                "exception is an HTTPException (round 11, R7: not judged offline)", node)
+        elif _is_rle(first) or (isinstance(first, ast.Constant) and type(first.value) is int):
+            pass   # the class (counted), or a status code other than 429 (ignored, N-2)
+        elif isinstance(first, (ast.Name, ast.Attribute)) and not any(
+                ch.islower() for ch in (first.id if isinstance(first, ast.Name) else first.attr)):
+            add("a registration whose first argument %s is constant-shaped (it may be a status code such as 429; "
+                "round 11, R7)" % ast.unparse(first), node)
+        elif isinstance(first, ast.Name):
+            if binds.get(first.id) != ["from"]:
+                add("a registration whose first argument %s is not bound exactly once by a plain `from M import %s`"
+                    % (first.id, first.id), node)
+        elif isinstance(first, ast.Attribute):
+            root = first
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if not (isinstance(root, ast.Name) and binds.get(root.id) == ["import"]):
+                add("a registration whose first argument %s has a root not bound exactly once by a plain `import`"
+                    % ast.unparse(first), node)
+        else:
+            add("a registration whose first argument (%s) is not a bare class name" % ast.unparse(first), node)
     return sorted(set(found), key=lambda x: x[1])
 
 
@@ -787,6 +876,9 @@ def _block_builtins():
 
     b = dict(vars(_builtins))
     b["exit"], b["quit"], b["__import__"] = stop("exit()"), stop("quit()"), stop("an import")
+    # Cold review of e83469d, I-3: no file access, no code from text, no namespace reach, no debugger or prompt.
+    for name in ("open", "compile", "exec", "eval", "globals", "vars", "breakpoint", "input", "setattr"):
+        b[name] = stop(name + "()")
     return b
 
 
@@ -798,22 +890,42 @@ def _in_child(work):
     (cold review of 94a4783, I-1)."""
     sys.stdout.flush()
     sys.stderr.flush()
+    # Cold review of e83469d, I-3: the parent's nonce lives in this local only (never a module global); the child
+    # writes it back, and the parent accepts exactly one JSON object holding it. The child moves the pipe's write end
+    # to a random fd in 200..999 before the block runs, keeps the number in a local, and ends with status 3 if the
+    # pipe's inode changed during the block or its own write fails.
+    nonce = os.urandom(16).hex()
     rfd, wfd = os.pipe()
     pid = os.fork()
     if pid == 0:
+        code = 3
         try:
             os.close(rfd)
+            spare = os.dup(wfd)
+            out_fd = None
+            while out_fd is None:
+                cand = 200 + int.from_bytes(os.urandom(2), "big") % 800
+                try:
+                    os.fstat(cand)      # open already: try another
+                except OSError:
+                    os.dup2(spare, cand)
+                    out_fd = cand
+            os.close(spare)
+            os.close(wfd)
+            ino = os.fstat(out_fd).st_ino
             try:
-                msg = {"done": True, "ok": True, "value": work()}
+                msg = {"done": True, "nonce": nonce, "ok": True, "value": work()}
             except BaseException as e:  # SystemExit and KeyboardInterrupt too: they are a result, not an exit
-                msg = {"done": True, "ok": False, "reason": "%s: %s" % (type(e).__name__, e)}
-            data = _json.dumps(msg).encode("utf-8")
-            while data:
-                data = data[os.write(wfd, data):]
+                msg = {"done": True, "nonce": nonce, "ok": False, "reason": "%s: %s" % (type(e).__name__, e)}
+            if os.fstat(out_fd).st_ino == ino:
+                data = _json.dumps(msg).encode("utf-8")
+                while data:
+                    data = data[os.write(out_fd, data):]
+                code = 0
         except BaseException:
-            pass
+            code = 3    # a failed result write is never swallowed into a pass
         finally:
-            os._exit(0)
+            os._exit(code)
     os.close(wfd)
     buf, deadline, overran = b"", _time.monotonic() + 10, False
     while True:
@@ -837,11 +949,15 @@ def _in_child(work):
         how = "exited with status %d" % os.WEXITSTATUS(status)
     else:
         how = "ended in a way this file cannot name"
-    try:
-        msg = _json.loads(buf.decode("utf-8"))
+    try:  # exactly ONE JSON object and nothing else on the pipe (two objects, or text round one, do not parse)
+        text = buf.decode("utf-8")
+        msg, end = _json.JSONDecoder().raw_decode(text)
+        if end != len(text):
+            msg = None
     except Exception:
         msg = None
-    if not (isinstance(msg, dict) and msg.get("done") is True and "ok" in msg) or overran or how != "exited with status 0":
+    if not (isinstance(msg, dict) and msg.get("done") is True and "ok" in msg and msg.get("nonce") == nonce) \
+            or overran or how != "exited with status 0":
         return None, "the child process that runs main.py's block %s without a complete result" % how
     if not msg["ok"]:
         return None, str(msg.get("reason"))
@@ -891,6 +1007,9 @@ def _main_block_answer(sent):
                                    "main.py", "exec")
                     exec(code, g)
             except BaseException as e:  # the block cannot run here: say so, never pass on it (SystemExit too)
+                if isinstance(e, SyntaxError) and "'return' outside function" in str(e):   # cold review of e83469d, N-1
+                    return [None, "main.py's failure block holds a `return`; this file runs the block as module code "
+                                  "and cannot judge it (block at line %d)" % blk.lineno]
                 return [None, "main.py's block at line %d could not run here: %s: %s" % (blk.lineno, type(e).__name__, e)]
             finally:
                 _signal.setitimer(_signal.ITIMER_REAL, 0)
@@ -1058,11 +1177,43 @@ fn = ast.Module(body=FNS, type_ignores=[])
 # of the cold review of 94a4783, applied here too, Lane A1 round 10): not rebound at module level, no decorator other
 # than the one registration this file counts, and the delegate's name not bound inside the handler. Otherwise F8
 # could not judge (exit 2), even when the def it would read looks fixed.
+# Cold review of e83469d, I-2: the def read must also be what runs after main.py has loaded. A name is unsure when main.py
+# has, anywhere, an attribute store on it (`name.__code__ = ...`, plain, augmented or annotated), `del name`, or
+# `setattr(name, ...)`; and EVERY read def is unsure when main.py calls `globals`, `vars`, `setattr`, `exec` or `eval`
+# at all (a fix that uses one of these exits 2: the register cannot say what the name is afterwards). A star import is
+# closed by the precondition (`_unread_routes`). Stated: this reads shapes of a fix, not code written to attack it.
+_DYNAMIC_CALLS = ("globals", "vars", "setattr", "exec", "eval")
+
+
+def _dynamic_scan(tree):
+    """(names stored to / deleted / setattr'd, list of dynamic-call names found) in main.py's whole tree."""
+    touched, dyn = set(), []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            root = n
+            while isinstance(root, (ast.Attribute, ast.Subscript)):
+                root = root.value
+            if isinstance(root, ast.Name):
+                touched.add(root.id)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Del):
+            touched.add(n.id)
+        if isinstance(n, ast.Call):
+            fname = n.func.id if isinstance(n.func, ast.Name) else n.func.attr if isinstance(n.func, ast.Attribute) else None
+            if fname in _DYNAMIC_CALLS:
+                dyn.append(fname)
+                if fname == "setattr" and n.args and isinstance(n.args[0], ast.Name):
+                    touched.add(n.args[0].id)
+    return touched, dyn
+
+
+_TOUCHED, _DYN = _dynamic_scan(ast.parse(MAIN_SRC))
+
+
 def _def_unsure(f, is_handler):
     decos = [d for d in f.decorator_list
              if not (is_handler and isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
                      and d.func.attr == "exception_handler" and d.args and _is_rle(d.args[0]))]
-    return (f.name in _MAIN_REBOUND or bool(decos)
+    return (f.name in _MAIN_REBOUND or bool(decos) or f.name in _TOUCHED or bool(_DYN)
             or (not is_handler and _binds_name(handler[0], f.name)))
 
 
@@ -1323,8 +1474,9 @@ _F8_OK = (uses_context or reworded) and not _DEFS_UNSURE
 check("F8: the 429 text varies with who was limited or the configured limit, or does not say "
       "'signing in' and 'ten inquiries' to everyone",
       _F8_OK,
-      ("read by a def that may not be what runs (rebound, decorated or bound in the handler): %s; "
-       % ", ".join(_DEFS_UNSURE) if _DEFS_UNSURE else "")
+      ("read by a def that may not be what runs (rebound, decorated, stored to, deleted, or bound in the handler%s): %s; "
+       % ("; main.py calls %s, so a fix that uses one exits 2" % "/".join(sorted(set(_DYN))) if _DYN else "",
+          ", ".join(_DEFS_UNSURE)) if _DEFS_UNSURE else "")
       + ("" if text_read or _F8_OK else "the 429 text could not be read here; ")
       + "composed=%s branched=%s 429 text read=%s (returns: %d) context names in handler: %s"
       % (composed, branched, text_read, len(rets_429), names),
