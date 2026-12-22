@@ -51,7 +51,34 @@ LIVE_CTX, TEST_CTX = "ctx-live-x", "ctx-test-y"
 # fixtures
 
 _RENDERS = {}
-_PROBE = {"tunnel_token_rendered": False}
+_PROBE = {"tunnel_token_rendered": False, "tunnel_ref_rendered": False}
+
+
+def _shape():
+    """"old" (inline Postgres password and tunnel --token) or "secretref" (both from
+    stored Secrets), read from values.yaml. Exactly one shape, or the test fails."""
+    with open(os.path.join(CHART._CHART, "values.yaml"), encoding="utf-8") as f:
+        v = yaml.safe_load(f)
+    pg = "existingSecret" in ((v.get("postgres") or {}).get("auth") or {})
+    tt = "existingSecret" in ((v.get("cloudflared") or {}).get("tunnelToken") or {})
+    assert pg == tt, "mixed shape: postgres.auth.existingSecret=%s tunnelToken.existingSecret=%s" % (pg, tt)
+    return "secretref" if pg else "old"
+
+
+_CM = ["ConfigMap/gya-frontend-config", "ConfigMap/gya-backend-config"]
+_OLD_LIVE = {"ConfigMap/gya-frontend-config": "AB", "ConfigMap/gya-backend-config": "AB",
+             "Deployment/gya-frontend-cloudflared": "ABN", "Deployment/litellm": "AB",
+             "Deployment/gya-backend-postgres": "AB"}
+_NEW_LIVE = {"ConfigMap/gya-frontend-config": "AB", "ConfigMap/gya-backend-config": "AB",
+             "Deployment/gya-frontend-cloudflared": "N", "Deployment/litellm": "AB",
+             "Deployment/gya-backend-postgres": "R"}
+
+
+def expected_unread(site):
+    live = _OLD_LIVE if _shape() == "old" else _NEW_LIVE
+    if site == "test":
+        return {k: v for k, v in live.items() if "cloudflared" not in k}
+    return dict(live)
 
 
 _CRED = re.compile(r"(PASS|SECRET|TOKEN|KEY|CREDENTIAL)", re.I)
@@ -80,8 +107,11 @@ def _renders():
             for release, ns, values in rel:
                 for d in CHART._render_one(release, ns, values):
                     if _is_tunnel(d):
-                        if "--token" in json.dumps(d):
+                        dumped = json.dumps(d)
+                        if "--token" in dumped:
                             _PROBE["tunnel_token_rendered"] = True
+                        if "TUNNEL_TOKEN" in dumped and "secretKeyRef" in dumped and "--token" not in dumped:
+                            _PROBE["tunnel_ref_rendered"] = True
                         continue
                     by_ns.setdefault(ns, []).append(d)
             _RENDERS[site] = by_ns
@@ -202,12 +232,12 @@ def fake_kubectl(mode="serve", fixture_dir=None):
                     os.environ[k_] = v
 
 
-def served_run(mode="serve", edit=None, **kw):
+def served_run(mode="serve", edit=None, extra=(), **kw):
     """main() through the real fetch path, against a fake kubectl."""
     with tempfile.TemporaryDirectory() as fx:
         write_fixture(fx, edit, **kw)
         with fake_kubectl(mode, fx) as log:
-            res = run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX])
+            res = run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX] + list(extra))
             argvs = []
             if os.path.exists(log):
                 with open(log, encoding="utf-8") as f:
@@ -230,6 +260,12 @@ def line_with(out, text):
 # --------------------------------------------------------------------------
 # tests
 
+# the spec's entries differ by shape (the stack drops the daily-limit entry and
+# renumbers the declared ones), so each shape's own statuses are written out
+SHAPE_STATUSES = {"old": ["declared:candidate#8", "declared:candidate#9", "UNCHECKABLE:test-daily-limit"],
+                  "secretref": ["declared:address#5", "declared:candidate#10", "declared:candidate#11"]}
+
+
 def test_a_committed_state_is_level_apart_from_the_cluster_entries():
     """The committed render of both sites, served as a cluster, is level: every
     field difference is declared (the tunnel is not read). The run still exits 1, and only for the
@@ -241,12 +277,11 @@ def test_a_committed_state_is_level_apart_from_the_cluster_entries():
     assert err == "", err
     assert code == 1, (code, out)
     got = [s for s in statuses(out) if not s.startswith("same-after-normalize")]
-    assert got == sorted([
-        "declared:candidate#8", "declared:candidate#9", "UNREAD-BY-DESIGN",
-        "UNCHECKABLE:test-secret-extra-langfuse-public-key",
-        "UNCHECKABLE:test-secret-extra-slack-bot-token",
-        "UNCHECKABLE:test-daily-limit",
-        "STALE:test-minio-memory-request"]), got
+    want = ["UNREAD-BY-DESIGN",
+            "UNCHECKABLE:test-secret-extra-langfuse-public-key",
+            "UNCHECKABLE:test-secret-extra-slack-bot-token",
+            "STALE:test-minio-memory-request"] + SHAPE_STATUSES[_shape()]
+    assert got == sorted(want), got
     assert "undeclared=0" in out and "drift=0" in out and "missing=0" in out and "unread=9" in out, out
     # the ConfigMap that holds the declared label and address entries is unread
     # (both detectors fire), so those entries are not checked in this run
@@ -459,8 +494,13 @@ def test_k_a_spec_that_does_not_load_exits_2():
 
 
 def test_l_no_read_list_entry_names_cloudflared_or_a_secret_and_no_fixture_holds_a_token():
-    assert _renders() and _PROBE["tunnel_token_rendered"], \
-        "the probe cannot see: the render carries no --token for the exclusion to hide"
+    assert _renders()
+    if _shape() == "old":
+        assert _PROBE["tunnel_token_rendered"], \
+            "the probe cannot see: the render carries no --token for the exclusion to hide"
+    else:
+        assert _PROBE["tunnel_ref_rendered"] and not _PROBE["tunnel_token_rendered"], \
+            "the probe cannot see: the render must carry a TUNNEL_TOKEN secretKeyRef and no --token"
     for site in ("live", "test"):
         names, unread, _ = P.read_plan(CHART, site)
         flat = [(ns, r, n) for ns, per in names.items() for r, lst in per.items() for n in lst]
@@ -468,7 +508,7 @@ def test_l_no_read_list_entry_names_cloudflared_or_a_secret_and_no_fixture_holds
         for ns, r, n in flat:
             assert "cloudflared" not in (ns + r + n).lower() and "secret" not in (ns + r + n).lower(), (ns, r, n)
     live_unread = P.read_plan(CHART, "live")[1]
-    assert "Deployment/gya-frontend-cloudflared" in live_unread, live_unread
+    assert "N" in live_unread.get("Deployment/gya-frontend-cloudflared", ""), live_unread
     assert "Deployment/gya-frontend-cloudflared" not in P.read_plan(CHART, "test")[1]
     with tempfile.TemporaryDirectory() as tmp:
         write_fixture(tmp)
@@ -493,11 +533,19 @@ def _plan_from_rbac(docs):
     return {ns: {r: sorted(v) for r, v in per.items()} for ns, per in got.items()}
 
 
-def test_m_the_rbac_names_equal_the_live_read_list():
+def test_m_the_rbac_names_are_inside_the_render_and_the_difference_is_the_r_rows():
     _, docs = _rbac_docs()
-    plan = P.read_plan(CHART, "live")[0]
-    assert _plan_from_rbac(docs) == {ns: per for ns, per in plan.items() if per}, \
-        "the role and the script's live read list differ"
+    plan, unread, _ = P.read_plan(CHART, "live")
+    role = {"%s/%s" % (P.KIND_OF[r], n) for per in _plan_from_rbac(docs).values()
+            for r, lst in per.items() for n in lst}
+    capped = {"%s/%s" % (P.KIND_OF[r], n) for per in plan.values() for r, lst in per.items() for n in lst}
+    r_rows = {k for k, v in unread.items() if "R" in v}
+    uncapped = capped | r_rows
+    assert role <= uncapped, sorted(role - uncapped)
+    assert uncapped - role == r_rows, sorted(uncapped - role)
+    assert r_rows == (set() if _shape() == "old" else {"Deployment/gya-backend-postgres"}), r_rows
+    if _shape() == "old":
+        assert role == capped, "on the old shape the role and the live read list are equal"
     assert set(plan) == {"gya-frontend", "gya-backend"}
 
 
@@ -523,6 +571,7 @@ def test_o_the_cloudflared_row_is_unread_by_design_and_prints_no_field():
     code, out, err = offline()
     row = line_with(out, "gya-frontend-cloudflared")
     assert "UNREAD-BY-DESIGN" in row and "Deployment/gya-frontend-cloudflared" in row, row
+    assert ("letters ABN;" if _shape() == "old" else "letters N;") in row, row
     assert sum("cloudflared" in l.lower() for l in out.splitlines()) == 1, out
     assert "unread=9" in out and "undeclared=0" in out and "missing=0" in out and "drift=0" in out
     low = (out + err).lower()
@@ -536,12 +585,6 @@ def test_o_the_cloudflared_row_is_unread_by_design_and_prints_no_field():
 # --------------------------------------------------------------------------
 # the two detectors
 
-LIVE_UNREAD = {"ConfigMap/gya-frontend-config", "ConfigMap/gya-backend-config",
-               "Deployment/gya-frontend-cloudflared", "Deployment/litellm",
-               "Deployment/gya-backend-postgres"}
-TEST_UNREAD = LIVE_UNREAD - {"Deployment/gya-frontend-cloudflared"}
-
-
 def _plain_docs(releases):
     return [d for r, ns, v in releases for d in CHART._render_one(r, ns, v)
             if d.get("kind") in P.COMPARED_KINDS]
@@ -553,10 +596,9 @@ def _a_keys(releases):
 
 
 def test_p_the_unread_set_per_site_and_what_stays_readable():
-    for site, want in (("live", LIVE_UNREAD), ("test", TEST_UNREAD)):
+    for site in ("live", "test"):
         names, unread, changed = P.read_plan(CHART, site)
-        assert set(unread) == want, (site, sorted(unread))
-        assert set(unread.values()) == {"AB"}, unread
+        assert unread == expected_unread(site), (site, unread)
         assert changed == [], "a sentinel changed which objects render: %s" % changed
         readable = sorted("%s/%s" % (P.KIND_OF[r], n) for per in names.values()
                           for r, lst in per.items() for n in lst)
@@ -567,7 +609,8 @@ def test_p_the_unread_set_per_site_and_what_stays_readable():
 
 
 def test_q_a_the_sentinel_render_alone_catches_the_unread_set():
-    for site, rel, want in (("live", CHART.LIVE, LIVE_UNREAD), ("test", CHART.TEST, TEST_UNREAD)):
+    for site, rel in (("live", CHART.LIVE), ("test", CHART.TEST)):
+        want = {k for k, v in expected_unread(site).items() if "A" in v}
         a, changed = _a_keys(rel)
         b = P.detect_b(_plain_docs(rel))
         assert a == want, (site, "A", sorted(a))
@@ -576,13 +619,14 @@ def test_q_a_the_sentinel_render_alone_catches_the_unread_set():
 
 
 def test_q_b_the_structural_detector_alone_catches_the_unread_set():
-    for site, rel, want in (("live", CHART.LIVE, LIVE_UNREAD), ("test", CHART.TEST, TEST_UNREAD)):
+    for site, rel in (("live", CHART.LIVE), ("test", CHART.TEST)):
+        want = {k for k, v in expected_unread(site).items() if "B" in v}
         b = P.detect_b(_plain_docs(rel))
         assert b == want, (site, "B", sorted(b))
 
 
 @contextlib.contextmanager
-def scratch_chart(env_name, value_expr):
+def scratch_chart(env_name, value_expr, as_ref=False):
     """A copy of the chart with one extra inline env entry on the ui Deployment."""
     saved = CHART._CHART
     with tempfile.TemporaryDirectory() as tmp:
@@ -594,8 +638,13 @@ def scratch_chart(env_name, value_expr):
         text = open(t, encoding="utf-8").read()
         anchor = "          imagePullPolicy: {{ .Values.ui.image.pullPolicy }}\n"
         assert text.count(anchor) == 1
-        text = text.replace(anchor, anchor + "          env:\n            - name: %s\n              value: {{ %s | quote }}\n"
-                            % (env_name, value_expr))
+        if as_ref:
+            env = ("          env:\n            - name: %s\n              valueFrom:\n"
+                   "                secretKeyRef:\n                  name: {{ %s | quote }}\n"
+                   "                  key: k\n" % (env_name, value_expr))
+        else:
+            env = "          env:\n            - name: %s\n              value: {{ %s | quote }}\n" % (env_name, value_expr)
+        text = text.replace(anchor, anchor + env)
         open(t, "w", encoding="utf-8").write(text)
         CHART._CHART = dst
         try:
@@ -624,12 +673,55 @@ def test_r_chart_mutations_split_the_two_detectors():
     assert _ui_caught() == (False, False)
 
 
+def test_t_a_secret_reference_is_not_a_credential_but_the_same_leaf_inline_is():
+    with scratch_chart("FOO_CONF", ".Values.foo.password", as_ref=True):
+        assert _ui_caught() == (False, False), "a credential leaf routed into a secretKeyRef name"
+    with scratch_chart("FOO_CONF", ".Values.foo.password"):
+        assert _ui_caught() == (True, False), "the same leaf in an inline env value"
+        assert P.read_plan(CHART, "live", os.path.join(_HERE, "parity-reader-rbac.yaml"))  # runs under the mutation
+    # the five reference fields, stripped; other fields stay
+    sent = "PARITYSENTINEL9999"
+    doc = {"kind": "Deployment", "metadata": {"name": "x"}, "spec": {"template": {"spec": {
+        "imagePullSecrets": [{"name": sent}],
+        "volumes": [{"name": "a", "secret": {"secretName": sent}},
+                    {"name": "b", "projected": {"sources": [{"secret": {"name": sent}}]}}],
+        "containers": [{"name": "c", "image": "i",
+                        "env": [{"name": "E", "valueFrom": {"secretKeyRef": {"name": sent, "key": sent}}},
+                                {"name": "F", "value": "keep"}],
+                        "envFrom": [{"secretRef": {"name": sent}}]}]}}}}
+    assert sent in json.dumps(doc)
+    out = json.dumps(P.strip_secret_refs(doc))
+    assert sent not in out and "keep" in out and '"image": "i"' in out, out
+    assert sent in json.dumps(doc), "the input must not be changed"
+
+
+def test_u_an_object_the_role_does_not_name_is_never_requested():
+    with tempfile.TemporaryDirectory() as tmp:
+        _, docs = _rbac_docs()
+        for d in docs:
+            if d["kind"] == "Role":
+                for rule in d["rules"]:
+                    if rule["resources"] == ["deployments"]:
+                        rule["resourceNames"] = [n for n in rule["resourceNames"] if n != "gya-frontend-ui"]
+        role = os.path.join(tmp, "role.yaml")
+        with open(role, "w", encoding="utf-8") as f:
+            yaml.safe_dump_all(docs, f)
+        code, out, err, argvs = served_run(extra=["--role", role])
+        assert err == "", err
+        assert "gya-frontend-ui" in line_with(out, "Deployment/gya-frontend-ui")
+        row = line_with(out, "Deployment/gya-frontend-ui")
+        assert "UNREAD-BY-DESIGN" in row and "letters R;" in row, row
+        assert not any("deployments.apps/gya-frontend-ui" in a for argv in argvs for a in argv), argvs
+        assert any("deployments.apps/gya-frontend-api" in a for argv in argvs for a in argv)
+        assert "missing=0" in out and "undeclared=0" in out, out
+
+
 def test_s_no_sentinel_text_reaches_stdout_or_stderr():
     hit, _ = P.detect_a(CHART, CHART.LIVE)
     assert hit, "the probe cannot see: no sentinel reached any object"
     code, out, err = offline()
     assert P.SENTINEL_PREFIX not in out + err, "a sentinel was printed"
-    assert "detector A+B" in out
+    assert "letters AB;" in out or "letters N;" in out
 
 
 if __name__ == "__main__":
@@ -640,7 +732,7 @@ if __name__ == "__main__":
     if p.returncode != 0:
         print("PRECONDITION: helm is not on PATH; nothing was checked")
         sys.exit(2)
-    EXPECTED_TEST_COUNT = 20
+    EXPECTED_TEST_COUNT = 22
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"

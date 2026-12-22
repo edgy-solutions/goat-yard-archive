@@ -10,13 +10,24 @@ charts/goat-yard-archive/test-differences.yaml.
 The read list comes from the render of this commit, per site and namespace,
 minus every object in which a credential sits in plain view. Two independent
 detectors decide that; an object either fires gets one UNREAD-BY-DESIGN row
-(name and detector letters only) and is never read:
+(name and letters only) and is never read:
   A. sentinel render: each string or null value whose key looks like a
      credential is set, one at a time, to a unique sentinel; any rendered
      object other than a Secret that carries a sentinel is unread;
   B. structural: an inline env value with a credential-shaped name, a
      credential-shaped flag in container args or command, or a ConfigMap data
-     key of that shape.
+     key of that shape;
+  N. the tunnel, by name, whatever A and B say (live's tunnel Deployment is
+     never read);
+  R. the role does not name it. The read set is the render of this commit
+     CAPPED BY THE ROLE: only a name in both the render and the role file
+     (tools/parity-reader-rbac.yaml, parsed; --role to point elsewhere) is ever
+     passed to kubectl. Live may run an older chart than this commit, where an
+     object carries a plain credential the render no longer shows; the role
+     stays the list that is safe on both, and widening it is Chris's decision.
+A does not take a Secret REFERENCE for a credential: the fields that only name
+a Secret (secretKeyRef, secretRef, volume secrets, imagePullSecrets) are
+dropped before a rendered object is searched for a sentinel.
 Nothing is listed: `list` cannot be limited by resourceNames and pod and
 ReplicaSet names are generated, so the role (tools/parity-reader-rbac.yaml) is
 `get` on named objects only.
@@ -31,8 +42,7 @@ ReplicaSet names are generated, so the role (tools/parity-reader-rbac.yaml) is
 Does NOT see:
   - objects on the cluster that the chart does not render (nothing is listed);
   - running image digests (no pod access, by design);
-  - every object either detector marks unread (today the tunnel, litellm, the
-    backend Postgres Deployment and both config ConfigMaps; the list is
+  - every object marked unread, by A, B, N or R (the list, with letters, is
     printed on each run). A credential is still read if it sits under a value
     name A does not match, reaches the object by a route B does not match, and
     is not in a Secret. Moving these values into Secret references in the chart
@@ -56,6 +66,7 @@ NotFound) or a spec that fails to load. A fault is never a pass.
 file is NotFound, a file named <name>.forbidden is Forbidden.
 """
 import argparse
+import copy
 import datetime
 import importlib.util
 import json
@@ -68,6 +79,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(_HERE)
 _CHART_TEST = os.path.join(_REPO, "charts", "test_gyatest_parity.py")
 DEFAULT_SPEC = os.path.join(_REPO, "charts", "goat-yard-archive", "test-differences.yaml")
+DEFAULT_ROLE = os.path.join(_HERE, "parity-reader-rbac.yaml")
 
 # Secrets are not on this list and never will be; neither are pods or
 # replicasets (their names are generated, so a role cannot name them).
@@ -80,9 +92,8 @@ COMPARED_KINDS = tuple(KIND_RES)
 # Created in every namespace by the control plane, never by helm.
 SERVER_CREATED = {"ConfigMap/kube-root-ca.crt"}
 
-UNREAD_REASON = ("a credential sits in the render in plain view (detector A: a credential-named "
-                 "value reaches the object; B: an inline credential-shaped env, flag or key); "
-                 "the reader role has no name for it, by design")
+UNREAD_REASON = ("not read, by design. A: a credential-named value reaches the object; B: an inline "
+                 "credential-shaped env, flag or key; N: the tunnel; R: the role does not name it")
 
 KEEP_PREFIXES = (".spec", ".data", ".metadata.labels")
 
@@ -200,6 +211,25 @@ def credential_leaves(tree, prefix=""):
             yield path
 
 
+def strip_secret_refs(doc):
+    """A copy of doc without the fields that only NAME a Secret. A sentinel that
+    lands there is a Secret's name or key, not a credential in plain view."""
+    d = copy.deepcopy(doc)
+    for ps in _pod_specs(d):
+        for c in (ps.get("containers") or []) + (ps.get("initContainers") or []):
+            for e in c.get("env") or []:
+                if isinstance(e.get("valueFrom"), dict):
+                    e["valueFrom"].pop("secretKeyRef", None)
+            for ef in c.get("envFrom") or []:
+                ef.pop("secretRef", None)
+        for v in ps.get("volumes") or []:
+            v.pop("secret", None)
+            for src in (v.get("projected") or {}).get("sources") or []:
+                src.pop("secret", None)
+        ps.pop("imagePullSecrets", None)
+    return d
+
+
 def detect_a(chart, releases):
     """Sentinel render. Returns ({Kind/name: [leaf paths]}, [leaves whose render
     changed which objects render]). Each leaf is set, one at a time, to a unique
@@ -220,20 +250,51 @@ def detect_a(chart, releases):
             if keys != plain:
                 changed.append("%s:%s" % (release, leaf))
             for d in docs:
-                if d["kind"] != "Secret" and sentinel in json.dumps(d):
+                if d["kind"] != "Secret" and sentinel in json.dumps(strip_secret_refs(d)):
                     hit.setdefault("%s/%s" % (d["kind"], d["metadata"]["name"]), []).append(leaf)
     return hit, changed
+
+
+_ROLE_GROUPS = {("apps", "deployments"): "deployments.apps", ("apps", "statefulsets"): "statefulsets.apps",
+                ("", "configmaps"): "configmaps", ("", "services"): "services"}
+
+
+def load_role(chart, path):
+    """{namespace: {resource: set(names)}} from the role file; a fault if it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            docs = [d for d in chart.yaml.safe_load_all(f) if d]
+        out = {}
+        for d in docs:
+            if d.get("kind") != "Role":
+                continue
+            for rule in d["rules"]:
+                for g in rule["apiGroups"]:
+                    for r in rule["resources"]:
+                        out.setdefault(d["metadata"]["namespace"], {}).setdefault(
+                            _ROLE_GROUPS[(g, r)], set()).update(rule["resourceNames"])
+        return out
+    except Exception:
+        raise ReadFault("the role file %s does not load" % path) from None
 
 
 _PLAN = {}
 
 
-def read_plan(chart, site):
-    """(names, unread, changed): {namespace: {resource: [name]}}, {Kind/name: "A"|"B"|"AB"},
-    and the leaves whose sentinel changed what renders. Only names and detector
-    letters leave this function: rendered objects are dropped before anything is kept."""
-    if site not in _PLAN:
+def read_plan(chart, site, role=None):
+    """(names, unread, changed): {namespace: {resource: [name]}}, {Kind/name: letters},
+    and the leaves whose sentinel changed what renders. The names are the render
+    CAPPED BY THE ROLE: only a name in both is ever read. Letters, in order:
+      A  sentinel render found a credential in plain view;
+      B  structural detector found one;
+      N  the tunnel, by name, whatever the detectors say;
+      R  nothing found, but the role file does not name it.
+    Only names and letters leave this function: rendered objects are dropped
+    before anything is kept."""
+    role = role or DEFAULT_ROLE
+    if (site, role) not in _PLAN:
         releases = chart.LIVE if site == "live" else chart.TEST
+        allowed = load_role(chart, role)
         plain, ns_of = [], {}
         for release, ns, values in releases:
             for d in chart._render_one(release, ns, values):
@@ -243,10 +304,19 @@ def read_plan(chart, site):
         by_b = detect_b(plain)
         by_a, changed = detect_a(chart, releases)
         unread = {}
-        for key in ns_of:
-            fired = ("A" if key in by_a else "") + ("B" if key in by_b else "")
-            if fired:
-                unread[key] = fired
+        for key, ns in ns_of.items():
+            kind, name = key.split("/", 1)
+            letters = (("A" if key in by_a else "") + ("B" if key in by_b else "")
+                       + ("N" if "cloudflared" in name.lower() else ""))
+            res = KIND_RES[kind]
+            if site == "live":
+                named = name in allowed.get(ns, {}).get(res, ())
+            else:  # test is read with its own context: capped by name, any namespace
+                named = any(name in per.get(res, ()) for per in allowed.values())
+            if not letters and not named:
+                letters = "R"
+            if letters:
+                unread[key] = letters
         names = {}
         for key, ns in ns_of.items():
             if key in SERVER_CREATED or key in unread:
@@ -259,9 +329,9 @@ def read_plan(chart, site):
         for per in names.values():
             for lst in per.values():
                 lst.sort()
-        _PLAN[site] = (names, unread, sorted(changed))
+        _PLAN[(site, role)] = (names, unread, sorted(changed))
         del plain
-    return _PLAN[site]
+    return _PLAN[(site, role)]
 
 
 # --------------------------------------------------------------------------
@@ -491,11 +561,12 @@ def run(args):
             c["id"], c["object"]
     except Exception:
         raise ReadFault("the spec %s does not load" % args.spec) from None
-    lplan, lunread, lchanged = read_plan(chart, "live")
-    tplan, tunread, tchanged = read_plan(chart, "test")
+    lplan, lunread, lchanged = read_plan(chart, "live", args.role)
+    tplan, tunread, tchanged = read_plan(chart, "test", args.role)
     live, lmiss = read_site("live", args.live_context, lplan, args.from_dir, chart._flat)
     test, tmiss = read_site("test", args.test_context, tplan, args.from_dir, chart._flat)
-    diffs, fired = compare(live, test, spec, chart._normalized, skip=set(lmiss) | set(tmiss))
+    diffs, fired = compare(live, test, spec, chart._normalized,
+                           skip=set(lmiss) | set(tmiss) | set(lunread) | set(tunread))
     rows = classify(diffs, spec)
     for site, miss in (("live", lmiss), ("test", tmiss)):
         for key in miss:
@@ -503,7 +574,7 @@ def run(args):
                          "NotFound" if site == "test" else "-", "MISSING:%s" % site))
     for site, unread in (("live", lunread), ("test", tunread)):
         for key, letters in sorted(unread.items()):
-            rows.append((key, "(not read; detector %s; %s)" % ("+".join(letters), site),
+            rows.append((key, "(not read; letters %s; %s)" % (letters, site),
                          "-", "-", "UNREAD-BY-DESIGN"))
     same = sum(fired.values())
 
@@ -546,6 +617,8 @@ def main(argv=None):
     ap.add_argument("--live-context", required=True)
     ap.add_argument("--test-context", required=True)
     ap.add_argument("--from-dir")
+    ap.add_argument("--role", default=DEFAULT_ROLE,
+                    help="the reader role file; only names it carries are ever read")
     ap.add_argument("--spec", default=DEFAULT_SPEC)
     args = ap.parse_args(argv)
     try:
