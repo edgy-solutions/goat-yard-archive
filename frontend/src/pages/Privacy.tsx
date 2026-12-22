@@ -63,7 +63,14 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                             </li>
                             <li>
                                 <strong>AI Processing & Logging:</strong>
-                                Unlike the visual replays above, <strong>your actual search queries and chat inputs ARE logged</strong> in our secure backend systems (Langfuse) and sent to our AI providers.
+                                Unlike the visual replays above, <strong>your actual search queries ARE sent and logged.</strong> Your question, with the passages we found for it, is sent to our AI provider to write the answer. We also keep a record of each search that reaches an answer in Langfuse, a hosted service we use to find and fix mistakes. Each record holds:
+                                <ul className="list-disc pl-5 mt-1 text-sm text-[#5D4037]/80">
+                                    <li>your question, exactly as you typed it, and the answer you were shown;</li>
+                                    <li>the search terms and names our system worked out from your question, and technical details (which version of the site answered, which books were searched, whether the quotations checked out);</li>
+                                    <li>if you are signed in, your account's ID from our sign-in service (Clerk), not your name or email address;</li>
+                                    <li>if you are not signed in, no IP address and no other identifier: every visitor who is not signed in is recorded under the same label.</li>
+                                </ul>
+                                If you rate an answer, or report a problem with an answer, your rating and anything you wrote in the report are added to that answer's record in Langfuse. Records made before this change also hold the IP address of visitors who were not signed in.
                                 <br />
                                 <span className="block mt-2 font-bold text-[#5D4037]">Why? This data is strictly necessary to:</span>
                                 <ul className="list-disc pl-5 mt-1 text-sm text-[#5D4037]/80">
@@ -73,7 +80,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                                 </ul>
                             </li>
                             <li>
-                                <strong>Messages to us:</strong> When you use "Write to us" or "Report a problem," we store what you write, the choice you picked, and the time. We also store where you were on the site: the page address (without any tracking or sign-in values), the passage on screen, and your search, if there are any. If you report a problem right after a search failed, we also store the error message that search returned. They are kept in a database we control on Cloudflare (D1). A copy is sent to our private Slack channel so we see it promptly. If you give an email address for a reply, it is stored with your message and shown in the same Slack channel; it is used only to answer you about that message and is never added to our email list. We do not store your IP address or account with a message.
+                                <strong>Messages to us:</strong> When you use "Write to us" or "Report a problem," we store what you write, the choice you picked, and the time. We also store where you were on the site: the page address (without any tracking or sign-in values), the passage on screen, and your search, if there are any. If you report a problem right after a search failed, we also store the error message that search returned. They are kept in a database we control on Cloudflare (D1). A copy is sent to our private Slack channel so we see it promptly. If you give an email address for a reply, it is stored with your message and shown in the same Slack channel; it is used only to answer you about that message and is never added to our email list. We do not store your IP address or account with a message. If your report is about an answer, what you wrote and the choice you picked (not your email address) are also added to that answer's record in Langfuse, as described above.
                             </li>
                         </ul>
                     </div>
