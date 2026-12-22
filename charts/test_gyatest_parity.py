@@ -63,19 +63,36 @@ APP_ENV_READERS = {"backend/main.py", "backend/gill_search.py"}
 # --------------------------------------------------------------------------
 # rendering and flattening
 
+# The operator names the stored credential Secrets on the install line; no
+# values file holds them, and from #7 on the chart refuses to render without
+# them. Both sites get the same stand-in names here, so they add no
+# difference. Whether the real names match is a cluster question for the
+# parity script, not for this render.
+STORED_SECRET_NAMES = ["minio.existingSecret=test-only-minio-root",
+                       "postgres.auth.existingSecret=test-only-postgres"]
+
+
 def _render_one(release, namespace, values, sets=()):
     cmd = ["helm", "template", release, _CHART, "-n", namespace,
            "--kube-version", KUBE_VERSION]
     for v in values:
         cmd += ["-f", os.path.join(_CHART, v)]
-    for s in sets:
+    for s in list(STORED_SECRET_NAMES) + list(sets):
         cmd += ["--set-string", s]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode != 0:
         # stderr can quote a value; keep only its first line, cut short.
         raise AssertionError("helm template %s failed: %s"
                              % (release, (p.stderr.splitlines() or [""])[0][:200]))
-    return [d for d in yaml.safe_load_all(p.stdout) if d]
+    try:
+        return [d for d in yaml.safe_load_all(p.stdout) if d]
+    except yaml.YAMLError as e:
+        # The parser's message quotes the source line, which may hold a
+        # rendered value. Keep the position only.
+        mark = getattr(e, "problem_mark", None)
+        where = "line %d" % (mark.line + 1) if mark is not None else "unknown position"
+        raise AssertionError("helm template %s rendered YAML that does not parse (%s)"
+                             % (release, where)) from None
 
 
 def _site(renders, sets=()):
@@ -169,6 +186,9 @@ def check_spec(spec):
         if d.get("kind") == "candidate" and (d.get("object"), d.get("path")) not in CANDIDATE_PATHS:
             problems.append("%s: kind candidate is allowed only on the api and ui "
                             "container images, not %s" % (tag, d.get("path")))
+        if (d.get("object"), d.get("path")) in CANDIDATE_PATHS and d.get("kind") != "candidate":
+            problems.append("%s: %s is the candidate image and may be declared only "
+                            "as kind candidate, not %r" % (tag, d.get("path"), d.get("kind")))
         for n in spec.get("never_allowed") or []:
             if (d.get("object"), d.get("path")) == (n["object"], n["path"]):
                 problems.append("%s: %s is never allowed to differ (%s)"
@@ -286,7 +306,8 @@ def test_the_debug_flag_renders_off_on_both_sites():
 def test_backend_releases_need_no_entry():
     live, test, spec = _committed()
     diffs, _ = diff_sites(live, test, spec)
-    backend = [d for d in diffs if "gya-backend" in d[0] or "weaviate" in d[0].lower()]
+    # The chart renders no Weaviate object; only the backend objects are checked.
+    backend = [d for d in diffs if "gya-backend" in d[0]]
     assert not backend, backend
     assert not [e for e in spec["differences"] if "gya-backend" in e["object"]]
 
@@ -357,6 +378,23 @@ def test_a_candidate_entry_off_the_built_images_is_refused():
     assert any("kind candidate is allowed only" in p for p in problems), problems
 
 
+def test_relabelling_half_the_candidate_pair_is_refused():
+    """The half-promoted case again, with the lone ui entry re-labelled
+    `label`. The pair rule counts only `candidate` entries, so the image
+    paths must refuse any other kind, or the relabel walks past it."""
+    live, test, spec = _committed()
+    bad = dict(spec)
+    bad["differences"] = []
+    for d in spec["differences"]:
+        if d.get("object") == "Deployment/gya-frontend-api" and d.get("kind") == "candidate":
+            continue
+        if d.get("object") == "Deployment/gya-frontend-ui" and d.get("kind") == "candidate":
+            d = dict(d, kind="label")
+        bad["differences"].append(d)
+    problems = check_spec(bad)
+    assert any("may be declared only as kind candidate" in p for p in problems), problems
+
+
 def test_a_promoted_candidate_goes_stale():
     """Promotion: live takes test's api digest. The candidate entry must then
     fail as stale, so the commit that promotes also removes it."""
@@ -387,7 +425,8 @@ def test_a_half_promoted_candidate_pair_fails():
             half["%s/%s" % (d["kind"], d["metadata"]["name"])] = d
     bad = dict(spec)
     bad["differences"] = [d for d in spec["differences"]
-                          if d.get("object") != "Deployment/gya-frontend-api"]
+                          if (d.get("object"), d.get("path")) !=
+                          ("Deployment/gya-frontend-api", ".spec.template.spec.containers[api].image")]
     problems = check(half, test, bad)
     assert any("api AND ui images together" in p for p in problems), problems
     assert not [p for p in problems if p.startswith(("UNDECLARED", "STALE"))], problems
@@ -399,7 +438,10 @@ def test_an_object_on_one_side_only_is_seen():
     # Either the tunnel now renders on test too (the only_in entry goes stale)
     # or the chart refuses to render it without its token reference; both are
     # seen. What must not happen is silence.
-    assert any("gya-frontend-cloudflared" in p for p in problems), problems
+    # The committed chart renders the tunnel on test too, so the only_in entry
+    # must go stale. (A chart that refused the render would raise in
+    # _test_with and fail this test loudly, not pass it.)
+    assert any(p.startswith("STALE: Deployment/gya-frontend-cloudflared") for p in problems), problems
 
 
 def test_a_normalize_rule_that_never_fires_fails():
@@ -432,7 +474,10 @@ def test_reversing_the_overlay_order_is_seen():
     wrong = [("gya-frontend-test", "gya-test", ["values-test.yaml", "values-frontend.yaml"]),
              ("gya-backend-test", "gya-test", ["values-backend.yaml"])]
     problems = check(live, _site(wrong), spec)
-    assert problems, "the reversed order passed"
+    assert any(p.startswith("STALE: Deployment/gya-frontend-api .spec.template.spec.containers[api].image")
+               for p in problems), problems
+    assert any(p.startswith("STALE: Deployment/gya-frontend-ui .spec.template.spec.containers[ui].image")
+               for p in problems), problems
 
 
 if __name__ == "__main__":
@@ -443,7 +488,7 @@ if __name__ == "__main__":
     if p.returncode != 0:
         print("PRECONDITION: helm is not on PATH; nothing was checked")
         sys.exit(2)
-    EXPECTED_TEST_COUNT = 17
+    EXPECTED_TEST_COUNT = 18
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
