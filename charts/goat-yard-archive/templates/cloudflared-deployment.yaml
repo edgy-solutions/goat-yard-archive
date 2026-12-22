@@ -19,6 +19,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ .Release.Service }}
 spec:
   replicas: {{ .Values.cloudflared.replicaCount }}
+  {{- include "goat-yard-archive.oneAtATime" .Values.cloudflared | nindent 2 }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "goat-yard-archive.name" . }}-cloudflared
@@ -49,12 +50,6 @@ spec:
             requests:
               cpu: 10m
               memory: 64Mi
-      {{- with .Values.cloudflared.nodeSelector | default .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.cloudflared.tolerations | default .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "goat-yard-archive.publicPlacement" (dict "root" $ "c" .Values.cloudflared "name" "cloudflared") | nindent 6 }}
+{{- include "goat-yard-archive.publicPdb" (dict "root" $ "c" .Values.cloudflared "name" "cloudflared") }}
 {{- end }}

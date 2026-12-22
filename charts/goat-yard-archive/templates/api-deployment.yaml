@@ -10,6 +10,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ .Release.Service }}
 spec:
   replicas: {{ .Values.api.replicaCount }}
+  {{- include "goat-yard-archive.oneAtATime" .Values.api | nindent 2 }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "goat-yard-archive.name" . }}-api
@@ -97,12 +98,6 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
-      {{- with .Values.ui.nodeSelector | default .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.ui.tolerations | default .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "goat-yard-archive.publicPlacement" (dict "root" $ "c" .Values.api "name" "api") | nindent 6 }}
+{{- include "goat-yard-archive.publicPdb" (dict "root" $ "c" .Values.api "name" "api") }}
 {{- end }}

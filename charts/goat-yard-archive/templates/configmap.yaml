@@ -33,6 +33,11 @@ data:
   MINIO_HTTP_ENDPOINT: {{ .Values.api.env.MINIO_HTTP_ENDPOINT | quote }}
   {{- end }}
   
+  # Daily search limits, PER COPY: api.dailyLimits totals divided by
+  # api.replicaCount (see the helper). The backend reads both at request time.
+  RATE_LIMIT: {{ include "goat-yard-archive.perCopyDailyLimit" (dict "total" .Values.api.dailyLimits.anonymous "copies" .Values.api.replicaCount "name" "anonymous") | quote }}
+  AUTH_RATE_LIMIT: {{ include "goat-yard-archive.perCopyDailyLimit" (dict "total" .Values.api.dailyLimits.signedIn "copies" .Values.api.replicaCount "name" "signedIn") | quote }}
+
   # External Integrations (Non-Sensitive)
   {{- if .Values.api.env.APP_ENV }}
   APP_ENV: {{ .Values.api.env.APP_ENV | quote }}
