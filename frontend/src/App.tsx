@@ -705,7 +705,13 @@ function App() {
                                         not floating above — trims the gap above the answer. */}
                                     <div className="flex justify-between items-center mb-2">
                                         <span className="text-4xl leading-none text-[#E5E0D8] font-serif pointer-events-none select-none">“</span>
-                                        {response.verified ? (
+                                        {(response.evidence?.length ?? 0) === 0 ? (
+                                            // No passage came back (empty search, or a refused
+                                            // query): neither verified nor a failed check.
+                                            <span className="text-[10px] text-stone-600 bg-stone-50 px-2 py-1 rounded-full border border-stone-200 font-ui uppercase tracking-wider">
+                                                No Passage Quoted
+                                            </span>
+                                        ) : response.verified ? (
                                             <span className="flex items-center text-[10px] text-green-800 bg-green-50/80 px-2 py-1 rounded-full border border-green-100 font-bold uppercase tracking-wider font-ui backdrop-blur-sm">
                                                 ✓ Verified Source
                                             </span>
