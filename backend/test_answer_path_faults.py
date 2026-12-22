@@ -230,15 +230,18 @@ import signal as _signal
 
 
 def _rebound(tree):
-    """Top-level names that are not constants: declared `global` in a function, or bound twice at top level."""
+    """Top-level names that are not constants: declared `global` in a function, or bound twice at top level.
+    An import binds its name too, so a name imported and then reassigned is not the imported value (cold review
+    of 3803d8e, N-1)."""
     seen, again = set(), set()
     for n in tree.body:
         targets = (n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, (ast.AnnAssign, ast.AugAssign))
                    else [])
-        for t in targets:
-            for x in ast.walk(t):
-                if isinstance(x, ast.Name):
-                    (again if x.id in seen else seen).add(x.id)
+        bound = [x.id for t in targets for x in ast.walk(t) if isinstance(x, ast.Name)]
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            bound += [a.asname or a.name.split(".")[0] for a in n.names]
+        for x in bound:
+            (again if x in seen else seen).add(x)
     for n in ast.walk(tree):
         if isinstance(n, ast.Global):
             again.update(n.names)
@@ -296,6 +299,16 @@ class _Opaque:
 
     __bool__ = __iter__ = __len__ = __contains__ = __hash__ = __eq__ = __ne__ = _used
     __lt__ = __le__ = __gt__ = __ge__ = __index__ = __int__ = __float__ = _used
+    # Arithmetic, `with` and `await` on a stand-in stop too: `"text" + stand_in` would otherwise raise a plain
+    # TypeError that the block's own `except Exception:` can swallow (cold review of 3803d8e, I-3).
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = __mod__ = __rmod__ = _used
+    __truediv__ = __rtruediv__ = __floordiv__ = __rfloordiv__ = __neg__ = __pos__ = __invert__ = _used
+    __and__ = __rand__ = __or__ = __ror__ = __xor__ = __rxor__ = __enter__ = __exit__ = _used
+    __aenter__ = __aexit__ = __await__ = __aiter__ = __next__ = __complex__ = __round__ = _used
+
+    @property
+    def __class__(self):  # isinstance(stand_in, str) asks for this: it may not decide (I-3)
+        self._used()
 
     def __repr__(self):
         return _OPAQUE_TEXT
@@ -311,6 +324,14 @@ class _Module:
         return _Opaque(k)
 
 
+class _BlockTimeout(BaseException):
+    pass
+
+
+def _alarm(signum, frame):
+    raise _BlockTimeout("main.py's block ran past 5 s")
+
+
 def _pure_module(path, name):
     """The module itself when it imports only the standard library (and nothing relative); else None."""
     import importlib.util
@@ -322,20 +343,33 @@ def _pure_module(path, name):
             return None
     spec = importlib.util.spec_from_file_location("_register_real_" + name, path)
     mod = importlib.util.module_from_spec(spec)
+    # Run under the same 5 s timer as the block. An Exception falls back to the module's literals. Anything else
+    # (SystemExit, a timeout) would end or hang this file with a code that reads as a verdict, so it exits 2
+    # (cold review of 3803d8e, I-4: `raise SystemExit(0)` in a sibling made the register exit 0).
+    old = _signal.signal(_signal.SIGALRM, _alarm)
+    _signal.setitimer(_signal.ITIMER_REAL, 5)
     try:
         spec.loader.exec_module(mod)
     except Exception:
         return None
+    except BaseException as e:
+        print("REGISTER CANNOT RUN: importing %s raised %s: %s; exit 2" % (path.name, type(e).__name__, e))
+        sys.stdout.flush()
+        os._exit(2)
+    finally:
+        _signal.setitimer(_signal.ITIMER_REAL, 0)
+        _signal.signal(_signal.SIGALRM, old)
     return mod
 
 
 _MAIN_LITERALS = _literals(MAIN_SRC)
+_MAIN_REBOUND = _rebound(ast.parse(MAIN_SRC))
 for _n in ast.parse(MAIN_SRC).body:
     if isinstance(_n, ast.ImportFrom) and _n.level == 1:
         for _a in _n.names:
             _mod = _n.module or _a.name
             _p = Path(HERE) / (_mod.replace(".", "/") + ".py")
-            if not _p.exists():
+            if not _p.exists() or (_a.asname or _a.name) in _MAIN_REBOUND:
                 continue
             _real = _pure_module(_p, _mod.replace(".", "_"))
             _lits = vars(_real) if _real is not None else _literals(_p.read_text(encoding="utf-8"))
@@ -343,14 +377,6 @@ for _n in ast.parse(MAIN_SRC).body:
                 _MAIN_LITERALS.setdefault(_a.asname or _a.name, _real if _real is not None else _Module(_lits))
             elif _a.name in _lits:  # from .m import NAME
                 _MAIN_LITERALS.setdefault(_a.asname or _a.name, _lits[_a.name])
-
-
-class _BlockTimeout(BaseException):
-    pass
-
-
-def _alarm(signum, frame):
-    raise _BlockTimeout("main.py's block ran past 5 s")
 
 
 def _failure_blocks():
@@ -362,6 +388,67 @@ def _failure_blocks():
 
 
 _SEARCH_PARENT = {c: n for n in ast.walk(_SEARCH[0]) for c in ast.iter_child_nodes(n)}
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp,
+           ast.GeneratorExp)
+
+
+def _own_nodes(fn):
+    """The nodes of fn's own scope (nested functions, classes and comprehensions left out)."""
+    todo = list(ast.iter_child_nodes(fn))
+    while todo:
+        n = todo.pop()
+        yield n
+        if not isinstance(n, _SCOPES):
+            todo.extend(ast.iter_child_nodes(n))
+
+
+def _bound_by(n):
+    if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+        return [n.id]
+    if isinstance(n, (ast.Import, ast.ImportFrom)):
+        return [a.asname or a.name.split(".")[0] for a in n.names]
+    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [n.name]
+    if isinstance(n, ast.ExceptHandler) and n.name:
+        return [n.name]
+    return []
+
+
+# A name `search` binds anywhere is its local everywhere in it: main.py's top-level value of that name is not what
+# the block reads (cold review of 3803d8e, N-1: a local `STRICT_FIX = False` shadowing a top-level True).
+_SEARCH_ARGS = _SEARCH[0].args
+_SEARCH_GLOBAL = {x for n in _own_nodes(_SEARCH[0]) if isinstance(n, (ast.Global, ast.Nonlocal)) for x in n.names}
+_SEARCH_LOCALS = ({a.arg for a in _SEARCH_ARGS.posonlyargs + _SEARCH_ARGS.args + _SEARCH_ARGS.kwonlyargs}
+                  | {x for n in _own_nodes(_SEARCH[0]) for x in _bound_by(n)}) - _SEARCH_GLOBAL - {"answer"}
+
+
+def _later_writes(blocks):
+    """Lines in `search`, outside the failure blocks and after the first, that write `answer` again: this file runs
+    only the blocks, so a write after them is not judged (cold review of 3803d8e, I-2)."""
+    if not blocks:
+        return []
+    inside = {id(x) for b in blocks for x in ast.walk(b)}
+    return sorted(n.lineno for n in _own_nodes(_SEARCH[0])
+                  if "answer" in _bound_by(n) and id(n) not in inside and n.lineno > blocks[0].lineno)
+
+
+class _HandlerRan(BaseException):
+    pass
+
+
+def _no_swallow(blk):
+    """A copy of blk in which every `except` re-raises at once: an error caught inside the block in this run means
+    its outcome turned on something this file stands in for (cold review of 3803d8e, I-3: a bare `except:` swallowed
+    the stop)."""
+    import copy
+    blk = copy.deepcopy(blk)
+    for h in ast.walk(blk):
+        if isinstance(h, ast.ExceptHandler):
+            stop = ast.Raise(exc=ast.Call(func=ast.Name(id="_HandlerRan", ctx=ast.Load()),
+                                          args=[ast.Constant(value="an except at line %d caught an error" % h.lineno)],
+                                          keywords=[]), cause=None)
+            h.body = [ast.copy_location(stop, h)] + h.body
+    return ast.fix_missing_locations(blk)
 
 
 def _guards(blk):
@@ -387,10 +474,17 @@ def _fill(g, node):
 
 def _main_block_answer(sent):
     """What main.py's failure block(s) leave in `answer` when bot sends `sent`: (answer, problem or None)."""
-    g = {"__builtins__": _builtins, "re": re, "json": _json}
+    g = {"__builtins__": _builtins, "re": re, "json": _json, "_HandlerRan": _HandlerRan}
     g.update(_MAIN_LITERALS)
+    for x in _SEARCH_LOCALS:
+        g.pop(x, None)
     g["answer"] = sent
-    for blk in _failure_blocks():
+    blocks = _failure_blocks()
+    later = _later_writes(blocks)
+    if later:
+        return None, ("main.py writes answer again at line(s) %s, after its failure block; this file runs only the "
+                      "block, so what is sent cannot be judged here" % later)
+    for blk in blocks:
         guards = _guards(blk)
         if guards == "skip":
             continue
@@ -407,15 +501,16 @@ def _main_block_answer(sent):
                     break
             if runs:
                 _fill(g, blk)
-                code = compile(ast.fix_missing_locations(ast.Module(body=[blk], type_ignores=[])), "main.py", "exec")
+                code = compile(ast.fix_missing_locations(ast.Module(body=[_no_swallow(blk)], type_ignores=[])),
+                               "main.py", "exec")
                 exec(code, g)
-        except (Exception, _StandInUsed, _BlockTimeout) as e:  # the block cannot run here: say so, never pass on it
+        except (Exception, _StandInUsed, _BlockTimeout, _HandlerRan) as e:  # the block cannot run here: say so, never pass on it
             return None, "main.py's block at line %d could not run here: %s: %s" % (blk.lineno, type(e).__name__, e)
         finally:
             _signal.setitimer(_signal.ITIMER_REAL, 0)
             _signal.signal(_signal.SIGALRM, old)
     out = g.get("answer")
-    if not isinstance(out, str):
+    if type(out) is not str:  # not isinstance: a stand-in stops on that
         return None, "main.py's block sets answer from something this file cannot run: %r" % (out,)
     if _OPAQUE_TEXT in out:
         return None, "main.py's block builds answer from something this file cannot run (a stand-in reached the text)"
@@ -435,10 +530,12 @@ MAIN_SENT, MAIN_PROBLEM = _main_block_answer(p_f2.answer)
 # replaces it. The page half renders a plain-text replacement and defers any other to this half.
 # On the 0.4.0 stack: fixed by #30 (62a0b5e); the visitor sees CITATION_CHECK_FAILED's text under '⚠️ Unverified'.
 # ==============================================================================================
+_F2_READ = ("%r (bot's real answer after main.py's `if \"Verification Failed\"` block(s); a change elsewhere in "
+            "search is not read here)" % MAIN_SENT)
 check("F2: the answer sent to a visitor carries no 'Verification Failed'",
-      MAIN_SENT is not None and "Verification Failed" not in MAIN_SENT, MAIN_PROBLEM or MAIN_SENT)
+      MAIN_SENT is not None and "Verification Failed" not in MAIN_SENT, MAIN_PROBLEM or _F2_READ)
 check("F2: the answer sent to a visitor carries no 'Missing:'",
-      MAIN_SENT is not None and "Missing:" not in MAIN_SENT, MAIN_PROBLEM or MAIN_SENT)
+      MAIN_SENT is not None and "Missing:" not in MAIN_SENT, MAIN_PROBLEM or _F2_READ)
 if MAIN_SENT is not None and MAIN_SENT != p_f2.answer:
     print("   NOTE  main.py's failure block changes the answer bot sends")
 if p_f2.answer == getattr(bot, "CITATION_CHECK_FAILED", None):
@@ -538,6 +635,9 @@ check("F7: a Gill quote plus a KJV scripture_quote phrase verifies (quote_failur
 # Stated limits: a deeper flow reads as not varying; context that does not tell who was limited (`request.url`)
 # still counts; two branches, or the two arms of a conditional, that give the same phrases read as varying;
 # a helper called with the text as an argument (`_text_for(request, "...")`) reads as not composed.
+# A delegate's parameter is the text when the handler's call gives it a literal, context when the call gives it
+# context (cold review of 3803d8e, I-1). A case change ("Ten inquiries") or "sign in" reads as reworded: the check
+# is on the two phrases, not their sense (stated since d587196).
 _TOP_FNS = {n.name: n for n in ast.parse(MAIN_SRC).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 
@@ -551,8 +651,6 @@ FNS = [handler[0]] + [_TOP_FNS[_delegate(r).func.id] for r in ast.walk(handler[0
                       and isinstance(_delegate(r).func, ast.Name) and _delegate(r).func.id in _TOP_FNS
                       and _delegate(r).func.id != handler[0].name]
 fn = ast.Module(body=FNS, type_ignores=[])
-PARAMS = {a.arg for f in FNS for a in f.args.args + f.args.kwonlyargs}
-CONTEXT = PARAMS | {"getenv", "environ", "settings"}
 
 
 def _names(node):
@@ -560,10 +658,22 @@ def _names(node):
             | {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)})
 
 
-ctx = set(CONTEXT)
-for a in ast.walk(fn):
-    if isinstance(a, ast.Assign) and (_names(a.value) & CONTEXT):
-        ctx |= {t.id for t in a.targets if isinstance(t, ast.Name)}
+def _params(f):
+    """(name, default node or None) for each parameter of f."""
+    a = f.args
+    pos = a.posonlyargs + a.args
+    defaults = [None] * (len(pos) - len(a.defaults)) + list(a.defaults)
+    return list(zip([x.arg for x in pos], defaults)) + list(zip([x.arg for x in a.kwonlyargs], a.kw_defaults))
+
+
+def _expand(base, body):
+    out = set(base)
+    for a in ast.walk(body):
+        if isinstance(a, ast.Assign) and (_names(a.value) & out):
+            out |= {t.id for t in a.targets if isinstance(t, ast.Name)}
+    return out
+
+
 parent = {}
 for n in ast.walk(fn):
     for c in ast.iter_child_nodes(n):
@@ -604,6 +714,8 @@ def _resolve_str(node):
     `m.NAME` for a backend module main.py imports. None otherwise."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
+    if isinstance(node, ast.Name) and node.id in globals().get("SUBST", {}):
+        return SUBST[node.id]
     if isinstance(node, ast.Name) and isinstance(_MAIN_LITERALS.get(node.id), str):
         return _MAIN_LITERALS[node.id]
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
@@ -623,6 +735,8 @@ def _text_of(e, top=False):
     s = _resolve_str(e)
     if s is not None:
         return s
+    if isinstance(e, ast.Name) and e.id in UNREAD:
+        return None
     if isinstance(e, (ast.Name, ast.Attribute)):
         return "" if _names(e) & ctx else None
     parts = None
@@ -642,7 +756,11 @@ def _text_of(e, top=False):
         parts = [e.body, e.orelse]
     elif isinstance(e, ast.Call):
         args = list(e.args) + [k.value for k in e.keywords]
-        if isinstance(e.func, ast.Attribute) and _text_of(e.func.value) is not None:
+        if ((isinstance(e.func, ast.Name) and e.func.id in ("dict", "str") and e.func.id not in _MAIN_LITERALS)
+                or (isinstance(e.func, ast.Attribute) and e.func.attr in ("dumps", "loads")
+                    and isinstance(e.func.value, ast.Name) and e.func.value.id not in ctx)):
+            parts = args  # dict(detail="..."), str(...), json.dumps/loads(...) under any name: the text is in the arguments (N-3)
+        elif isinstance(e.func, ast.Attribute) and _text_of(e.func.value) is not None:
             parts = [e.func.value] + args  # a method on readable text (`.format`, `.strip`)
         elif top:
             parts = args  # the response itself: JSONResponse(status_code=429, content={...})
@@ -653,7 +771,51 @@ def _text_of(e, top=False):
     if parts is None:
         return None
     texts = [_text_of(p) for p in parts]
-    return None if any(t is None for t in texts) else " ".join(texts)
+    # Joined parts are joined as Python joins them, with nothing between (N-4: "ten " + "inquiries" is the phrase);
+    # separate values (a dict's, a call's arguments) are kept apart by a space.
+    sep = "" if isinstance(e, (ast.JoinedStr, ast.BinOp)) else " "
+    return None if any(t is None for t in texts) else sep.join(texts)
+
+
+# Which parameters are context (cold review of 3803d8e, I-1). The framework calls the handler with the request and
+# the exception: a handler parameter with a literal-string default keeps that default, so it is the TEXT, not
+# context. A delegate's parameter is what the handler's call gives it: context if the call passes context, the text
+# if it passes a literal string (or leaves a literal default), and unreadable otherwise (a different literal on two
+# calls, or anything else), which fails closed.
+SUBST, UNREAD, PARAMS = {}, set(), set()
+for _p, _d in _params(handler[0]):
+    _lit = _resolve_str(_d) if _d is not None else None
+    if _lit is not None:
+        SUBST[_p] = _lit
+    else:
+        PARAMS.add(_p)
+_hctx = _expand(PARAMS | {"getenv", "environ", "settings"}, handler[0])
+for _f in FNS[1:]:
+    _seen = {}
+    for _c in [_delegate(r) for r in ast.walk(handler[0]) if isinstance(r, ast.Return)]:
+        if not (isinstance(_c, ast.Call) and isinstance(_c.func, ast.Name) and _c.func.id == _f.name):
+            continue
+        _ps = _params(_f)
+        _bind = {nm: d for nm, d in _ps}
+        for (nm, _d), v in zip(_ps, _c.args):
+            _bind[nm] = v
+        _starred = any(isinstance(v, ast.Starred) for v in _c.args) or any(k.arg is None for k in _c.keywords)
+        for k in _c.keywords:
+            if k.arg is not None:
+                _bind[k.arg] = k.value
+        for nm, v in _bind.items():
+            kind = ("?" if v is None or _starred else "ctx" if _names(v) & _hctx
+                    else _resolve_str(v) if _resolve_str(v) is not None else "?")
+            _seen.setdefault(nm, set()).add(kind)
+    for nm, kinds in _seen.items():
+        if "ctx" in kinds:
+            PARAMS.add(nm)
+        elif len(kinds) == 1 and "?" not in kinds:
+            SUBST[nm] = next(iter(kinds))
+        else:
+            UNREAD.add(nm)
+CONTEXT = PARAMS | {"getenv", "environ", "settings"}
+ctx = _expand(CONTEXT, fn)
 
 
 handler_strs = [(n, s) for n in ast.walk(fn) for s in [_resolve_str(n)] if s is not None]
