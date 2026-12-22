@@ -164,7 +164,9 @@ def _render_phrase(p: Zone2Phrase) -> str:
     return f"{framing} {body}".strip() if framing else body
 
 
-def render(ans: GillAnswer, available_books: str) -> Tuple[str, List[str], Dict[str, Any]]:
+def render(
+    ans: GillAnswer, available_books: str, scripture_sids: Optional[set] = None
+) -> Tuple[str, List[str], Dict[str, Any]]:
     """Typed answer -> (prose, citations, meta).
 
     `meta` carries what the structured path knows and the prose cannot express:
@@ -172,6 +174,7 @@ def render(ans: GillAnswer, available_books: str) -> Tuple[str, List[str], Dict[
     """
     parts: List[str] = []
     citations: List[str] = []
+    marked = set(scripture_sids or ())
 
     def emit(phrases: List[Zone2Phrase]) -> None:
         for p in phrases:
@@ -181,6 +184,11 @@ def render(ans: GillAnswer, available_books: str) -> Tuple[str, List[str], Dict[
             # its SID for the reader's navigation but does not enter the citation list,
             # so it can never stand in for having quoted Gill. That substitution is the
             # Garden of Eden failure.
+            # A gill_quote on a sentence the context marked Scripture (by content,
+            # backend/scripture_marks.py) is the verse, so it is treated as a
+            # scripture_quote here too.
+            if sid and sid in marked:
+                continue
             if sid and (p.gill_quote or "").strip() and sid not in citations:
                 citations.append(sid)
 
