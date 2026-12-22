@@ -75,7 +75,7 @@ const BADGE_ORDER_NEW = ['{(response.evidence?.length ?? 0) === 0 ? (', 'No Pass
 // `//` line comments too (cold review of a2ff9a1, I-3: a badge order in a `//` comment passed). Only a `//`
 // at a line start or after whitespace is a comment here, so `https://` and `\/\/` in a regex are kept.
 const APP_CODE = APP.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[ \t])\/\/.*$/gm, '$1');
+    .replace(/(^|[^:])\/\/.*$/gm, '$1');
 function orderFound(order) {
     let at = APP_CODE.indexOf(order[0]);
     if (at < 0) return false;
@@ -194,8 +194,12 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
             }
             // `answer` anywhere left of a plain `=` (a tuple target too: cold review of a2ff9a1, I-6); `+=` and `==`
             // are not assignments that replace the text.
+            // A `=` inside an open bracket is a keyword argument (`log_it(x, answer=answer)`), not an assignment
+            // (cold review of 7a671bf, N-3).
             const lhs = vf[j].match(/^([^=#]*?)(?<![=!<>+\-*/%&|^:])=(?!=)/)?.[1];
-            if (lhs !== undefined && /\banswer\b/.test(lhs)) {
+            const open_ = (s, a, z) => s.split(a).length - s.split(z).length;
+            const inBracket = lhs !== undefined && (open_(lhs, '(', ')') > 0 || open_(lhs, '[', ']') > 0 || open_(lhs, '{', '}') > 0);
+            if (lhs !== undefined && !inBracket && /\banswer\b/.test(lhs)) {
                 t.diagnostic(`main.py line ${j + 1} assigns answer from an expression the page cannot evaluate; the backend half runs the block`);
                 return;
             }

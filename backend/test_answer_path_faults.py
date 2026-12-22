@@ -203,20 +203,37 @@ print("preconditions: all passed\n")
 # source order, with `answer` set to bot's real answer, and the answer it leaves is what the visitor gets.
 # A shape read was fooled both ways (cold reviews of d587196, I7, and a2ff9a1, I-6 and N-1): `answer = answer`,
 # an alias, or `if False:` passed; a tuple target or a fix built from `answer` (a split) failed.
-# Names the block reads that are not set in it: main.py's top-level literal constants are supplied; `re` and
-# `json` are real; any other name is an opaque stand-in whose attributes and calls return itself and which is
-# true in a test. Stated limits: an answer set from a main.py helper this file cannot run is not a string, and
-# the check fails naming it; a test on an unknown name is taken as true.
+# Names the block reads that are not set in it: main.py's top-level literal constants, plain or annotated, are
+# supplied, and so are the literal constants of the backend modules main.py imports (`from . import m` gives
+# `m.NAME`; `from .m import NAME` gives `NAME`), read with ast, never imported (cold review of 7a671bf, I-3).
+# `re` and `json` are real; any other name is an opaque stand-in whose attributes and calls return itself and
+# which is true in a test. The block runs in ONE namespace, so a comprehension, generator or lambda in it sees
+# the same names (I-4), and under a 5 s limit (N-4).
+# Stated limits: an answer built from a stand-in (a main.py helper this file cannot run, also through str(), an
+# f-string or %) fails the check naming it (I-2); a test on an unknown name is taken as true; a failure block
+# is found by the literal "Verification Failed" in its test (N-1: a test that builds that text is not found).
 import builtins as _builtins
 import json as _json
+import signal as _signal
 
-_MAIN_LITERALS = {}
-for _n in ast.parse(MAIN_SRC).body:
-    if isinstance(_n, ast.Assign) and len(_n.targets) == 1 and isinstance(_n.targets[0], ast.Name):
+
+def _literals(src):
+    out = {}
+    for n in ast.parse(src).body:
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            target, value = n.targets[0].id, n.value
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.value is not None:
+            target, value = n.target.id, n.value
+        else:
+            continue
         try:
-            _MAIN_LITERALS[_n.targets[0].id] = ast.literal_eval(_n.value)
+            out[target] = ast.literal_eval(value)
         except Exception:
             pass
+    return out
+
+
+_OPAQUE_TEXT = "<opaque stand-in>"
 
 
 class _Opaque:
@@ -233,19 +250,40 @@ class _Opaque:
         return iter(())
 
     def __repr__(self):
-        return "<opaque>"
+        return _OPAQUE_TEXT
 
 
-_BLOCK_GLOBALS = {"__builtins__": _builtins, "re": re, "json": _json}
+class _Module:
+    """A backend module main.py imports: its literal constants, and a stand-in for anything else."""
 
+    def __init__(self, lits):
+        self.__dict__.update(lits)
 
-class _BlockNames(dict):
-    def __missing__(self, k):
-        if k in _MAIN_LITERALS:
-            return _MAIN_LITERALS[k]
-        if k in _BLOCK_GLOBALS or hasattr(_builtins, k):
-            raise KeyError(k)
+    def __getattr__(self, k):
         return _Opaque()
+
+
+_MAIN_LITERALS = _literals(MAIN_SRC)
+for _n in ast.parse(MAIN_SRC).body:
+    if isinstance(_n, ast.ImportFrom) and _n.level == 1:
+        for _a in _n.names:
+            _mod = _n.module or _a.name
+            _p = Path(HERE) / (_mod.replace(".", "/") + ".py")
+            if not _p.exists():
+                continue
+            _lits = _literals(_p.read_text(encoding="utf-8"))
+            if _n.module is None:  # from . import m
+                _MAIN_LITERALS.setdefault(_a.asname or _a.name, _Module(_lits))
+            elif _a.name in _lits:  # from .m import NAME
+                _MAIN_LITERALS.setdefault(_a.asname or _a.name, _lits[_a.name])
+
+
+class _BlockTimeout(Exception):
+    pass
+
+
+def _alarm(signum, frame):
+    raise _BlockTimeout("main.py's block ran past 5 s")
 
 
 def _failure_blocks():
@@ -258,16 +296,28 @@ def _failure_blocks():
 
 def _main_block_answer(sent):
     """What main.py's failure block(s) leave in `answer` when bot sends `sent`: (answer, problem or None)."""
-    names = _BlockNames(answer=sent)
+    g = {"__builtins__": _builtins, "re": re, "json": _json}
+    g.update(_MAIN_LITERALS)
+    g["answer"] = sent
     for blk in _failure_blocks():
+        for n in ast.walk(blk):
+            if isinstance(n, ast.Name) and n.id not in g and not hasattr(_builtins, n.id):
+                g[n.id] = _Opaque()
+        old = _signal.signal(_signal.SIGALRM, _alarm)
+        _signal.setitimer(_signal.ITIMER_REAL, 5)
         try:  # compile inside: an `await` in the block cannot compile outside its async def
             code = compile(ast.fix_missing_locations(ast.Module(body=[blk], type_ignores=[])), "main.py", "exec")
-            exec(code, _BLOCK_GLOBALS, names)
+            exec(code, g)
         except Exception as e:  # the block cannot run here: say so, never pass on it
             return None, "main.py's block at line %d could not run here: %s: %s" % (blk.lineno, type(e).__name__, e)
-    out = dict.get(names, "answer")
+        finally:
+            _signal.setitimer(_signal.ITIMER_REAL, 0)
+            _signal.signal(_signal.SIGALRM, old)
+    out = g.get("answer")
     if not isinstance(out, str):
         return None, "main.py's block sets answer from something this file cannot run: %r" % (out,)
+    if _OPAQUE_TEXT in out:
+        return None, "main.py's block builds answer from something this file cannot run (a stand-in reached the text)"
     return out, None
 
 
@@ -374,11 +424,16 @@ check("F7: a Gill quote plus a KJV scripture_quote phrase verifies (quote_failur
 # CONTEXT is anything read from the handler's own parameters (`request`, `exc`), or getenv/environ/settings
 # (cold review of a2ff9a1, I-4: a closed list of words failed `anon_limit_key(request)`). A local is followed
 # one step: `msg = request.state.x` makes `msg` context. An unused local does not count (review of 7a28918, N5).
+# The text is read from the handler's string constants AND from the names in it that hold a literal string
+# main.py defines or imports (`RATE_TEXT`, `answer_failure.X`): moving the text out of the handler is not a fix
+# (cold review of 7a671bf, I-1). A branch's 429 may also be a handler parameter's `.status_code` (the
+# exception's own; N-2).
 # Stated limits: a deeper flow reads as not varying; context that does not tell who was limited (`request.url`)
 # still counts; two branches, or the two arms of a conditional, that give the same phrases read as varying;
 # a helper called with the text as an argument (`_text_for(request, "...")`) reads as not composed.
 fn = handler[0]
-CONTEXT = {a.arg for a in fn.args.args + fn.args.kwonlyargs} | {"getenv", "environ", "settings"}
+PARAMS = {a.arg for a in fn.args.args + fn.args.kwonlyargs}
+CONTEXT = PARAMS | {"getenv", "environ", "settings"}
 
 
 def _names(node):
@@ -419,11 +474,29 @@ def _returns_429(node):
                     return True
                 if isinstance(x, (ast.Name, ast.Attribute)) and "429" in (x.id if isinstance(x, ast.Name) else x.attr):
                     return True
+                if (isinstance(x, ast.Attribute) and x.attr == "status_code" and isinstance(x.value, ast.Name)
+                        and x.value.id in PARAMS):
+                    return True
     return False
 
 
-phrase_consts = [c for c in ast.walk(fn) if isinstance(c, ast.Constant) and isinstance(c.value, str)
-                 and ("signing in" in c.value or "ten inquiries" in c.value)]
+def _resolve_str(node):
+    """The literal string a node holds: a string constant, a name main.py binds to a literal string, or
+    `m.NAME` for a backend module main.py imports. None otherwise."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name) and isinstance(_MAIN_LITERALS.get(node.id), str):
+        return _MAIN_LITERALS[node.id]
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        m = _MAIN_LITERALS.get(node.value.id)
+        if isinstance(m, _Module) and isinstance(m.__dict__.get(node.attr), str):
+            return m.__dict__[node.attr]
+    return None
+
+
+handler_strs = [(n, s) for n in ast.walk(fn) for s in [_resolve_str(n)] if s is not None]
+f8_text = " ".join(s for _, s in handler_strs)
+phrase_consts = [n for n, s in handler_strs if "signing in" in s or "ten inquiries" in s]
 composed = any(_composed(c) for c in phrase_consts)
 # A conditional EXPRESSION counts only through (a), when it holds the phrase: one elsewhere in the handler
 # says nothing about the text.
@@ -434,7 +507,7 @@ uses_context = composed or branched
 names = sorted(ctx & set().union(*[_names(n) for n in ast.walk(fn)]))
 check("F8: the 429 text varies with who was limited or the configured limit, or does not say "
       "'signing in' and 'ten inquiries' to everyone",
-      uses_context or not ("signing in" in handler_text and "ten inquiries" in handler_text),
+      uses_context or not ("signing in" in f8_text and "ten inquiries" in f8_text),
       "composed=%s branched=%s context names in handler: %s" % (composed, branched, names))
 
 # ----------------------------------------------------------------------------------------------
