@@ -1027,7 +1027,11 @@ class GroundedGillBot(dspy.Module):
         super().__init__()
         self.generate_answer = dspy.ChainOfThought(GillSignature)
         
-    def forward(self, question: str, context_chunks: List[dict], available_books: str = "Genesis, Matthew"):
+    def forward(self, question: str, context_chunks: List[dict], available_books: str = "Genesis, Matthew",
+                signed_in: bool = False):
+        # signed_in picks the OpenRouter key of the structured answer (RULING_20261220y
+        # item 2). The default is the anonymous key: a caller that leaves it out
+        # spends the capped key, never the signed-in one.
         # 1. Format Context
         # We need to explicitly include the [Vol, Page] metadata in the text so the model can see it.
         formatted_context = ""
@@ -1090,6 +1094,7 @@ class GroundedGillBot(dspy.Module):
                 context=formatted_context,
                 question=question,
                 available_books=available_books,
+                signed_in=signed_in,
             )
             structured_violations = structured_answer.check_structure(
                 gill_answer, valid_sids=valid_citations
