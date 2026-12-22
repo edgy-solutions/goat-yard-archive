@@ -442,7 +442,12 @@ class FeedbackRequest(BaseModel):
     issue_type: str = ""
     comment: str = ""
 @app.post("/api/search", response_model=SearchResponse)
-@limiter.limit("100/day", key_func=auth_limit_key)
+# Both limits are PER COPY: slowapi has no shared store here, so each api
+# process counts on its own. The chart sets RATE_LIMIT and AUTH_RATE_LIMIT to
+# the site-wide daily totals divided by the number of copies
+# (api.dailyLimits in charts/goat-yard-archive/values.yaml). The defaults
+# below are the totals, right for a single copy run outside the chart.
+@limiter.limit(lambda: os.getenv("AUTH_RATE_LIMIT", "100/day"), key_func=auth_limit_key)
 @limiter.limit(lambda: os.getenv("RATE_LIMIT", "10/day"), key_func=anon_limit_key)
 async def search(request: Request, req: SearchRequest):
     import time
