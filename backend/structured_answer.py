@@ -55,13 +55,22 @@ ANSWER_CLIENT_OPTIONS = {
     "temperature": 0.0,
 }
 
-# The canonical flat refusal. Must stay character-identical to the string in
-# bot.py's No-Free-Lunch fallback and to REFUSAL_MARKERS in evals/run_eval.py.
+# The canonical flat refusal, the only copy. bot.py's fallback and its flat
+# path use it; evals/run_eval.py REFUSAL_MARKERS carry its phrases.
+# 0.4.0 (prod report B6, fault 2): the earlier sentence asked whether the
+# reader was "looking for something not in the library" even when the book was
+# in it. This one makes no claim about the library; it says what was found.
 FLAT_REFUSAL_TEMPLATE = (
-    "I regret that the provided extracts from the Doctor's writings "
-    "do not appear to address this specific inquiry. Could it be that "
-    "you are looking for something not in the library ({available_books})?"
+    "The extracts found for this question do not address it. "
+    "The library holds {available_books}; try naming a verse."
 )
+
+# The sentence the flat path's prompt still tells the model to reply with
+# (bot.py, the GillSignature instructions). The prompt is left unchanged: a
+# prompt edit can move what passes as verbatim and needs a before-and-after
+# comparison. bot.py maps a reply carrying it to FLAT_REFUSAL_TEMPLATE, so a
+# reader never sees it.
+PROMPT_FLAT_REFUSAL_MARK = "I regret that the provided extracts"
 
 _SID_RE = re.compile(r"[A-Z0-9_]+_S\d+")
 
