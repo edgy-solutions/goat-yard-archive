@@ -591,8 +591,14 @@ def test_o_the_cloudflared_row_is_unread_by_design_and_prints_no_field():
     row = line_with(out, "gya-frontend-cloudflared")
     assert "UNREAD-BY-DESIGN" in row and "Deployment/gya-frontend-cloudflared" in row, row
     assert ("letters ABN;" if _shape() == "old" else "letters N;") in row, row
-    # one row; the NOTE lines (a declared difference whose object is not read) name an object, not a row
-    assert sum("cloudflared" in l.lower() for l in out.splitlines() if not l.startswith("NOTE:")) == 1, out
+    # one row; the NOTE lines (a declared difference whose object is not read) name an object, not a row.
+    # A chart that runs two tunnel copies also renders a cloudflared PodDisruptionBudget: a kind that is
+    # not compared, so one NOT-COMPARED-KIND row per site that renders it (0.4.0 rehearsal, R11)
+    cf = [l for l in out.splitlines() if not l.startswith("NOTE:") and "cloudflared" in l.lower()]
+    assert sum("NOT-COMPARED-KIND" not in l for l in cf) == 1, out
+    nc_cf = [k for site in ("live", "test") for k in P.not_compared(CHART, site) if "cloudflared" in k]
+    assert sum("NOT-COMPARED-KIND" in l for l in cf) == len(nc_cf), (cf, nc_cf)
+    assert all(l.split()[0] in nc_cf for l in cf if "NOT-COMPARED-KIND" in l), (cf, nc_cf)
     assert "unread=11" in out and "undeclared=0" in out and "missing=0" in out and "drift=0" in out
     low = (out + err).lower()
     for bad in ("--token", "image", "args", "command", "tunnel run", "cloudflare/"):
@@ -1318,7 +1324,7 @@ def test_zr_the_word_list_login_references_and_linear_time():
     adversaries = ["a" * n, "key" * (n // 3), "password" * (n // 8), "=a:" * (n // 3), "://" * (n // 3),
                    "sk-" * (n // 3), "login" * (n // 5), "a:b@" * (n // 4), "basic " * (n // 6),
                    "-" * n, "." * n, "@" * n, "k" * (n - 1) + "=",
-                   # round 9: the shapes of the new rules (LINE_CRED_RE, HADOOP_CRED_RE, redis -a, flags with
+                   # round 9: the shapes of the new rules (LINE_CRED_RE, _hadoop_pair, redis -a, flags with
                    # a dot, whole-token words, name separators)
                    "password" + " " * n, "key " * (n // 4), "requirepass x\n" * (n // 14), "# password x\n" * (n // 13),
                    "--a." * (n // 4), "<password>" * (n // 10), "x-auth-" * (n // 7), "<name>" * (n // 6),
@@ -1517,7 +1523,27 @@ def test_zy_rendered_kinds_that_are_not_compared_are_rows_and_gaps():
     notes = [l for l in out.splitlines() if l.startswith("NOTE: declared difference #")]
     assert any("(Ingress/gya-frontend)" in l and l.endswith("is not checked: the object is not read")
                for l in notes), notes
-    assert any("(Secret/" in l for l in notes), notes
+    spec = yaml.safe_load(open(P.DEFAULT_SPEC, encoding="utf-8"))
+    for ei, d in enumerate(spec.get("differences") or []):
+        if str(d.get("object")).startswith("Secret/"):
+            assert any(l.startswith("NOTE: declared difference #%d (Secret/" % ei) for l in notes), (ei, notes)
+    # on any chart: one more Secret entry, in a scratch copy of the list, is named once (0.4.0 rehearsal, R11)
+    with tempfile.TemporaryDirectory() as tmp:
+        spec.setdefault("differences", [])
+        spec["differences"] = list(spec["differences"]) + [
+            {"object": "Secret/gya-frontend-secrets", "path": ".data.PARITY_PROBE_ADDRESS",
+             "kind": "address", "basis": "a scratch entry of this test"}]
+        ix = len(spec["differences"]) - 1
+        sp = os.path.join(tmp, "spec.yaml")
+        with open(sp, "w", encoding="utf-8") as f:
+            yaml.safe_dump(spec, f)
+        fx = os.path.join(tmp, "fx")
+        write_fixture(fx)
+        _, out2, _ = run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX,
+                               "--from-dir", fx, "--spec", sp])
+    mine = [l for l in out2.splitlines()
+            if l.startswith("NOTE: declared difference #%d (Secret/gya-frontend-secrets)" % ix)]
+    assert len(mine) == 1 and mine[0].endswith("is not checked: the object is not read"), (ix, out2)
     # they count toward exit 3 and are named in the LEVEL WITH GAPS line
     patterns = _SPEC_DROP + (r"UNCHECKABLE:(\S+)",)
     code, out, err = _run_with(patterns, plan_edit=_no_unread)
@@ -1615,8 +1641,7 @@ def test_zzn_the_checksum_exemption_is_an_annotation_with_64_hex_and_nothing_els
     # cold review of e33a362, AG-6
     key = "checksum/secret"
     ann = "metadata.annotations.checksum/secret (key)"
-    # exempt: an annotation (object or pod template) whose value is exactly 64 lowercase hex
-    assert P.b_findings({"kind": "ConfigMap", "metadata": {"name": "x", "annotations": {key: _DIGEST}}}) == []
+    # exempt: a pod template's annotation whose value is exactly 64 lowercase hex (AK-8: not an object's own)
     tm = {"kind": "Deployment", "metadata": {"name": "d"}, "spec": {"template": {
         "metadata": {"annotations": {key: _DIGEST}}, "spec": {"containers": []}}}}
     assert P.b_findings(tm) == []
@@ -1632,7 +1657,7 @@ def test_zzn_the_checksum_exemption_is_an_annotation_with_64_hex_and_nothing_els
     for bad in (_DIGEST[:63], _DIGEST + "0", _DIGEST.upper(), _DIGEST + "\n", "g" * 64, 7, None):
         obj = {"kind": "ConfigMap", "metadata": {"name": "x", "annotations": {key: bad}}}
         assert P.b_findings(obj) == [ann], repr(bad)
-    assert "AG-6" in P.__doc__
+    assert "AG-6" in P.__doc__ and "AK-8" in P.__doc__
 
 
 def test_zzh_the_word_lists_agree_except_for_the_stated_misses():
@@ -1643,12 +1668,13 @@ def test_zzh_the_word_lists_agree_except_for_the_stated_misses():
     assert leaf_miss == {"basic"}, leaf_miss
     assert pw_miss == {"bearer", "basic"}, pw_miss
     assert len(P.CRED_WORDS) == len(set(P.CRED_WORDS))
-    # round 9 (AG-4): hmac is a substring word, placed in both; the whole-token words are in neither
-    # (stated misses): they act on names, flags and lines, not on a values key or a name=value assignment
+    # round 9 (AG-4): hmac is a substring word, placed in both. The whole-token words are in LEAF_RE as
+    # whole tokens of a values key (cold review of d7c7dfd, AK-1); they are still not in _PW_WORDS (a
+    # stated miss): `pw: V` is read by LINE_CRED_RE, not as a name=value assignment
     assert "hmac" in P.CRED_WORDS and P.LEAF_RE.search("hmac") and pw.search("hmac")
     assert P._WHOLE_WORDS == ("pw", "psk", "pat", "pin", "otp", "totp", "webhook")
     assert not any(w in P.CRED_WORDS for w in P._WHOLE_WORDS)
-    assert {w for w in P._WHOLE_WORDS if not P.LEAF_RE.search(w)} == set(P._WHOLE_WORDS)
+    assert {w for w in P._WHOLE_WORDS if not P.LEAF_RE.search(w)} == set(), "AK-1: each is a leaf word"
     assert {w for w in P._WHOLE_WORDS if not pw.search(w)} == set(P._WHOLE_WORDS)
     for w in P._WHOLE_WORDS:  # but each one fires in all three places that take it
         assert P.CRED_NAME_RE.search("X_" + w.upper()), w
@@ -1707,9 +1733,21 @@ def test_zzg_the_two_exempt_paths_are_exact_and_never_silent():
     with scratch_chart("FOO_CONF", _USE_PG):
         assert _ui_caught()[0] is False, "an exempt leaf marked the Deployment"
         # B still reads the object they reach (a plain env name and no shape: not a finding, by itself)
-    # (iii) the password leaf: marked
-    with scratch_chart("FOO_CONF", ".Values.postgres.auth.password"):
-        assert _ui_caught()[0] is True
+    # (iii) the password leaf: marked. On the stored-Secret shape (0.4.0, #7) the chart refuses to
+    # render with that leaf set at all, so the check is the refusal (0.4.0 rehearsal, R11)
+    if _shape() == "old":
+        with scratch_chart("FOO_CONF", ".Values.postgres.auth.password"):
+            assert _ui_caught()[0] is True
+    else:
+        refused = None
+        try:
+            with scratch_chart("FOO_CONF", ".Values.postgres.auth.password",
+                               values_edit=lambda t: t.replace("\n    user: user\n",
+                                                               "\n    user: user\n    password: " + FK + "\n", 1)):
+                _ui_caught()
+        except AssertionError as e:
+            refused = str(e)
+        assert refused and "postgres.auth.password is set in values" in refused, refused
     # (iv) a sibling key by another name, same place: marked
     with scratch_chart("FOO_CONF", ".Values.postgres.auth.username",
                        values_edit=lambda t: t.replace("\n    user: user\n", "\n    user: user\n    username: " + FK + "\n", 1)):
@@ -1768,7 +1806,7 @@ def test_zzi_a_credential_word_then_a_token_on_one_line_and_the_hadoop_pair_are_
     for v in hit:
         assert _finds(v), "missed: %s" % v.replace(FK, "<v>")
     for v in hit[-2:]:  # the Hadoop pair is read by its own rule: no line of it has a name and a token
-        assert P.HADOOP_CRED_RE.search(v) and not P.LINE_CRED_RE.search(v), v.replace(FK, "<v>")
+        assert P._hadoop_pair(v) and not P.LINE_CRED_RE.search(v), v.replace(FK, "<v>")
     clean = [pw + ": ${DB_" + pw.upper() + "}", "api_" + "key: os.environ/OPENROUTER_API_" + "KEY", pw + " $(PW)",
              pw + ":", pw + ": " + '""', pw + ": " + q + q, "<" + pw + "></" + pw + ">", pw, pw + " ",
              "# a comment about " + pw + "s", "x\n# require" + "pass " + FK, "    # " + pw + " " + FK,
@@ -1894,6 +1932,220 @@ def test_zzo_ordinary_config_lines_with_a_credential_word_are_findings_never_rea
         assert line in src, "the overmatch is stated next to LINE_CRED_RE: %s" % line
 
 
+def _timed(fn, *args, limit=1.0):
+    import time
+    t0 = time.perf_counter()
+    fn(*args)
+    dt = time.perf_counter() - t0
+    assert dt < limit, "%s took %.2f s on %d characters" % (getattr(fn, "__name__", "call"), dt, len(args[0]))
+    return dt
+
+
+def test_zzp_a_values_key_with_a_whole_token_word_is_a_leaf_of_a():
+    # cold review of d7c7dfd, AK-1
+    yes = ["webhook", "slackWebhook", "webhook_url", "webhookURL", "pw", "adminPw", "pin", "adminPin", "otp",
+           "otpSeed", "psk", "wifi-psk", "pat", "gitPat", "totp",
+           "webhooks", "slackWebhooks", "PINS", "otps", "gitPats"]  # plurals: Lane A1, round 10
+    no = ["spindle", "pinned", "spinDown", "path", "pattern", "patch", "upward", "output", "topology",
+          "imagePullPolicy", "capacity", "spins", "paths", "patches", "outputs", "topologys"]
+    tree = {"alerting": {k: "" for k in yes}, "plain": {k: "" for k in no}}
+    got = {p for p, _ in P.credential_leaf_info(tree)[0]}
+    assert got == {"alerting." + k for k in yes}, sorted({"alerting." + k for k in yes} ^ got)
+    # a whole word on the key of a map or a list reaches every leaf beneath it
+    assert [p for p, _ in P.credential_leaf_info({"adminPin": {"x": "v"}, "wifi": [{"psk": "v"}]})[0]] == [
+        "adminPin.x", "wifi[0].psk"]
+    # stated limits, pinned: a glued name with no case change is not a token
+    glued = {"alerting": {k: "" for k in ("adminpin", "webhookurl", "ADMINPINCODE", "WEBHOOKURL")}}
+    assert P.credential_leaf_info(glued)[0] == []
+    for phrase in ("adminpin", "AK-1"):
+        assert phrase in P.__doc__ and phrase in open(P.__file__, encoding="utf-8").read(), phrase
+    # end to end: .Values.alerting.webhook reaches a ConfigMap under a neutral key; A marks it, B cannot
+    cm = ("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-zz-extra\n"
+          "data:\n  alert.yaml: |\n    slack_api_url: {{ .Values.alerting.webhook | quote }}\n")
+    with scratch_chart("FOO_CONF", '"x"', extra_file=cm, values_extra='\nalerting:\n  webhook: ""\n'):
+        a, _ = _a_keys(CHART.LIVE)
+        assert any(k.endswith("-zz-extra") for k in a), "the ConfigMap is unread by A"
+        b = P.detect_b(_plain_docs(CHART.LIVE))
+        assert not any(k.endswith("-zz-extra") for k in b), "B alone cannot see it: the name is neutral"
+    # and the same value shape in the render (a URL, built from pieces) is not a finding by name or shape
+    url = "https://hooks.example.invalid/services/T0/B0/" + FK
+    assert not P._value_shape("slack_api_url: " + url) and not P._value_shape("ALERT_URL=" + url)
+
+
+def test_zzq_redis_cli_dash_a_across_a_continuation_and_the_other_command_names():
+    # cold review of d7c7dfd, AK-2
+    for v in ("redis-cli \\\n -a " + FK, "redis-cli \\\n  -h h \\\n  -a " + FK, "redis-cli \\\r\n -a " + FK,
+              "echo start\nredis-cli -h h \\\n  -a " + FK + " ping"):
+        assert P._value_shape(v), v.replace(FK, "<v>")
+        assert P._redis_cli_a(v), v.replace(FK, "<v>")
+    for name in ("valkey-cli", "keydb-cli", "redis-benchmark"):
+        assert P._redis_cli_a(name + " -a " + FK) and P._value_shape(name + " -h h -a " + FK), name
+        assert P._redis_cli_a(name + " \\\n -a " + FK), name
+        assert P.b_findings(_env_doc([], [name, "-a", FK])) == ["containers[c].args[1]"], name
+        assert not P._redis_cli_a(name + " -a $(X)") and not P._redis_cli_a(name + " -a ${X}"), name
+    for v in ("redis-cli -a $(X)", "redis-cli -a ${X}", "redis-cli \\\n -a $(X)", "redis-cli \\\n -a ${X}",
+              "redis-cli \\\r\n -a ${X}", "redis-cli \\\n -h h", "tar \\\n -a " + FK, "redis-cli ping\ntar -a " + FK):
+        assert not P._value_shape(v), v.replace(FK, "<v>")
+    # linear: 80 000 characters of continuations and of names
+    for s in ("redis-cli \\\n" * 6666, "redis-cli \\\r\n" * 5714, "\\\n" * 40000, "redis-cli -a " * 6153,
+              "valkey-cli " * 7272, "redis-benchmark \\\n -a " * 3636):
+        _timed(P._redis_cli_a, s)
+        _timed(P._value_shape, s)
+
+
+def test_zzr_a_reference_with_a_default_carries_a_literal():
+    # cold review of d7c7dfd, AK-3
+    lit = ["password=${X:-" + FK + "}", "password=${X-" + FK + "}", "password=${X:=" + FK + "}",
+           "password=${X=" + FK + "}", "password=${X:+" + FK + "}", "password: ${DB_PASS:-" + FK + "}",
+           "password=${X:-$Y}"]  # the last: overmatch accepted
+    ref = ["password=${X}", "password=${X:-}", "password=${X-}", "password=${X:=}", "password=${X=}",
+           "password=${X:?missing}", "password=${X?missing}", "password=$(X)", "password=$X_PW", "password=${#X}"]
+    for v in lit:
+        assert _finds(v), "a default was read as a reference: %s" % v.replace(FK, "<v>")
+        assert P.b_findings(_env_doc([{"name": "A", "value": v}])) == ["containers[c].env[A] (value shape)"], v
+        assert P.b_findings(_env_doc([], ["--set", v])) == ["containers[c].args[1]"], v
+    for v in ref:
+        assert not P._value_shape(v), "a reference was read as a literal: %s" % v
+        assert not P.b_findings(_env_doc([{"name": "A", "value": v}])), v
+        assert not P.b_findings(_env_doc([], ["--set", v])), v
+    # the default is a literal wherever _REF is used: a URL password, redis -a
+    assert P._value_shape("postgres://u:${X:-" + FK + "}@h/db") and not P._value_shape("postgres://u:${X}@h/db")
+    assert P._redis_cli_a("redis-cli -a ${X:-" + FK + "}") and not P._redis_cli_a("redis-cli -a ${X:-}")
+    # the capitals rule is kept: $NAME in capitals is a reference, $name is not
+    assert not P._value_shape("password=$ECRETNAME") and P._value_shape("password=$lower" + FK)
+    # linear: 80 000 characters
+    for s in ("password=${X:-" * 6153, "password=${" * 7272, "password=${A" * 6666, "${X:" * 16000, "${A-" * 20000,
+              "password " + "${X:-" * 16000):
+        _timed(P._value_shape, s)
+        _timed(P.PW_ASSIGN_RE.search, s)
+
+
+def test_zzs_the_line_rule_guards_and_separators_each_have_a_test_and_two_mutants_are_equivalent():
+    # cold review of d7c7dfd, AK-4: four mutants of LINE_CRED_RE survived the suite
+    # (?<!"") and (?<!''): a doubled quote, then a token that follows it, is an empty value
+    for v in ('{"password": ""}', 'password = "";', "password: '';", "password = '';", '"password": "",'):
+        assert not P.LINE_CRED_RE.search(v), "an empty value is a finding: %s" % v
+        assert not P._value_shape(v), v
+    for v in ('password = "x";', "password: 'x';", '"password": "x",'):  # same shapes, not empty: findings
+        assert P.LINE_CRED_RE.search(v), v
+    # the separator class holds ( and ,
+    assert P.LINE_CRED_RE.search("password(" + FK + ")") and P.LINE_CRED_RE.search("password," + FK)
+    assert P.LINE_CRED_RE.search("password (" + FK + ")") and P.LINE_CRED_RE.search("password, " + FK)
+    # the two equivalent mutants are stated beside what they touch
+    src = open(P.__file__, encoding="utf-8").read()
+    assert src.count("EQUIVALENT MUTANT") == 2, "both equivalent mutants are stated"
+    # equivalent, shown: with no `.` in CRED_FLAG_RE's name class every dotted flag is still found
+    no_dot = re.compile(P.CRED_FLAG_RE.pattern.replace("[\\w.-]", "[\\w-]"), re.I)
+    saved = P.CRED_FLAG_RE
+    P.CRED_FLAG_RE = no_dot
+    try:
+        for flag in ("--spring.datasource.password", "--tls.key", "-tls.key"):
+            for args in ([flag, FK], [flag + "=" + FK]):
+                assert P.b_findings(_env_doc([], args)) == ["containers[c].args[0]"], args
+    finally:
+        P.CRED_FLAG_RE = saved
+    # equivalent, shown: _value_shape already contains TOKEN_SHAPE_RE
+    for v in ("-----BEGIN RSA PRIVATE KEY-----", "gh" + "p_" + "A" * 36, "xox" + "b-"):
+        assert P.TOKEN_SHAPE_RE.search(v) and P._value_shape(v), v
+        assert P._safe_word(v) == "<manager name withheld>", v
+
+
+def test_zzt_volume_free_form_keys_and_claim_template_metadata_are_name_checked():
+    # cold review of d7c7dfd, AK-5
+    pw = "pass" + "word"
+
+    def dep(vols, kind="Deployment"):
+        return {"kind": kind, "metadata": {"name": "x"}, "spec": {"template": {"spec": {"volumes": vols}}}}
+    got = P.b_findings(dep([{"name": "a", "csi": {"driver": "d", "volumeAttributes": {pw: FK, "size": "1"}}},
+                            {"name": "b", "flexVolume": {"driver": "d", "options": {"api-" + "key": "v", "mode": "x"}}}]))
+    assert got == ["podSpec.volumes[0].csi.volumeAttributes.%s (key)" % pw,
+                   "podSpec.volumes[1].flexVolume.options.api-key (key)"], got
+    assert P.b_findings(dep([{"name": "a", "csi": {"volumeAttributes": {pw: FK}}}], "StatefulSet")) == [
+        "podSpec.volumes[0].csi.volumeAttributes.%s (key)" % pw]
+    for vols in ([{"name": "a", "csi": {"volumeAttributes": {"size": "1"}}}], [{"name": "a", "csi": {}}],
+                 [{"name": "a", "emptyDir": {}}], [{"name": "a", "csi": {"volumeAttributes": None}}],
+                 [{"name": "a", "hostPath": {"path": "/x", pw: FK}}]):  # other fields: shape only (stated)
+        assert P.b_findings(dep(vols)) == [], vols
+    url = "https://u:" + FK + "@h/x"
+
+    def sts(md):
+        return {"kind": "StatefulSet", "metadata": {"name": "s"}, "spec": {"template": {"spec": {}},
+                                                                          "volumeClaimTemplates": [{"metadata": md}]}}
+    base = "volumeClaimTemplates[0].metadata."
+    got = P.b_findings(sts({"annotations": {"example.com/db-" + pw: "a", "x/url": url, "ok": "1"},
+                            "labels": {"example.com/bearer": "b", "app": "x"}}))
+    assert got == [base + "annotations.x/url", base + "annotations.example.com/db-%s (key)" % pw,
+                   base + "labels.example.com/bearer (key)"], got
+    # no META_KEY_EXEMPT here, whatever the value
+    for part in ("annotations", "labels"):
+        assert P.b_findings(sts({part: {"checksum/secret": _DIGEST}})) == [base + part + ".checksum/secret (key)"], part
+    assert P.b_findings(sts({"annotations": {"a": "b"}, "labels": {"app": "x"}})) == []
+    assert P.b_findings({"kind": "Deployment", "metadata": {"name": "d"}, "spec": {
+        "template": {"spec": {}}, "volumeClaimTemplates": [{"metadata": {"annotations": {"x/url": url}}}]}}) == []
+    assert "volumeClaimTemplates" in P.b_findings.__doc__ and "volumeAttributes" in P.b_findings.__doc__
+
+
+def test_zzu_a_manager_name_with_a_trailing_newline_is_withheld():
+    # cold review of d7c7dfd, AK-6
+    for bad in ("abc\n", "abc\n\n", "a\nb", "\n"):
+        assert P._safe_word(bad) == "<manager name withheld>", repr(bad)
+    assert P._safe_word("kubectl-client-side-apply") == "kubectl-client-side-apply" and P._safe_word("helm") == "helm"
+    assert P._safe_word("x" * 65) == "<manager name withheld>" and P._safe_word("") == "<manager name withheld>"
+
+
+def test_zzv_the_hadoop_pair_reads_past_an_element_between_name_and_value():
+    # cold review of d7c7dfd, AK-7
+    nm = "<name>fs.s3a.sec" + "ret.key</name>"
+    hit = [nm + "\n<description>x</description>\n<value>" + FK + "</value>",
+           nm + "\n<!-- a comment -->\n<value>" + FK + "</value>",
+           nm + "\n\n\n   \n<value>" + FK + "</value>",
+           nm + "<description>a</description><!-- b --><description>c</description><value>" + FK + "</value>",
+           nm + "\n<value>" + FK + "</value>", nm + "<value>\n" + FK + "</value>",  # the old forms
+           "<property>" + nm + "<description>d</description><value>" + FK + "</value></property>"]
+    for v in hit:
+        assert P._hadoop_pair(v) and P._value_shape(v), v.replace(FK, "<v>")
+    clean = [nm + "\n<description>x</description>\n<value></value>", nm + "\n<!-- c -->\n<value>${S3_KEY}</value>",
+             nm + "<description>x</description><value>$(X)</value>", nm, nm + "<description>x</description>",
+             "<name>a.b</name><description>x</description><value>" + FK + "</value>",
+             # the value of the NEXT property is not this name's
+             "<property>" + nm + "</property><property><name>a.b</name><value>" + FK + "</value></property>",
+             "<property>" + nm + "<description>x</description></property>\n<value>" + FK + "</value>",
+             nm + "<name>a.b</name><value>" + FK + "</value>"]
+    for v in clean:
+        assert not P._hadoop_pair(v) and not P._value_shape(v), v.replace(FK, "<v>")
+    # the second of two names is paired with the value that follows it
+    assert P._hadoop_pair(nm + "<name>x</name>" + nm + "<description>d</description><value>" + FK + "</value>")
+    # linear: 80 000 characters of adversarial input, each under 1 s
+    n = 80000
+    adv = [("<name>password</name>" * (n // 21)), "<property><name>" * (n // 16), "<name>password" * (n // 14),
+           "<name>password</name><description>" * (n // 34), "<name>" + "a" * n, "<name>password</name>" + " " * n,
+           "<name>" + "password" * (n // 8), "<name>password</name><!--" * (n // 25)]
+    for s in adv:
+        _timed(P._hadoop_pair, s)
+        _timed(P._value_shape, s)
+
+
+def test_zzw_the_checksum_exemption_holds_on_a_pod_template_only():
+    # cold review of d7c7dfd, AK-8 (owner decision)
+    key = "checksum/secret"
+    for k in (key, "checksum/secrets"):
+        assert P.b_findings({"kind": "ConfigMap", "metadata": {"name": "x", "annotations": {k: _DIGEST}}}) == [
+            "metadata.annotations.%s (key)" % k], "a ConfigMap's own annotation is not exempt"
+        assert P.b_findings({"kind": "Service", "metadata": {"name": "x", "annotations": {k: _DIGEST}}}) == [
+            "metadata.annotations.%s (key)" % k]
+        for kind in ("Deployment", "StatefulSet"):
+            own = {"kind": kind, "metadata": {"name": "d", "annotations": {k: _DIGEST}},
+                   "spec": {"template": {"spec": {"containers": []}}}}
+            assert P.b_findings(own) == ["metadata.annotations.%s (key)" % k], kind
+            tmpl = {"kind": kind, "metadata": {"name": "d"}, "spec": {"template": {
+                "metadata": {"annotations": {k: _DIGEST}}, "spec": {"containers": []}}}}
+            assert P.b_findings(tmpl) == [], "a pod template's annotation stays exempt (%s)" % kind
+    # the text states what the exemption cannot do
+    for text in (P.__doc__, P.b_findings.__doc__):
+        assert "cannot tell a sha256 from a raw 64-hex key" in text
+    assert "AK-8" in open(P.__file__, encoding="utf-8").read()
+
+
 if __name__ == "__main__":
     if yaml is None:
         print("PRECONDITION: PyYAML is not importable; nothing was checked")
@@ -1902,7 +2154,7 @@ if __name__ == "__main__":
     if p.returncode != 0:
         print("PRECONDITION: helm is not on PATH; nothing was checked")
         sys.exit(2)
-    EXPECTED_TEST_COUNT = 67
+    EXPECTED_TEST_COUNT = 75
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
