@@ -17,7 +17,8 @@
 #   - any rendered difference that no entry below names;
 #   - any entry that no longer matches a difference (the list cannot go stale);
 #   - any entry for a path on the `never_allowed` list, whatever its reason;
-#   - an entry of kind `candidate` anywhere but the api and ui container images;
+#   - an entry of kind `candidate` anywhere but the api and ui container images,
+#     or one of those two without the other (the gate scored them as a pair);
 #   - a `normalize` rule that matched nothing (a rule that never fires is a
 #     probe that missed, not a pass).
 #

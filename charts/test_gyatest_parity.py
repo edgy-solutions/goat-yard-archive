@@ -173,6 +173,14 @@ def check_spec(spec):
             if (d.get("object"), d.get("path")) == (n["object"], n["path"]):
                 problems.append("%s: %s is never allowed to differ (%s)"
                                 % (tag, n["path"], n["basis"]))
+    # The candidate is a PAIR: the gate scored api and ui together, so live
+    # takes both or neither. One entry without the other means a half-promoted
+    # pair -- live running an api/ui combination no gate scored.
+    cands = {(d.get("object"), d.get("path")) for d in spec.get("differences") or []
+             if d.get("kind") == "candidate"}
+    if cands and cands != CANDIDATE_PATHS:
+        problems.append("candidate entries must name the api AND ui images together; "
+                        "listed: %s" % sorted(o for o, _ in cands))
     for n in spec.get("never_allowed") or []:
         if not str(n.get("basis") or "").strip():
             problems.append("never_allowed %s %s: no basis" % (n.get("object"), n.get("path")))
@@ -365,6 +373,26 @@ def test_a_promoted_candidate_goes_stale():
                for p in problems), problems
 
 
+def test_a_half_promoted_candidate_pair_fails():
+    """Live takes the candidate api digest but not the ui one. The api entry
+    goes stale and is removed; the ui entry alone must then be refused, or a
+    pairing no gate scored would pass."""
+    live, test, spec = _committed()
+    img = test["Deployment/gya-frontend-api"]["spec"]["template"]["spec"]["containers"]
+    digest = [c["image"] for c in img if c["name"] == "api"][0].split("@", 1)[1]
+    half = {}
+    for release, ns, values in LIVE:
+        extra = ["api.image.digest=" + digest] if release == "gya-frontend" else []
+        for d in _render_one(release, ns, values, extra):
+            half["%s/%s" % (d["kind"], d["metadata"]["name"])] = d
+    bad = dict(spec)
+    bad["differences"] = [d for d in spec["differences"]
+                          if d.get("object") != "Deployment/gya-frontend-api"]
+    problems = check(half, test, bad)
+    assert any("api AND ui images together" in p for p in problems), problems
+    assert not [p for p in problems if p.startswith(("UNDECLARED", "STALE"))], problems
+
+
 def test_an_object_on_one_side_only_is_seen():
     live, _, spec = _committed()
     problems = check(live, _test_with(["cloudflared.enabled=true"]), spec)
@@ -415,7 +443,7 @@ if __name__ == "__main__":
     if p.returncode != 0:
         print("PRECONDITION: helm is not on PATH; nothing was checked")
         sys.exit(2)
-    EXPECTED_TEST_COUNT = 16
+    EXPECTED_TEST_COUNT = 17
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
