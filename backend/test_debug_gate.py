@@ -92,7 +92,11 @@ def test_the_env_var_name_is_the_one_the_CHART_actually_sets():
     prod_text = io.open(prod, encoding="utf-8").read()
     test_text = io.open(test, encoding="utf-8").read()
     assert dg.ENV_VAR + ': "0"' in prod_text, "production does not set it OFF explicitly"
-    assert dg.ENV_VAR + ': "1"' in test_text, "gya-test does not set it ON"
+    # gya-test is OFF too since ruling 2026-12-22 ("the debug flag is off for
+    # gate runs"); a diagnostic deploy turns it on with --set-string, so the
+    # committed gate overlay must say "0" explicitly, like production.
+    assert dg.ENV_VAR + ': "0"' in test_text, "gya-test does not set it OFF explicitly"
+    assert dg.ENV_VAR + ': "1"' not in test_text, "gya-test still sets it ON"
     # And the key has to survive templating: the configmap enumerates its keys
     # one by one, so a values entry with no stanza reaches no pod.
     cm = io.open(os.path.join(chart, "templates", "configmap.yaml"), encoding="utf-8").read()

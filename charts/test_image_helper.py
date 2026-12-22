@@ -37,12 +37,22 @@ _CHART = os.path.join(_HERE, "goat-yard-archive")
 API_REPO = "ghcr.io/edgy-solutions/goat-yard-archive/backend"
 UI_REPO = "ghcr.io/edgy-solutions/goat-yard-archive/frontend"
 DIGEST = "sha256:ac37c84fed147f96fb14c276a8fb51869d6b6d765257959e578bc6366d0c7d8e"
-# What gya-test is pinned to as committed (release 0.3.3, smoked 2026-10-18).
-PINNED_TEST_DIGEST = "sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433"
-# What gya-test is ACTUALLY serving for the ui, read 2026-10-25. This one is
-# as-running rather than a smoked release artefact, and the pin says so; the
-# test below is still the same check -- that it has not drifted back to a tag.
-PINNED_TEST_UI_DIGEST = "sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4"
+# What LIVE (values-frontend.yaml) is pinned to: release 0.3.3, smoked
+# 2026-10-18. These were named PINNED_TEST_* while gya-test and live carried
+# the same pair; they are live's pins, and are named for it now.
+LIVE_API_DIGEST = "sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433"
+# Live's ui, recorded as-running from gya-test on 2026-10-25 rather than as a
+# smoked release artefact; the pin says so. The check is still that it has not
+# drifted back to a tag.
+LIVE_UI_DIGEST = "sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4"
+# What values-test.yaml pins: the CANDIDATE under gate, here the 0.3.4 build of
+# release-0.3.4 @ 155a381. A gate runs a candidate on test while live runs the
+# release it would replace, so these differ from LIVE_* by design; that the two
+# differ ONLY as a declared api+ui pair is test_gyatest_parity.py's check. A pin
+# commit moves these together with values-test.yaml and evals/accept_0_3_3.py's
+# TEST_*_DIGEST (evals/test_accept_0_3_3.py checks that half).
+CANDIDATE_API_DIGEST = "sha256:8e0a8132910e84fb7386208f5099c656444944ba021e0520da36b2b59bae6148"
+CANDIDATE_UI_DIGEST = "sha256:ab6f1292ba6c8ddd49b3810d4c4a34eb71d8816cc20a7330a4f7e233d77144bc"
 
 VALUES_FILES = ["values.yaml", "values-test.yaml",
                 "values-frontend.yaml", "values-backend.yaml"]
@@ -158,13 +168,13 @@ def test_no_rendered_image_reference_is_malformed():
 
 def test_values_test_is_still_pinned_by_digest():
     """The gya-test pin is itself a check. values-test.yaml must render the
-    smoked 0.3.3 artefact as repository@digest; if someone drops the digest the
+    candidate artefact as repository@digest; if someone drops the digest the
     file goes back to floating on `:latest`, which is no longer a deploy target
     (ruling, Chris 2026-10-18), and that must fail here rather than at deploy."""
     _, out, _ = _render(values="values-test.yaml")
     pinned = [l for l in _image_lines(out) if l.startswith('image: "%s@' % API_REPO)]
     assert pinned, _image_lines(out)
-    assert PINNED_TEST_DIGEST in pinned[0], pinned
+    assert CANDIDATE_API_DIGEST in pinned[0], pinned
 
 
 def test_values_test_ui_is_still_pinned_by_digest():
@@ -175,7 +185,7 @@ def test_values_test_ui_is_still_pinned_by_digest():
     _, out, _ = _render(values="values-test.yaml")
     pinned = [l for l in _image_lines(out) if l.startswith('image: "%s@' % UI_REPO)]
     assert pinned, _image_lines(out)
-    assert PINNED_TEST_UI_DIGEST in pinned[0], pinned
+    assert CANDIDATE_UI_DIGEST in pinned[0], pinned
 
 
 def _flag_lines(out):
@@ -198,7 +208,7 @@ def test_values_frontend_is_still_pinned_by_digest():
     _, out, _ = _render(values="values-frontend.yaml")
     pinned = [l for l in _image_lines(out) if l.startswith('image: "%s@' % API_REPO)]
     assert pinned, _image_lines(out)
-    assert PINNED_TEST_DIGEST in pinned[0], pinned
+    assert LIVE_API_DIGEST in pinned[0], pinned
 
 
 def test_values_frontend_ui_is_still_pinned_by_digest():
@@ -209,25 +219,34 @@ def test_values_frontend_ui_is_still_pinned_by_digest():
     _, out, _ = _render(values="values-frontend.yaml")
     pinned = [l for l in _image_lines(out) if l.startswith('image: "%s@' % UI_REPO)]
     assert pinned, _image_lines(out)
-    assert PINNED_TEST_UI_DIGEST in pinned[0], pinned
+    assert LIVE_UI_DIGEST in pinned[0], pinned
 
 
 def test_prod_ships_the_pairing_the_gate_actually_scored():
-    """Prod and gya-test must render the SAME two digests.
+    """The claim this test has guarded since ruling 2026-11-01 item 2 -- live
+    never runs an api/ui pairing no gate scored -- now lives in
+    test_gyatest_parity.py, which states it the way a gate actually runs:
 
-    Ruling 2026-11-01 item 2 ships "the gya-test pairing" -- the evidence for
-    the flag flip is a gate run against that exact pair of images. Bumping one
-    side and not the other would put prod on a pairing no gate has scored while
-    every other check in this file still passed, because each of those checks
-    only ever looks at one file. The claim being guarded is the correspondence,
-    so it needs its own assertion."""
-    _, prod, _ = _render(values="values-frontend.yaml")
-    _, test, _ = _render(values="values-test.yaml")
-    for repo in (API_REPO, UI_REPO):
-        p = [l for l in _image_lines(prod) if l.startswith('image: "%s@' % repo)]
-        t = [l for l in _image_lines(test) if l.startswith('image: "%s@' % repo)]
-        assert p and t, (repo, p, t)
-        assert p[0] == t[0], (repo, "prod=%s test=%s" % (p[0], t[0]))
+      - test runs the CANDIDATE pair and live the release it would replace, so
+        their api and ui images may differ, but only as the two `candidate`
+        entries of test-differences.yaml, and only together (a half-promoted
+        pair is refused: test_a_half_promoted_candidate_pair_fails);
+      - when live takes the candidate, both entries go stale and the promoting
+        commit must remove them (test_a_promoted_candidate_goes_stale);
+      - every other image, and every other field, renders the same on both
+        sites unless a listed difference says why.
+
+    The old body asserted prod == test images outright. That cannot hold while
+    a candidate is pinned on test, so it had failed on every release branch
+    since the 0.3.4 pin. This runs the parity suite whole, so RELEASE_PROCESS
+    step 3 stays one command."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    p = subprocess.run([sys.executable, "-B", os.path.join(here, "test_gyatest_parity.py")],
+                       capture_output=True, text=True)
+    tail = p.stdout.strip().splitlines()[-1:] or [""]
+    assert p.returncode == 0, "parity suite rc=%s, last line %r\n%s" % (
+        p.returncode, tail[0], "\n".join(l for l in p.stdout.splitlines() if "FAIL" in l)[:2000])
+    assert tail[0].endswith("passed") and tail[0].split("/")[0] == tail[0].split("/")[1].split()[0], tail
 
 
 def test_values_frontend_ships_the_flag_on():
