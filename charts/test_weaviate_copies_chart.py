@@ -51,8 +51,15 @@ if not os.path.isdir(os.path.join(CHART, "charts")):
     sys.exit(2)
 
 
+# The install line names the stored credential Secrets (from #7 on the chart
+# refuses to render without them). Stand-in names; before #7 they are unread.
+STORED_SECRET_ARGS = ["--set", "minio.existingSecret=test-only-minio-root",
+                      "--set", "postgres.auth.existingSecret=test-only-postgres"]
+
+
 def render(chart, values, extra_files=(), namespace=None):
     cmd = ["helm", "template", "rel", chart]
+    cmd += STORED_SECRET_ARGS
     for v in list(values) + list(extra_files):
         cmd += ["-f", v]
     if namespace:

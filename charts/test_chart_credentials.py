@@ -25,6 +25,8 @@ OVERRIDES = [os.path.join(HERE, "weaviate-overrides", f)
 CRED_KEY = re.compile(r"(?i)(password|passwd|secret_?key|secretkey|access_?key|accesskey|"
                       r"api_?key|token|rootuser|webhooksecret)$")
 K8S_NAME = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+# The name of a key inside a Secret, e.g. TUNNEL_TOKEN or LANGFUSE_USER_ID_KEY.
+SECRET_KEY_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 EXPECTED_STATIC = 9
 
 results = []
@@ -54,15 +56,23 @@ def walk(node, path=()):
 def literal_credentials(path):
     """(dotted key) for every credential-named key holding a non-empty scalar.
     A value under an `envSecrets` map that is a Kubernetes object name is a Secret
-    reference, not a credential (the weaviate chart's meaning of envSecrets)."""
+    reference, not a credential (the weaviate chart's meaning of envSecrets).
+    A `secretKey` beside an `existingSecret` in the same map, holding an
+    environment-style key name, names the key inside that stored Secret and
+    is not a credential either. Any other `secretKey` (langfuse.secretKey) is."""
     out = []
-    for keys, v in walk(yaml.safe_load(read(path)) or {}):
+    doc = yaml.safe_load(read(path)) or {}
+    for keys, v in walk(doc):
         if not keys or not CRED_KEY.search(keys[-1]):
             continue
         if v is None or v == "" or v is False:
             continue
         if len(keys) >= 2 and keys[-2] == "envSecrets" and isinstance(v, str) and K8S_NAME.match(v):
             continue
+        if keys[-1] == "secretKey" and isinstance(v, str) and SECRET_KEY_NAME.match(v):
+            parent = get(doc, ".".join(keys[:-1])) if len(keys) > 1 else doc
+            if isinstance(parent, dict) and "existingSecret" in parent:
+                continue
         out.append(".".join(keys))
     return out
 
@@ -80,12 +90,16 @@ def static():
     fd, tmp = tempfile.mkstemp(suffix=".yaml")
     os.close(fd)
     with open(tmp, "w") as f:
-        f.write("minio:\n  rootPassword: planted\nb:\n  envSecrets:\n    AWS_SECRET_ACCESS_KEY: some-secret-name\n")
+        f.write("minio:\n  rootPassword: planted\nb:\n  envSecrets:\n    AWS_SECRET_ACCESS_KEY: some-secret-name\n"
+                "t:\n  existingSecret: \"\"\n  secretKey: TUNNEL_TOKEN\n"
+                "langfuse:\n  secretKey: PLANTEDKEY\n"
+                "u:\n  existingSecret: \"\"\n  secretKey: sk-lf-planted\n")
     try:
         found = literal_credentials(tmp)
     finally:
         os.remove(tmp)
-    check("scanner sees a planted literal and passes a Secret name", found == ["minio.rootPassword"], repr(found))
+    check("scanner sees a planted literal and passes a Secret name",
+          found == ["minio.rootPassword", "langfuse.secretKey", "u.secretKey"], repr(found))
 
     # 2. no literal credential in any values or overrides file
     bad = []

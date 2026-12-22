@@ -115,14 +115,23 @@ differences:
     kind: address
     basis: "each site has its own MinIO"
     reason: Test's MinIO is in gya-test.
-  - object: Secret/gya-frontend-secrets
-    path: .data.DATABASE_URL
+  - object: Deployment/gya-frontend-api
+    path: .spec.template.spec.containers[api].env[DATABASE_URL].value
     kind: address
     basis: "each site keeps its own user data (plan section 1)"
     reason: >-
       Built from postgres.host, which values-test points at test's Postgres.
-      Compared for equality only; its value is never read by this test's
-      report.
+      From #7 on it is an env value whose password part is a $(VAR)
+      reference to the stored Secret, not the password. Compared for
+      equality only; its value is never read by this test's report.
+  - object: ConfigMap/gya-frontend-config
+    path: .data.RATE_LIMIT
+    kind: limit
+    basis: "ruling 2026-12-22, decision 3: test's daily limit stays as written in PR #15"
+    reason: >-
+      #15 gives test an anonymous total of 20 (10 a copy) so the acceptance
+      gate's 8 searches from one address are not refused part-way; live's
+      total is 10 (5 a copy). The signed-in limit renders equal.
   - object: Ingress/gya-frontend
     path: .spec.rules[0].host
     kind: ingress
@@ -133,6 +142,11 @@ differences:
     kind: ingress
     basis: "ruling 2026-12-22, decision 1: no tunnel for test"
     reason: The tunnel carries public traffic to live only.
+  - object: PodDisruptionBudget/gya-frontend-cloudflared
+    only_in: live
+    kind: ingress
+    basis: "ruling 2026-12-22, decision 1: no tunnel for test"
+    reason: The tunnel's disruption budget (#15) follows the tunnel.
   - object: Deployment/gya-frontend-api
     path: .spec.template.spec.containers[api].image
     kind: candidate
@@ -178,12 +192,3 @@ cluster:
       The render asks for 4Gi on both (values-frontend.yaml); test's running
       pod asks for 16Gi, the subchart default. Allowed until the next helm
       upgrade of gya-frontend-test renders 4Gi onto it.
-  - id: test-daily-limit
-    object: ConfigMap/gya-frontend-config
-    field: daily request limit
-    side: both
-    basis: "ruling 2026-12-22, decision 3: test's daily limit stays as written in PR #15"
-    reason: >-
-      Written into the render by #15 when it lands; until then the running
-      api's hand-set limit differs. Moves to `differences` with the path #15
-      renders.

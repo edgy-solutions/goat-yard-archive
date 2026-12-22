@@ -1,0 +1,87 @@
+# Release 0.4.0 rehearsal: every draft merged together (Lane A1, 2026-12-22)
+
+Ruling 2026-12-22b asks for all of release 0.4.0 as draft PRs, rehearsed
+together by helm template. This branch is that rehearsal. **It is not for
+merging.** It shows what the drafts make together, where they conflict, and
+what each one needs so that any merge order ends green.
+
+## What was merged
+
+Base: `origin/release-0.4.0` at a617c64. Merged in this order, with merge
+commits and no rebase:
+
+| PR | branch head | result |
+|---|---|---|
+| #28 release-0.4.0 takes release-0.3.5 | a852944 | clean |
+| #7 credentials only from stored Secrets | 2ca2117 | clean |
+| #9 ADR 0016 Weaviate two copies (doc) | 4bdb46f | clean |
+| #10 drop transformers-inference | 32f1987 | clean |
+| #15 API, pages, tunnel two copies | 052f85c | **conflict**, resolved here |
+| #4 LiteLLM two copies, pin health | 6cf411d | **conflict**, resolved here |
+| #20 anon key for structured answers | 420f120 | clean |
+| #29 keyed Langfuse user id | 9cc9db2 | clean |
+| #30 prod-report items | 3ea9192 | clean |
+| #31 tunnel token from a stored Secret | 372e871 | clean |
+| #32 Weaviate option 1 | 4aa0eb9 | clean |
+| #33 KJV Scripture marks | a450916 | clean |
+| #37 chart version 0.4.0 (carries #35, #36) | f267bde | clean |
+
+#15 and #4 were merged after the others, so their conflicts are resolved
+against the whole stack.
+
+## Conflicts and how they were resolved
+
+- **#15 × #7 and #31, values-frontend.yaml.** #15 removes the chart-wide
+  `&dmzNode` / `&dmzTol` anchors (ruling 20261220k), while #7's MinIO block and
+  #31's tunnel block still refer to them. Resolution: keep #7's
+  `minio.existingSecret` and #31's `cloudflared.tunnelToken`, and take #15's
+  explicit MinIO placement lines and its tunnel comment. No `*dmz` alias is
+  left.
+- **#15 × #29, values.yaml.** The two add neighbouring blocks under `api:`.
+  Both are kept: #29's `langfuseUserIdKey` and #15's `dailyLimits`.
+- **#15 × #7, then #4, test_image_helper.py.** The expected-object list keeps
+  #7's note that there is no `Secret/gya-frontend-minio`, #15's three PDBs and
+  #4's litellm PDB.
+
+## Integration findings (each one breaks only when two drafts meet)
+
+| id | drafts | what breaks | fix | where the fix belongs |
+|---|---|---|---|---|
+| R1 | #7 + #35 | #7 refuses to render without the stored-Secret names, so every parity render fails | the parity renders pass stand-in names, the same on both sites | #35 (done, d5148af) |
+| R2 | #7 + #35 | DATABASE_URL leaves the Secret and becomes an api env value whose password part is a `$(VAR)` reference; the declared entry goes STALE and the new path is UNDECLARED | move the `address` entry to the env path | list edit, applied by whichever of #7/#35 merges second |
+| R3 | #15 + #35 | test's anonymous daily limit now renders (RATE_LIMIT 10/day a copy on test against 5/day on live) | declare it as kind `limit` (decision 3) and drop the `cluster` placeholder that said it would move | list edit, applied by whichever of #15/#35 merges second |
+| R4 | #15 + #35 | #15's cloudflared PDB renders on live only | declare it `only_in: live`, kind `ingress` (decision 1) | as R3 |
+| R5 | #7 + #15, #29, #31, #32 | five chart tests render with no stored-Secret names and are refused | each test passes the stand-in names; before #7 they are unread | each test's own PR |
+| R6 | #7 + #29, #31 | #7's literal-credential scanner flags `secretKey: TUNNEL_TOKEN` and `secretKey: LANGFUSE_USER_ID_KEY`, which name a key inside a Secret | the scanner passes a `secretKey` that sits beside `existingSecret` and holds an env-style key name; langfuse.secretKey stays a credential slot; the planted fixture shows both directions | #7 |
+| R7 | #15 + #31 | #15's placement test turns the tunnel on from values.yaml, and #31 refuses it without the token Secret name | that one render passes the name | #15 |
+
+Also found during the rehearsal, in #35 alone: the half-promoted arm removed
+every entry on the api Deployment, so once R2 moves DATABASE_URL there, the arm
+fails for the wrong reason. It now removes only the api image entry (fixed in
+#35, d5148af, together with its cold review).
+
+## Results on the rehearsal tree (offline, network namespace with no route)
+
+- helm v3.22.2 lint: values-frontend, values-frontend + values-test, and
+  values-backend each give 0 failed.
+- helm template of the four releases as deployed, with stand-in Secret names:
+  all render. Without the names all four are refused by #7, as designed.
+- charts/: test_chart_credentials 17/17, test_daily_limits 7/7,
+  test_gyatest_parity 18/18, test_image_helper 36/36,
+  test_langfuse_user_id_key 9/9, test_public_placement 9/9,
+  test_tunnel_token_secret 14/14, test_weaviate_copies_chart 6/6,
+  test_weaviate_modules 8/8. mutate_d007_born_test: green 36/36, and all
+  10 mutations behaved as declared, with files restored.
+- backend/: all 22 test files pass. evals/test_accept_0_3_3.py: 66/66.
+- frontend/: searchRequest 9/9, visibleText 7/7, answerFootnotes 8/8,
+  highlightBoxes 10/10, viewerFocus 28/28.
+
+## Does NOT show
+
+- Anything about the cluster. The rehearsal is a render. Whether the stored
+  Secrets exist with the names an install will give is the operator's
+  install step and the parity script's check (P0-4).
+- That the images built from this tree behave as the tests say. No image was
+  built and nothing was deployed.
+- A merge order. Any order works once R5–R7 are in their own PRs. The list
+  edits R2–R4 are made by whichever PR of each pair merges second.

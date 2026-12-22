@@ -53,7 +53,7 @@ CANDIDATE_PATHS = {
     ("Deployment/gya-frontend-api", ".spec.template.spec.containers[api].image"),
     ("Deployment/gya-frontend-ui", ".spec.template.spec.containers[ui].image"),
 }
-KINDS = {"label", "address", "ingress", "candidate"}
+KINDS = {"label", "address", "ingress", "candidate", "limit"}
 
 # Files under backend/ (tests excluded) that read APP_ENV, which the list
 # declares a trace label only. A new reader must be justified again.
