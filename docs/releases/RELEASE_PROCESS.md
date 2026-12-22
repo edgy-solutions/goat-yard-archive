@@ -61,8 +61,19 @@ difference fails step 3.
 `UNRUN` with exit 2 is not a pass. It means a precondition (helm, the vendored
 subchart, PyYAML) is absent and nothing was checked.
 
-**4. Only now re-pin and write.** The chart subtree sha moves when the merge
-touches the chart, so every pin in the runbook is re-derived from the merged tree:
+**4. Only now re-pin and write.** First set `version:` in
+`charts/goat-yard-archive/Chart.yaml` to the release number (`X.Y.Z`; a
+release candidate carries its release's number, so 0.3.5-rc2 renders 0.3.5).
+Every first-party object's `helm.sh/chart` label then names the release it was
+rendered from, which is how the parity script tells which render a running
+object came from. The bump also moves `checksum/config` and `checksum/secret`
+on the api and ui pod templates (they hash the labelled ConfigMap and Secret),
+so those pods roll with the upgrade. A release rolls them anyway for its new
+digests; a values-only change does not move the version and does not roll
+them on this account.
+
+The chart subtree sha moves when the merge touches the chart, and this bump
+touches it, so every pin in the runbook is re-derived from the merged tree:
 
 ```sh
 git -C ~/git/goatyard-relXXX rev-parse release-X.Y.Z:charts/goat-yard-archive
