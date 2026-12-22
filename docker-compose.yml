@@ -34,7 +34,7 @@ services:
     restart: always
     environment:
       POSTGRES_USER: user
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in your shell or .env; there is no default}"
       POSTGRES_DB: vectors
     ports:
       - "5432:5432"
