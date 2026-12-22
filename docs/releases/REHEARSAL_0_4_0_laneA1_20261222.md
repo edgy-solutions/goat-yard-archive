@@ -49,7 +49,7 @@ against the whole stack.
 |---|---|---|---|---|
 | R1 | #7 + #35 | #7 refuses to render without the stored-Secret names, so every parity render fails | the parity renders pass stand-in names, the same on both sites | #35 (done, d5148af) |
 | R2 | #7 + #35 | DATABASE_URL leaves the Secret and becomes an api env value whose password part is a `$(VAR)` reference; the declared entry goes STALE and the new path is UNDECLARED | move the `address` entry to the env path | list edit, applied by whichever of #7/#35 merges second |
-| R3 | #15 + #35 | test's anonymous daily limit now renders (RATE_LIMIT 10/day a copy on test against 5/day on live) | declare it as kind `limit` (decision 3) and drop the `cluster` placeholder that said it would move | list edit, applied by whichever of #15/#35 merges second |
+| R3 | #15 + #35 | test's anonymous daily limit now renders (RATE_LIMIT per copy: 10/day on test, 5/day on live; with two copies each, 20/day and 10/day in all) | declare it as kind `limit` (decision 3) and drop the `cluster` placeholder that said it would move | list edit, applied by whichever of #15/#35 merges second |
 | R4 | #15 + #35 | #15's cloudflared PDB renders on live only | declare it `only_in: live`, kind `ingress` (decision 1) | as R3 |
 | R5 | #7 + #15, #29, #31, #32 | five chart tests render with no stored-Secret names and are refused | each test passes the stand-in names; before #7 they are unread | each test's own PR |
 | R6 | #7 + #29, #31 | #7's literal-credential scanner flags `secretKey: TUNNEL_TOKEN` and `secretKey: LANGFUSE_USER_ID_KEY`, which name a key inside a Secret | the scanner passes a `secretKey` that sits beside `existingSecret` and holds an env-style key name; langfuse.secretKey stays a credential slot; the planted fixture shows both directions | #7 |
@@ -75,6 +75,14 @@ fails for the wrong reason. It now removes only the api image entry (fixed in
 - backend/: all 22 test files pass. evals/test_accept_0_3_3.py: 66/66.
 - frontend/: searchRequest 9/9, visibleText 7/7, answerFootnotes 8/8,
   highlightBoxes 10/10, viewerFocus 28/28.
+
+## After the cold review
+
+docs/reviews/COLD_REVIEW_REHEARSAL_AND_PORTS_20261222.md records the review and what was done.
+- #35 at 018291e is merged here: a stand-in Secret name only where no values file names one, plus two new tests.
+  Parity is now 20/20, and the chart reads both stored-Secret keys.
+- #7 at a037ba4 is merged here: the secretKey exemption is an allow-list. Credentials 17/17.
+- The merge order is unverified beyond this one stack (the reviewer did not check it).
 
 ## Does NOT show
 
