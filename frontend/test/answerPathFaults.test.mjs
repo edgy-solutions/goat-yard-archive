@@ -110,6 +110,14 @@ test('PRECONDITION: App.tsx has the answer split and match regexes', () => {
     assert.ok(SPLIT_RE, 'split regex not found in App.tsx');
     assert.ok(MATCH_RE, 'match regex not found in App.tsx');
     assert.ok(APP.includes('hasMatch'), 'the hasMatch branch is gone');
+    // Cold review of 94a4783, I-4: readable() removes the same invisible characters as the backend half's _visible. The
+    // backend's range list (`_INVISIBLE_RANGES`) is read from its file; one character at each range's start and end is
+    // put between the letters of a phrase, and readable() must give the phrase back (it also checks an Mn and an Me mark).
+    const regBlock = readFileSync(here('../../backend/test_answer_path_faults.py'), 'utf8').match(/_INVISIBLE_RANGES = \[([\s\S]*?)\n\]/)?.[1];
+    const ranges = [...(regBlock ?? '').matchAll(/\(0x([0-9A-Fa-f]+), 0x([0-9A-Fa-f]+)\)/g)].map((m) => [parseInt(m[1], 16), parseInt(m[2], 16)]);
+    assert.ok(ranges.length >= 17, `the backend's _INVISIBLE_RANGES was not read (${ranges.length} ranges)`);
+    const sample = ranges.map(([a, z]) => String.fromCodePoint(a) + String.fromCodePoint(z)).join('') + '́⃝';
+    assert.equal(readable('Veri' + sample + 'fication'), 'Verification', 'readable() keeps an invisible character the backend removes');
 });
 // The reasoning panel's two regexes (App.tsx ~838-839), read whatever they are: a fix that widens them must
 // not trip a precondition (cold review of d587196, I3). Page F5 below judges them.
@@ -169,44 +177,126 @@ test('F1: bracketed words in a quoted Gill passage stay visible', () => {
 // character (\p{Cf}: zero-width, soft hyphen) removed, every space-like character one space; matched
 // case-insensitively with optional space between the words. For checking only. Stated limit: a look-alike letter
 // from another script (a Cyrillic "e") is NOT handled.
-const readable = (s) => s.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[\s\p{Z}]+/gu, ' ');
-const VF_RE = /verification\s*failed/i;
-const MISSING_RE = /missing\s*:/i;
-// What `search` gives SearchResponse after the failure block must be `answer` itself (cold review of d27c29c, I-2).
-// Read by text: the first `return SearchResponse(` after the block must hold `answer=answer` at its own bracket
-// depth, before its closing bracket. A write to `answer` before the block is not read (stated, N-3), and a name
-// bound in a branch is judged by the backend half.
-function responseProblem(lines, from) {
-    const code = lines.slice(from).join('\n');
-    const at = code.search(/\breturn\s+SearchResponse\s*\(/);
-    if (at < 0) return 'no return SearchResponse after the block';
-    const open = code.indexOf('(', at);
-    let depth = 0, piece = '', args = [], q = null;
-    for (let k = open; k < code.length; k++) {
+// Cold review of 94a4783, I-4: also removed are Mn/Me marks, every Default_Ignorable_Code_Point and the blank letters
+// (U+115F, U+1160, U+3164, U+FFA0, U+2800, U+17B4, U+17B5), so a combining grapheme joiner, a Hangul filler or a
+// braille blank cannot hide a phrase. The backend half removes the same set from its own range list; the first
+// PRECONDITION test holds the two to the same starts and ends. Stated: a look-alike letter from another script stays a
+// limit, and Node's and Python's Unicode tables may class a newly assigned character differently.
+const readable = (s) => s.normalize('NFKC')
+    .replace(/[\p{Cf}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}ᅟᅠㅤﾠ⠀឴឵]/gu, '')
+    .replace(/[\s\p{Z}]+/gu, ' ');
+// Word edges at both ends of each phrase (cold review of 94a4783, N-4).
+const VF_RE = /\bverification\s*failed\b/i;
+const MISSING_RE = /\bmissing\s*:/i;
+// ONE scanner for Python code in main.py (round 8, kept; cold review of 94a4783, I-6): the string and comment aware
+// walk that responseProblem used. It returns the code with the INSIDE of every Python string (single, double, or
+// triple quoted) and every `#` comment blanked, same length, newlines kept, so a search for `return SearchResponse(` or
+// an `if` finds code only (G3 a comment, G6 a commented return, G7 a string that holds a return). Stated: an f-string
+// whose replacement field reuses its own quote is not seen as one.
+function maskPy(code) {
+    const out = [];
+    let q = null;
+    const blank = (ch) => (ch === '\n' ? '\n' : ' ');
+    for (let k = 0; k < code.length; k++) {
         const c = code[k];
-        if (q) { piece += c; if (c === '\\') { piece += code[++k] ?? ''; } else if (c === q) q = null; continue; }
-        if (c === '#') { while (k < code.length && code[k] !== '\n') k++; continue; }
-        if (c === '"' || c === "'") { q = c; piece += c; continue; }
-        if ('([{'.includes(c)) { depth++; if (depth > 1) piece += c; continue; }
-        if (')]}'.includes(c)) { depth--; if (depth === 0) { args.push(piece); break; } piece += c; continue; }
-        if (c === ',' && depth === 1) { args.push(piece); piece = ''; continue; }
-        piece += c;
+        if (q) {
+            if (c === '\\') { out.push(' '); if (k + 1 < code.length) out.push(blank(code[++k])); continue; }
+            if (code.startsWith(q, k)) { out.push(q); k += q.length - 1; q = null; continue; }
+            if (c === '\n' && q.length === 1) { q = null; out.push('\n'); continue; }
+            out.push(blank(c));
+            continue;
+        }
+        if (c === '#') {
+            while (k < code.length && code[k] !== '\n') { out.push(' '); k++; }
+            if (k < code.length) out.push('\n');
+            continue;
+        }
+        if (c === '"' || c === "'") {
+            q = code.startsWith(c.repeat(3), k) ? c.repeat(3) : c;
+            out.push(q);
+            k += q.length - 1;
+            continue;
+        }
+        out.push(c);
     }
-    const lineNo = from + code.slice(0, at).split('\n').length;
-    if (args.some((a) => /^\s*answer\s*=\s*answer\s*$/.test(a))) return null;
-    const given = args.map((a) => a.trim()).find((a) => /^answer\s*=/.test(a));
-    return `main.py sends ${given ? given.replace(/^answer\s*=\s*/, '') : 'no answer='} at line ${lineNo}, not the answer the block fixes`;
+    return out.join('');
+}
+const MAIN_MASKED = maskPy(MAIN_PY);
+// What `search` gives SearchResponse after the failure block (cold review of d27c29c, I-2; 94a4783, I-5), by text,
+// over the masked code, in `search`'s own lines (a nested def's lines are skipped). EVERY `return` after the block is
+// read. `return SearchResponse(<args>)` with no `*` argument, no method chained on it, and the answer given as
+// `answer=` or first, is clean when that answer is the bare name `answer`, a FAULT when it is anything else; any other
+// return (a variable, `.model_copy(...)`, `**kwargs`, a bare `return`, another call), or none, is UNREADABLE. Both
+// fail the test (the page has no exit 2; the message says which). An unreadable return beside a fault reads as
+// unreadable, as in the backend half. A write to `answer` before the block is not read (stated, N-3), and a name bound
+// in a branch is judged by the backend half. Stated: `return (SearchResponse(...))` in brackets reads as unreadable.
+const BLOCK_RE = /^\s*if\b[^\n]*(["'])[^"'\n]*Verification Failed[^"'\n]*\1/;
+function responseProblem(lines, masked, from) {
+    let startAt = -1;
+    for (let i = from - 1; i >= 0 && startAt < 0; i--) if (/^(async\s+)?def\s+search\s*\(/.test(masked[i])) startAt = i;
+    if (startAt < 0) return { kind: 'unreadable', message: 'main.py has no `def search` this file can find; it cannot tell what answer is sent' };
+    let stopAt = lines.length;
+    for (let i = startAt + 1; i < lines.length; i++) if (/^\S/.test(masked[i])) { stopAt = i; break; }
+    const own = [];
+    let skipIndent = null;
+    for (let i = from; i < stopAt; i++) {
+        const ind = masked[i].match(/^\s*/)[0].length;
+        if (skipIndent !== null && (masked[i].trim() === '' || ind > skipIndent)) { own.push(' '.repeat(lines[i].length)); continue; }
+        skipIndent = null;
+        if (/^\s*(async\s+def|def|class)\b/.test(masked[i])) { skipIndent = ind; own.push(' '.repeat(lines[i].length)); continue; }
+        own.push(masked[i]);
+    }
+    const body = own.join('\n');
+    const orig = lines.slice(from, stopAt).join('\n');
+    const lineOf = (idx) => from + body.slice(0, idx).split('\n').length;
+    const rets = [...body.matchAll(/\breturn\b/g)];
+    if (!rets.length) return { kind: 'unreadable', message: `main.py has no return after the block (line ${from}); this file cannot tell what answer it sends` };
+    let fault = null;
+    for (const m of rets) {
+        let k = m.index + 6;
+        while (body[k] === ' ' || body[k] === '\t') k++;
+        const shown = (orig.slice(k).split('\n')[0] || 'nothing').trim().slice(0, 120) || 'nothing';
+        const unreadable = { kind: 'unreadable', message: `main.py returns ${shown} at line ${lineOf(m.index)}; this file cannot tell what answer it sends` };
+        const head = body.slice(k).match(/^(?:[A-Za-z_]\w*\s*\.\s*)*SearchResponse\s*\(/);
+        if (!head) return unreadable;
+        const open = k + head[0].length - 1;
+        let depth = 0, close = -1;
+        const args = [];
+        let start = open + 1;
+        for (let j = open; j < body.length; j++) {
+            const c = body[j];
+            if ('([{'.includes(c)) depth++;
+            else if (')]}'.includes(c)) { depth--; if (depth === 0) { args.push([start, j]); close = j; break; } }
+            else if (c === ',' && depth === 1) { args.push([start, j]); start = j + 1; }
+        }
+        if (close < 0 || /^[ \t]*(\\\n[ \t]*)?[.[(]/.test(body.slice(close + 1))) return unreadable;
+        const texts = args.map(([a, z]) => body.slice(a, z).trim()).filter((s) => s !== '');
+        if (texts.some((s) => s.startsWith('*'))) return unreadable;
+        const named = args.map(([a, z]) => [body.slice(a, z).trim(), orig.slice(a, z).trim()]).find(([b]) => /^answer\s*=(?!=)/.test(b));
+        const first = args.map(([a, z]) => [body.slice(a, z).trim(), orig.slice(a, z).trim()]).find(([b]) => b !== '');
+        const given = named ? [named[0].replace(/^answer\s*=\s*/, ''), named[1].replace(/^answer\s*=\s*/, '')]
+            : first && !/^[A-Za-z_]\w*\s*=(?!=)/.test(first[0]) ? first : null;
+        if (!given) return unreadable;
+        if (given[0] !== 'answer' && !fault) {
+            fault = { kind: 'fault', message: `main.py sends ${given[1]} at line ${lineOf(m.index)}, not the answer the block fixes` };
+        }
+    }
+    return fault;
 }
 test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\']"', (t) => {
     assert.ok(SPLIT_RE && MATCH_RE);
     const mainLines = MAIN_PY.split('\n');
-    const blockAt = mainLines.findIndex((l) => /^\s*if "Verification Failed:" in answer:/.test(l));
+    const maskedLines = MAIN_MASKED.split('\n');
+    // The block is the `if` line whose test holds "Verification Failed" in double or single quotes, with or without the
+    // colon (cold review of 94a4783, I-6). Stated (N-2): this half stops at the FIRST plain literal in the block, a
+    // later write or a literal under `if False:` is judged by the backend half, which runs the block.
+    const blockAt = mainLines.findIndex((l) => BLOCK_RE.test(l));
     if (blockAt >= 0) {
         let end = blockAt + 1;
         const ind0 = mainLines[blockAt].match(/^\s*/)[0].length;
         while (end < mainLines.length && (mainLines[end].trim() === '' || mainLines[end].match(/^\s*/)[0].length > ind0)) end++;
-        const wrong = responseProblem(mainLines, end);
-        assert.equal(wrong, null, String(wrong));
+        const wrong = responseProblem(mainLines, maskedLines, end);
+        assert.equal(wrong, null, wrong ? `${wrong.kind === 'unreadable' ? 'COULD NOT JUDGE: ' : ''}${wrong.message}` : '');
     }
     const evidence = [{ sentence_data: [{ sentence_id: 'NUMBERS_10_5_S01' }] }];
     const answer = "Verification Failed: Cited sources not found in context. Missing: ['[NUMBERS_11_5_S01]']";
@@ -235,7 +325,7 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
     }
     let replaced = null;
     const vf = MAIN_PY.split('\n');
-    const i = vf.findIndex((l) => /^\s*if "Verification Failed:" in answer:/.test(l));
+    const i = vf.findIndex((l) => BLOCK_RE.test(l));
     if (i >= 0) {
         const ind = vf[i].match(/^\s*/)[0].length;
         const open_ = (s, a, z) => s.split(a).length - s.split(z).length;

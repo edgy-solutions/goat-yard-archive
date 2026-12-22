@@ -25,6 +25,31 @@ every space-like character one space. The phrases are matched case-insensitively
 (`verification\\s*failed`, `missing\\s*:`, `ten\\s+inquiries`, `signing\\s+in`). Stated limit: a look-alike letter from
 another script (a Cyrillic "e" in "Verification") is NOT handled; nor is any text this file cannot read. The
 normalisation is for checking only: no text the code sends is changed.
+
+Cold review of 94a4783 (each item is cited again where it is coded):
+I-1. main.py's failure block, and the guard tests round it, run in a FORKED CHILD process. The child ends with
+os._exit(0) after writing ONE JSON result to a pipe; the parent never runs main.py's block itself. A child that ends
+any other way (SystemExit, os._exit, a signal, a crash, a timeout, a result that does not parse) is "could not run"
+(exit 2), and the message names how it ended (exit status or signal), never what it printed. The block's builtins are
+a COPY in which `exit`, `quit` and `__import__` raise the stand-in stop: an import inside the block cannot run here.
+I-2, N-3. main.py may set exception handlers only by the two forms this file counts. Any other route (a store to
+`.exception_handlers[...]`, a method call on it, an `exception_handlers=` keyword, a string `add_exception_handler`,
+`exception_handler` or `exception_handlers`, or a registration whose first argument is not a bare class name) makes the
+precondition fail: exit 2. N-3: a constructor-only registration (`FastAPI(..., exception_handlers={...})`) is a correct
+style change that exits 2, by design: the register cannot read it, and says so.
+I-3. A main.py function called in the 429 text is read only when its name is bound once (by its own def), the def has no
+decorator, and the name is bound nowhere inside the handler or the delegate being read; else it is unreadable, and
+F8 with an unreadable 429 text is a could-not-judge failure (exit 2), not a judged fault.
+I-4, N-4. `_visible` also removes every Mn/Me character, every Default_Ignorable_Code_Point and the blank letters
+(`_INVISIBLE_RANGES`), and the phrase regexes have word edges. A look-alike letter from another script stays a limit;
+so does a character that Python's and Node's Unicode tables class differently (the page half uses its own tables).
+I-5. After the block, EVERY `return` in `search`'s own body must be exactly `return SearchResponse(...)` with no `*` or
+`**` argument and no method chained on it. The answer given as the bare name `answer` is clean; given as anything else
+it is a judged fault (exit 1); any other return (a variable, `.model_copy(...)`, `**kwargs`, a bare `return`, another
+call), or none, is could-not-judge (exit 2). A clean return beside a non-clean one is not enough. A could-not return
+beside a judged-fault return reads as could-not (exit 2): the register is not sure what is sent.
+Stated limits kept: a write to `answer` before the block is not run (N-3 of d27c29c); a delegate read by F8 is read as
+its def (only a helper CALLED in the text gets the I-3 test).
 """
 import ast
 import os
@@ -64,20 +89,41 @@ pre_failures = []
 could_not_run = []   # failing checks whose failure is "this file could not run what it reads", not a judged fault
 
 
+# Characters that render blank or zero-width (cold review of 94a4783, I-4). Python has no Default_Ignorable_Code_Point
+# property, so the ranges are written out once here, from the Unicode list (DerivedCoreProperties), and the page half
+# is checked against THIS constant (answerPathFaults.test.mjs, first PRECONDITION). The last rows are the blank
+# LETTERS (category Lo, So or Mn that draw nothing): U+2800 braille blank, U+3164 and U+FFA0 Hangul fillers (NFKC
+# turns both into U+1160), U+17B4 and U+17B5 Khmer inherent vowels. Category Mn/Me are removed apart from this list.
+_INVISIBLE_RANGES = [
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+    (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+    (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+    (0x2800, 0x2800),
+]
+
+
+def _invisible(c):
+    o = ord(c)
+    return (unicodedata.category(c) in ("Cf", "Mn", "Me")
+            or any(a <= o <= z for a, z in _INVISIBLE_RANGES))
+
+
 def _visible(s):
-    """The text as a reader sees it, for checking only: NFKC, format characters (Cf) removed, every space-like
-    character (category Z*, or \\s) one space, runs collapsed. A look-alike letter from another script is not
-    handled (stated)."""
+    """The text as a reader sees it, for checking only: NFKC, then every format character (Cf), mark (Mn, Me),
+    default-ignorable character and blank letter removed (`_invisible`), every space-like character (category Z*, or
+    \\s) one space, runs collapsed. A look-alike letter from another script is not handled (stated)."""
     s = unicodedata.normalize("NFKC", s)
     s = "".join(" " if (unicodedata.category(c).startswith("Z") or c.isspace()) else c
-                for c in s if unicodedata.category(c) != "Cf")
+                for c in s if not _invisible(c))
     return re.sub(r"\s+", " ", s)
 
 
-_VF_RE = re.compile(r"verification\s*failed", re.I)
-_MISSING_RE = re.compile(r"missing\s*:", re.I)
-_TEN_RE = re.compile(r"ten\s+inquiries", re.I)
-_SIGNING_RE = re.compile(r"signing\s+in", re.I)
+# Word edges at the start and end of each phrase (cold review of 94a4783, N-4: "signing\s+in" matched "designing in").
+_VF_RE = re.compile(r"\bverification\s*failed\b", re.I)
+_MISSING_RE = re.compile(r"\bmissing\s*:", re.I)
+_TEN_RE = re.compile(r"\bten\s+inquiries\b", re.I)
+_SIGNING_RE = re.compile(r"\bsigning\s+in\b", re.I)
 
 
 def pre(name, ok, detail=""):
@@ -178,7 +224,8 @@ def _is_rle(n):
 
 
 _REGISTERED = []   # (name or source text of H, whether it is a function defined at module level)
-for _n in ast.walk(ast.parse(MAIN_SRC)):
+_REG_TREE = ast.parse(MAIN_SRC)
+for _n in ast.walk(_REG_TREE):
     if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr == "add_exception_handler":
         _kw = {k.arg: k.value for k in _n.keywords}
         _exc = _n.args[0] if _n.args else _kw.get("exc_class_or_status_code")
@@ -190,7 +237,72 @@ for _n in ast.walk(ast.parse(MAIN_SRC)):
         for _d in _n.decorator_list:
             if (isinstance(_d, ast.Call) and isinstance(_d.func, ast.Attribute) and _d.func.attr == "exception_handler"
                     and _d.args and _is_rle(_d.args[0])):
-                _REGISTERED.append((_n.name, _TOP_FNS.get(_n.name) is _n))
+                _REGISTERED.append((_n.name, _n in _REG_TREE.body))
+# Every OTHER way main.py can set an exception handler is a route this file does not read, so it exits 2 (cold review of
+# 94a4783, I-2: `app.exception_handlers[RateLimitExceeded] = old`, a getattr route, and a status-code registration
+# `add_exception_handler(429, old)` each put the old text back after the counted registration and passed F8).
+# N-3: a constructor-only registration (`FastAPI(..., exception_handlers={RateLimitExceeded: h})`) is a correct style
+# that exits 2 here, by design: this file reads the two counted forms only.
+_HANDLER_WORDS = ("add_exception_handler", "exception_handler", "exception_handlers")
+
+
+def _attr_named(n, name):
+    return isinstance(n, ast.Attribute) and n.attr == name
+
+
+def _assigned_at_top(tree):
+    """Names main.py binds by assignment outside def, class and lambda bodies (an alias such as `_E = RateLimitExceeded`)."""
+    out = set()
+
+    def walk(n):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            if not (isinstance(n, ast.AnnAssign) and n.value is None):
+                for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+                    out.update(x.id for x in ast.walk(t) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store))
+        for c in ast.iter_child_nodes(n):
+            walk(c)
+
+    for s in tree.body:
+        walk(s)
+    return out
+
+
+def _unread_routes(tree):
+    """[(what, line)] for each way main.py sets exception handlers that this file does not read."""
+    bound, found = _assigned_at_top(tree), []
+
+    def add(what, n):
+        found.append((what, n.lineno))
+
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            if (isinstance(n, ast.Subscript) and _attr_named(n.value, "exception_handlers")) or _attr_named(n, "exception_handlers"):
+                add("a store to .exception_handlers", n)
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in _HANDLER_WORDS:
+            add("the string %r (a getattr or setattr route)" % n.value, n)
+        if not isinstance(n, ast.Call):
+            continue
+        if isinstance(n.func, ast.Attribute) and _attr_named(n.func.value, "exception_handlers"):
+            add("a call of .exception_handlers.%s(...)" % n.func.attr, n)
+        if any(k.arg == "exception_handlers" for k in n.keywords):
+            add("an exception_handlers= keyword", n)
+        fname = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id if isinstance(n.func, ast.Name) else None
+        if fname in ("add_exception_handler", "exception_handler"):
+            first = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "exc_class_or_status_code"), None)
+            if first is None or not isinstance(first, (ast.Name, ast.Attribute)):
+                add("%s(%s, ...), whose first argument is not a bare class name" % (
+                    fname, ast.unparse(first) if first is not None else "nothing"), n)
+            elif isinstance(first, ast.Name) and first.id in bound:
+                add("%s(%s, ...), whose first argument is a name main.py assigns (an alias)" % (fname, first.id), n)
+    return sorted(set(found), key=lambda x: x[1])
+
+
+_ROUTES = _unread_routes(ast.parse(MAIN_SRC))
+pre("main.py sets exception handlers only by the two routes this file reads", not _ROUTES,
+    "main.py sets exception handlers by a route this file does not read: "
+    + "; ".join("%s, line %d" % r for r in _ROUTES[:3]) + (" (and %d more)" % (len(_ROUTES) - 3) if len(_ROUTES) > 3 else ""))
 pre("main.py registers exactly one handler for RateLimitExceeded", len(_REGISTERED) == 1,
     "main.py registers %d handlers for RateLimitExceeded: %s"
     % (len(_REGISTERED), ", ".join(h for h, _ in _REGISTERED) or "none"))
@@ -251,6 +363,11 @@ _SEARCH = [n for n in ast.parse(MAIN_SRC).body
            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "search"]
 pre("main.py has exactly one top-level function named search (F2's main.py route is read inside it)",
     len(_SEARCH) == 1, len(_SEARCH))
+# _visible removes one character of each invisible range, at its start and at its end (cold review of 94a4783, I-4);
+# the page half's readable() is held to the same list by its first PRECONDITION test.
+_SAMPLE_INVISIBLE = "".join(chr(a) + chr(z) for a, z in _INVISIBLE_RANGES) + "́⃝"
+pre("_visible removes the start and the end of every invisible range, and an Mn and an Me mark",
+    _visible("Veri" + _SAMPLE_INVISIBLE + "fication") == "Verification", repr(_visible("Veri" + _SAMPLE_INVISIBLE + "fication")))
 if pre_failures:
     print("PRECONDITION FAILED: %s. Exit 2; no fault check can be read." % ", ".join(pre_failures))
     sys.exit(2)
@@ -292,9 +409,16 @@ print("preconditions: all passed\n")
 # a write to `answer` BEFORE the block is not run: F2 starts from the bot's answer, so a correct fix placed before
 # the block reads as a fault (N-3); a failure block that cannot be run here, or judged, still prints FAIL with its
 # reason and ends the run with exit 2 (N-5); a look-alike letter from another script is not read as the phrase.
+# Cold review of 94a4783, I-1: the block and the guard tests run in a FORKED CHILD (`_in_child`), never in this process,
+# so a block that ends the process (`raise SystemExit(0)`, `exit()`, `__import__("os")._exit(0)`) cannot end the register
+# with a verdict. Inside the child, BaseException (SystemExit, KeyboardInterrupt) is a "could not run" result; `exit`,
+# `quit` and `__import__` are, in the block's own builtins COPY, the stand-in stop (an import inside the block cannot
+# run here). A child that ends without a complete result is "could not run" too, naming how it ended.
 import builtins as _builtins
 import json as _json
+import select as _select
 import signal as _signal
+import time as _time
 
 
 def _module_bindings(tree):
@@ -607,73 +731,183 @@ def _fill(g, node):
 def _response_problem(blocks):
     """What `search` hands SearchResponse as the answer, after the first failure block: each `return
     SearchResponse(...)` after it must give exactly the bare name `answer`, the variable the block fixes (cold review
-    of d27c29c, I-2: `answer=_raw_answer`, a copy made before the block, sent the old sentence). Else a reason."""
+    of d27c29c, I-2: `answer=_raw_answer`, a copy made before the block, sent the old sentence). Returns
+    (problem or None, could_not).
+
+    Cold review of 94a4783, I-5: EVERY `return` in `search`'s own body after the block is read, not only the ones that
+    look like `return SearchResponse(`. Each must be exactly `return SearchResponse(<args>)`, no `*` or `**` argument,
+    no method chained on it, the answer given as `answer=` or as the first positional argument. The bare name `answer`
+    is clean; any other answer expression is a judged fault (could_not False, today's message); any other return (a
+    variable, `.model_copy(...)`, `**kwargs`, a bare `return`, another call), or no return after the block, is
+    could-not-judge (could_not True): a clean return beside such a return is no longer enough. If one return is
+    judged a fault and another cannot be read, the result is could-not (the register is not sure what is sent)."""
     if not blocks:
-        return None
-    rets = sorted((n for n in _own_nodes(_SEARCH[0])
-                   if isinstance(n, ast.Return) and isinstance(n.value, ast.Call) and n.lineno > blocks[0].end_lineno
-                   and ((isinstance(n.value.func, ast.Name) and n.value.func.id == "SearchResponse")
-                        or (isinstance(n.value.func, ast.Attribute) and n.value.func.attr == "SearchResponse"))),
+        return None, False
+    end = blocks[0].end_lineno
+    rets = sorted((n for n in _own_nodes(_SEARCH[0]) if isinstance(n, ast.Return) and n.lineno > end),
                   key=lambda n: n.lineno)
     if not rets:
-        return "no return SearchResponse after the block"
+        return "main.py has no return after the block (line %d); this file cannot tell what answer it sends" % end, True
+    fault = None
     for r in rets:
-        kw = [k.value for k in r.value.keywords if k.arg == "answer"]
-        arg = kw[0] if kw else r.value.args[0] if r.value.args else None
-        if not (isinstance(arg, ast.Name) and arg.id == "answer"):
-            return "main.py sends %s at line %d, not the answer the block fixes" % (
-                ast.unparse(arg) if arg is not None else "no answer", r.lineno)
-    return None
+        arg = _response_answer_arg(r.value)
+        if arg is None:
+            return "main.py returns %s at line %d; this file cannot tell what answer it sends" % (
+                ast.unparse(r.value)[:120] if r.value is not None else "nothing", r.lineno), True
+        if fault is None and not (isinstance(arg, ast.Name) and arg.id == "answer"):
+            fault = "main.py sends %s at line %d, not the answer the block fixes" % (ast.unparse(arg), r.lineno)
+    return fault, False
+
+
+def _response_answer_arg(v):
+    """The answer argument of `v` when v is exactly `SearchResponse(...)` (a Name, or an attribute of plain names),
+    with no `*` or `**` argument and an answer given; None for anything else (cold review of 94a4783, I-5)."""
+    if not isinstance(v, ast.Call) or any(isinstance(a, ast.Starred) for a in v.args) or any(k.arg is None for k in v.keywords):
+        return None
+    f = v.func
+    if isinstance(f, ast.Attribute):
+        base = f.value
+        while isinstance(base, ast.Attribute):
+            base = base.value
+        if f.attr != "SearchResponse" or not isinstance(base, ast.Name):
+            return None
+    elif not (isinstance(f, ast.Name) and f.id == "SearchResponse"):
+        return None
+    kw = [k.value for k in v.keywords if k.arg == "answer"]
+    return kw[0] if kw else v.args[0] if v.args else None
+
+
+def _block_builtins():
+    """A COPY of the builtins for main.py's block in which `exit`, `quit` and `__import__` raise the stand-in stop (an
+    import inside the block cannot run here). The real builtins module is not touched (cold review of 94a4783, I-1)."""
+    def stop(what):
+        def f(*a, **k):
+            raise _StandInUsed("%s in main.py's block cannot run here (this file stands in for it)" % what)
+        return f
+
+    b = dict(vars(_builtins))
+    b["exit"], b["quit"], b["__import__"] = stop("exit()"), stop("quit()"), stop("an import")
+    return b
+
+
+def _in_child(work):
+    """Run work() in a forked child and return (its JSON-able result, None), or (None, why it could not run). The child
+    writes ONE JSON result to a pipe and ends with os._exit(0); anything that ends it otherwise (SystemExit, os._exit,
+    a signal, a crash, a timeout, a result that does not parse) is "could not run", named by how it ended (exit status
+    or signal), never by what it printed. The parent waits 10 s (the block's own timer is 5 s), then kills the child
+    (cold review of 94a4783, I-1)."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    rfd, wfd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(rfd)
+            try:
+                msg = {"done": True, "ok": True, "value": work()}
+            except BaseException as e:  # SystemExit and KeyboardInterrupt too: they are a result, not an exit
+                msg = {"done": True, "ok": False, "reason": "%s: %s" % (type(e).__name__, e)}
+            data = _json.dumps(msg).encode("utf-8")
+            while data:
+                data = data[os.write(wfd, data):]
+        except BaseException:
+            pass
+        finally:
+            os._exit(0)
+    os.close(wfd)
+    buf, deadline, overran = b"", _time.monotonic() + 10, False
+    while True:
+        left = deadline - _time.monotonic()
+        if left <= 0:
+            overran = True
+            break
+        if not _select.select([rfd], [], [], left)[0]:
+            continue
+        chunk = os.read(rfd, 65536)
+        if not chunk:
+            break
+        buf += chunk
+    os.close(rfd)
+    if overran:
+        os.kill(pid, _signal.SIGKILL)
+    status = os.waitpid(pid, 0)[1]
+    if os.WIFSIGNALED(status):
+        how = "was ended by signal %s%s" % (_signal.Signals(os.WTERMSIG(status)).name, " after it overran 10 s" if overran else "")
+    elif os.WIFEXITED(status):
+        how = "exited with status %d" % os.WEXITSTATUS(status)
+    else:
+        how = "ended in a way this file cannot name"
+    try:
+        msg = _json.loads(buf.decode("utf-8"))
+    except Exception:
+        msg = None
+    if not (isinstance(msg, dict) and msg.get("done") is True and "ok" in msg) or overran or how != "exited with status 0":
+        return None, "the child process that runs main.py's block %s without a complete result" % how
+    if not msg["ok"]:
+        return None, str(msg.get("reason"))
+    return msg.get("value"), None
 
 
 def _main_block_answer(sent):
     """What main.py's failure block(s) leave in `answer` when bot sends `sent`: (answer, problem or None, could_not).
     could_not is True when the problem is that this file could not run or judge the block (exit 2), False when it
     judged a fault (exit 1)."""
-    g = {"__builtins__": _builtins, "re": re, "json": _json, "_HandlerRan": _HandlerRan}
+    g = {"__builtins__": _block_builtins(), "re": re, "json": _json, "_HandlerRan": _HandlerRan}
     g.update(_MAIN_LITERALS)
     for x in _SEARCH_LOCALS:
         g.pop(x, None)
     g["answer"] = sent
     blocks = _failure_blocks()
-    wrong = _response_problem(blocks)
+    wrong, wrong_could_not = _response_problem(blocks)
     if wrong:
-        return None, wrong, False
+        return None, wrong, wrong_could_not
     later = _later_writes(blocks)
     if later:
         return None, ("main.py writes answer again at line(s) %s, after its failure block; this file runs only the "
                       "block, so what is sent cannot be judged here" % later), True
+    plan = []
     for blk in blocks:
         guards = _guards(blk)
         if guards == "skip":
             continue
         if isinstance(guards, str):
             return None, "main.py's block at line %d cannot be judged here: %s" % (blk.lineno, guards), True
+        plan.append((blk, guards))
+
+    def work():  # runs in the forked child only (cold review of 94a4783, I-1): the guard tests and the block
         old = _signal.signal(_signal.SIGALRM, _alarm)
-        _signal.setitimer(_signal.ITIMER_REAL, 5)
-        try:  # compile inside: an `await` in the block cannot compile outside its async def
-            runs = True
-            for test, must in guards:
-                _fill(g, test)
-                if bool(eval(compile(ast.Expression(body=test), "main.py", "eval"), g)) != must:
-                    runs = False
-                    break
-            if runs:
-                _fill(g, blk)
-                code = compile(ast.fix_missing_locations(ast.Module(body=[_no_swallow(blk)], type_ignores=[])),
-                               "main.py", "exec")
-                exec(code, g)
-        except (Exception, _StandInUsed, _BlockTimeout, _HandlerRan) as e:  # the block cannot run here: say so, never pass on it
-            return None, "main.py's block at line %d could not run here: %s: %s" % (blk.lineno, type(e).__name__, e), True
-        finally:
-            _signal.setitimer(_signal.ITIMER_REAL, 0)
-            _signal.signal(_signal.SIGALRM, old)
-    out = g.get("answer")
-    if type(out) is not str:  # not isinstance: a stand-in stops on that
-        return None, "main.py's block sets answer from something this file cannot run: %r" % (out,), True
-    if _OPAQUE_TEXT in out:
-        return None, "main.py's block builds answer from something this file cannot run (a stand-in reached the text)", True
-    return out, None, False
+        for blk, guards in plan:
+            _signal.setitimer(_signal.ITIMER_REAL, 5)
+            try:  # compile inside: an `await` in the block cannot compile outside its async def
+                runs = True
+                for test, must in guards:
+                    _fill(g, test)
+                    if bool(eval(compile(ast.Expression(body=test), "main.py", "eval"), g)) != must:
+                        runs = False
+                        break
+                if runs:
+                    _fill(g, blk)
+                    code = compile(ast.fix_missing_locations(ast.Module(body=[_no_swallow(blk)], type_ignores=[])),
+                                   "main.py", "exec")
+                    exec(code, g)
+            except BaseException as e:  # the block cannot run here: say so, never pass on it (SystemExit too)
+                return [None, "main.py's block at line %d could not run here: %s: %s" % (blk.lineno, type(e).__name__, e)]
+            finally:
+                _signal.setitimer(_signal.ITIMER_REAL, 0)
+        _signal.signal(_signal.SIGALRM, old)
+        out = g.get("answer")
+        if type(out) is not str:  # not isinstance: a stand-in stops on that
+            return [None, "main.py's block sets answer from something this file cannot run: %r" % (out,)]
+        if _OPAQUE_TEXT in out:
+            return [None, "main.py's block builds answer from something this file cannot run (a stand-in reached the text)"]
+        return [out, None]
+
+    got, why = _in_child(work)
+    if why:
+        return None, "main.py's block could not run here: %s" % why, True
+    if got[1]:
+        return None, got[1], True
+    return got[0], None, False
 
 
 MAIN_SENT, MAIN_PROBLEM, MAIN_COULD_NOT = _main_block_answer(p_f2.answer)
@@ -820,6 +1054,17 @@ FNS = [handler[0]] + [_TOP_FNS[_delegate(r).func.id] for r in ast.walk(handler[0
                       and isinstance(_delegate(r).func, ast.Name) and _delegate(r).func.id in _TOP_FNS
                       and _delegate(r).func.id != handler[0].name]
 fn = ast.Module(body=FNS, type_ignores=[])
+# The handler and each delegate are read by their def only when the def IS what the name is at run time (the I-3 rule
+# of the cold review of 94a4783, applied here too, Lane A1 round 10): not rebound at module level, no decorator other
+# than the one registration this file counts, and the delegate's name not bound inside the handler. Otherwise F8
+# could not judge (exit 2), even when the def it would read looks fixed.
+def _def_unsure(f, is_handler):
+    decos = [d for d in f.decorator_list
+             if not (is_handler and isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
+                     and d.func.attr == "exception_handler" and d.args and _is_rle(d.args[0]))]
+    return (f.name in _MAIN_REBOUND or bool(decos)
+            or (not is_handler and _binds_name(handler[0], f.name)))
+
 
 
 def _names(node):
@@ -950,6 +1195,25 @@ def _text_of(e, top=False):
 _HELPERS_OPEN = []
 
 
+def _binds_name(fn, name):
+    """True when `name` is bound anywhere inside fn (nested scopes included): assignment, def, class, lambda or def
+    parameter, import, for/with/except target, walrus, global/nonlocal, match capture."""
+    for x in ast.walk(fn):
+        if isinstance(x, ast.Name) and isinstance(x.ctx, (ast.Store, ast.Del)) and x.id == name:
+            return True
+        if isinstance(x, ast.arg) and x.arg == name:
+            return True
+        if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and x is not fn and x.name == name:
+            return True
+        if isinstance(x, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name.split(".")[0]) == name for a in x.names):
+            return True
+        if (isinstance(x, ast.ExceptHandler) and x.name == name) or (isinstance(x, (ast.Global, ast.Nonlocal)) and name in x.names):
+            return True
+        if (isinstance(x, (ast.MatchAs, ast.MatchStar)) and x.name == name) or (isinstance(x, ast.MatchMapping) and x.rest == name):
+            return True
+    return False
+
+
 def _helper_text(call):
     """The text a call to a main.py function puts in the response: the texts of its returns, its parameters bound by
     this call as for a delegate (a literal is the text, context is context, anything else is unreadable). None when
@@ -957,6 +1221,11 @@ def _helper_text(call):
     global SUBST, UNREAD, ctx
     f = _TOP_FNS[call.func.id]
     if f.name in _HELPERS_OPEN or len(_HELPERS_OPEN) >= 4:
+        return None
+    # Read the def only when it IS what the name is at run time (cold review of 94a4783, I-3): the name is bound once,
+    # by its own def (not in `_rebound`), the def has no decorator, and the name is bound nowhere inside the handler
+    # or the delegate being read (a local def, lambda, assignment, import, loop or with target, walrus, parameter).
+    if f.name in _MAIN_REBOUND or f.decorator_list or any(_binds_name(x, f.name) for x in FNS):
         return None
     ps = _params(f)
     bind = {nm: d for nm, d in ps}
@@ -1047,11 +1316,19 @@ branched = any(isinstance(n, ast.If) and (_names(n.test) & ctx)
                for n in ast.walk(fn))
 uses_context = composed or branched
 names = sorted(ctx & set().union(*[_names(n) for n in ast.walk(fn)]))
+# A 429 text this file could not read is a could-not-judge failure (exit 2), not a judged fault (cold review of
+# 94a4783, I-3): a text read as unreadable may be the new one. A text it read keeps today's judged verdict.
+_DEFS_UNSURE = sorted({f.name for i, f in enumerate(FNS) if _def_unsure(f, i == 0)})
+_F8_OK = (uses_context or reworded) and not _DEFS_UNSURE
 check("F8: the 429 text varies with who was limited or the configured limit, or does not say "
       "'signing in' and 'ten inquiries' to everyone",
-      uses_context or reworded,
-      "composed=%s branched=%s 429 text read=%s (returns: %d) context names in handler: %s"
-      % (composed, branched, text_read, len(rets_429), names))
+      _F8_OK,
+      ("read by a def that may not be what runs (rebound, decorated or bound in the handler): %s; "
+       % ", ".join(_DEFS_UNSURE) if _DEFS_UNSURE else "")
+      + ("" if text_read or _F8_OK else "the 429 text could not be read here; ")
+      + "composed=%s branched=%s 429 text read=%s (returns: %d) context names in handler: %s"
+      % (composed, branched, text_read, len(rets_429), names),
+      could_not=not _F8_OK and (not text_read or bool(_DEFS_UNSURE)))
 
 # ----------------------------------------------------------------------------------------------
 EXPECTED_CHECKS = 12
