@@ -75,12 +75,18 @@ const BADGE_ORDER_NEW = ['{(response.evidence?.length ?? 0) === 0 ? (', 'No Pass
 // `//` line comments too (cold review of a2ff9a1, I-3: a badge order in a `//` comment passed). Only a `//`
 // at a line start or after whitespace is a comment here, so `https://` and `\/\/` in a regex are kept.
 // A `//` line comment is cut where it is not after a `:` (`https://` is kept) and not inside a double-quoted
-// string or attribute on its line (an even count of `"` before it; cold review of a81dc2e, N-4). Stated: a `//`
-// inside a single-quoted or template string is still cut; JSX text holds apostrophes, so `'` is not counted.
+// string or attribute on its line (an even count of `"` before it; cold review of a81dc2e, N-4).
+// Quoted spans on the line are masked first: a double-quoted or template string, and a single-quoted string in a
+// code position (after `=`, `(`, `,`, `:`, `[`, `?`, `{`, `return`), so `const q = '"'; // ...` is cut at its
+// comment (cold review of 3803d8e, N-7). JSX text holds apostrophes, so a `'` after a letter is not a quote.
+// Stated: a `//` inside a single-quoted string elsewhere, or a template string over several lines, is still cut.
+const maskQuoted = (l) => l.replace(/"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g, (m) => '"' + '_'.repeat(m.length - 2) + '"')
+    .replace(/((?:^|[=(,:[?{]|\breturn)\s*)'(?:[^'\\]|\\.)*'/g, (m, pre) => pre + "'" + '_'.repeat(m.length - pre.length - 2) + "'");
 const stripSlashComments = (s) => s.split('\n').map((l) => {
-    for (let k = l.indexOf('//'); k >= 0; k = l.indexOf('//', k + 1)) {
-        if (l[k - 1] === ':') continue;
-        if ((l.slice(0, k).match(/"/g) || []).length % 2 === 0) return l.slice(0, k);
+    const m = maskQuoted(l);
+    for (let k = m.indexOf('//'); k >= 0; k = m.indexOf('//', k + 1)) {
+        if (m[k - 1] === ':') continue;
+        if ((m.slice(0, k).match(/"/g) || []).length % 2 === 0) return l.slice(0, k);
     }
     return l;
 }).join('\n');
@@ -191,6 +197,10 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
     if (i >= 0) {
         const ind = vf[i].match(/^\s*/)[0].length;
         const open_ = (s, a, z) => s.split(a).length - s.split(z).length;
+        // A line's code without its Python strings and `#` comment: a `#` or a bracket inside a string is not code
+        // (cold review of 3803d8e, N-5: `print("FAILED #1 (%s)" % answer)` left a `(` open and failed a right fix).
+        // Stated: a triple-quoted string over several lines is not seen as a string.
+        const pyCode = (l) => l.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/#.*$/, '');
         let depth = 0;  // brackets left open by the block's earlier lines: a call over several lines (a81dc2e, N-1)
         for (let j = i + 1; j < vf.length; j++) {
             if (vf[j].trim() === '') continue;
@@ -199,7 +209,7 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
             // evaluated by the page: the backend half RUNS main.py's block and judges what it leaves (cold review
             // of a2ff9a1, I-6). Stated: this half alone then passes, with a diagnostic; read the two together.
             const lit = vf[j].match(/^\s*answer\s*(?::\s*[\w.]+\s*)?=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*(#.*)?$/);
-            if (lit) {
+            if (lit && depth === 0) {  // inside an open bracket it is a keyword argument (3803d8e, N-6)
                 replaced = lit[1].slice(1, -1);
                 break;
             }
@@ -207,10 +217,10 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
             // are not assignments that replace the text.
             // A `=` inside an open bracket is a keyword argument (`log_it(x, answer=answer)`), not an assignment
             // (cold review of 7a671bf, N-3).
-            const lhs = vf[j].match(/^([^=#]*?)(?<![=!<>+\-*/%&|^:])=(?!=)/)?.[1];
+            const lhs = pyCode(vf[j]).match(/^([^=#]*?)(?<![=!<>+\-*/%&|^:])=(?!=)/)?.[1];
             const opens = (s) => open_(s, '(', ')') + open_(s, '[', ']') + open_(s, '{', '}');
             const inBracket = lhs !== undefined && depth + opens(lhs) > 0;
-            depth += opens(vf[j].replace(/#.*$/, ''));
+            depth += opens(pyCode(vf[j]));
             if (lhs !== undefined && !inBracket && /\banswer\b/.test(lhs)) {
                 t.diagnostic(`main.py line ${j + 1} assigns answer from an expression the page cannot evaluate; the backend half runs the block`);
                 return;
