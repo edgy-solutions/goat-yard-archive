@@ -397,7 +397,9 @@ def _builtin_exception_class(name):
 
 def _module_scope(tree):
     """Every node main.py runs at module level: all of it except the bodies of defs, lambdas and classes (their
-    decorators, defaults and bases are module level). Round 14 (cold review of 5aa4b1d, AH-1, AH-3)."""
+    decorators, defaults, parameter and return annotations and bases are module level). Round 14 (cold review of
+    5aa4b1d, AH-1, AH-3); parameter annotations, round 15 (AJ-4). Under `from __future__ import annotations` an
+    annotation does not run; it is still read (the safe direction)."""
     out, todo = [], list(tree.body)
     while todo:
         n = todo.pop()
@@ -406,6 +408,9 @@ def _module_scope(tree):
             todo.extend(n.decorator_list + n.args.defaults + [x for x in n.args.kw_defaults if x is not None])
             if n.returns is not None:
                 todo.append(n.returns)
+            a = n.args   # round 15 (cold review of f3b809c, AJ-4): parameter annotations run when the def does
+            todo.extend(x.annotation for x in a.posonlyargs + a.args + a.kwonlyargs + [a.vararg, a.kwarg]
+                        if x is not None and x.annotation is not None)
         elif isinstance(n, ast.Lambda):
             todo.extend(n.args.defaults + [x for x in n.args.kw_defaults if x is not None])
         elif isinstance(n, ast.ClassDef):
@@ -452,13 +457,17 @@ def _checked_strings(tree):
     return out
 
 
-def _class_root_unsafe(tree, root):
-    """Why a registration's class root may not be the class at run time (round 14, AH-3), or None."""
+def _class_root_unsafe(tree, root, cls=None):
+    """Why a registration's class root may not be the class at run time (round 14, AH-3), or None. `cls` is the
+    class name of a dotted registration `root.sub.Cls`: a store of an attribute named Cls through any alias of
+    the module (`_e = slowapi.errors; _e.Cls = X`) swaps the class too (round 15, cold review of f3b809c, AJ-3)."""
     roots, attrs, _ = _stores(tree)
     if root in roots:
         return "main.py stores to or deletes an attribute or item of %s" % root
     if root in attrs:
         return "main.py stores an attribute named %s" % root
+    if cls is not None and cls in attrs:
+        return "main.py stores an attribute named %s (round 15, AJ-3)" % cls
     if set(_all_bindings(tree).get(root, [])) != {"import"} and any(s == root for s, _n in _checked_strings(tree)):
         return "main.py names %s in a string" % root   # a plain-import root: see the module-object routes (14b)
     mod = _module_scope(tree)
@@ -466,6 +475,29 @@ def _class_root_unsafe(tree, root):
                                                                     for a in n.names) for n in mod):
         return "%s is not imported at module level (an import only inside a function fails when main.py loads)" % root
     return None
+
+
+def _extra_binding_line(tree, name):
+    """The first line that binds `name` other than by a plain `from M import name` (else the second such import):
+    the line to name when a name is bound other than once (round 15, cold review of f3b809c, AJ-5)."""
+    plain, extra = [], []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom):
+            for a in n.names:
+                if (a.asname or a.name) == name:
+                    (extra if a.asname else plain).append(n.lineno)
+        elif isinstance(n, ast.Import):
+            if any((a.asname or a.name.split(".")[0]) == name for a in n.names):
+                extra.append(n.lineno)
+        elif ((isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, (ast.Store, ast.Del)))
+              or (isinstance(n, ast.arg) and n.arg == name)
+              or (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name)
+              or (isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name == name)
+              or (isinstance(n, ast.MatchMapping) and n.rest == name)
+              or (isinstance(n, (ast.Global, ast.Nonlocal)) and name in n.names)):
+            extra.append(n.lineno)
+    lines = sorted(extra) or sorted(plain)[1:] or sorted(plain) or [1]
+    return lines[0]
 
 
 def _unread_routes(tree):
@@ -496,7 +528,7 @@ def _unread_routes(tree):
                         (k.value for k in d.keywords if k.arg == "exc_class_or_status_code"), None)
     if binds.get("RateLimitExceeded") not in (None, ["from"]):
         found.append(("RateLimitExceeded bound other than once by `from M import RateLimitExceeded` (an alias, a "
-                      "second binding or an assignment)", 1))
+                      "second binding or an assignment)", _extra_binding_line(tree, "RateLimitExceeded")))
     for n in ast.walk(tree):
         if isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names):
             add("a star import (`from %s import *`), which can rebind any name" % (n.module or "."), n)
@@ -556,9 +588,9 @@ def _unread_routes(tree):
             elif not (_CLASS_SHAPED.fullmatch(parts[-1]) and all(_MODULE_SHAPED.fullmatch(x) for x in parts[:-1])):
                 add("a registration whose first argument %s is not shaped module.Class; it may be a status code such "
                     "as 429 (round 12, cold review of a9b43cd, I-2)" % ast.unparse(first), node)
-            elif _class_root_unsafe(tree, root.id):
+            elif _class_root_unsafe(tree, root.id, parts[-1]):
                 add("a registration whose first argument %s may not be the class at run time: %s (round 14, AH-3)"
-                    % (ast.unparse(first), _class_root_unsafe(tree, root.id)), node)
+                    % (ast.unparse(first), _class_root_unsafe(tree, root.id, parts[-1])), node)
         else:
             add("a registration whose first argument (%s) is not a bare class name" % ast.unparse(first), node)
     return sorted(set(found), key=lambda x: x[1])
@@ -1392,6 +1424,34 @@ _MODULE_ROUTES = ("importlib", "gc", "inspect", "ctypes", "unittest", "mock")
 _DYNAMIC_STRINGS = frozenset(_DYNAMIC_CALLS + _DUNDER_ROUTES + _FRAME_ROUTES + ("builtins", "locals"))
 
 
+def _read_attr_names(tree):
+    """Names whose store on ANY object this file treats as unsure (round 15, AJ-1, AJ-2): every name in
+    _MAIN_LITERALS (main.py's literals, the siblings it imports and names taken from them), every non-dunder
+    attribute of such a sibling, every name main.py binds by an import, and every class main.py defines."""
+    out = set(_MAIN_LITERALS)
+    for v in _MAIN_LITERALS.values():
+        if isinstance(v, (_Module, type(sys))):
+            out.update(k for k in vars(v) if not k.startswith("__"))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom):
+            out.update(a.asname or a.name for a in n.names if a.name != "*")
+        elif isinstance(n, ast.Import):
+            out.update(a.asname or a.name.split(".")[0] for a in n.names)
+        elif isinstance(n, ast.ClassDef):
+            out.add(n.name)
+    return out
+
+
+def _module_object_shaped(v, imported):
+    """True when a store's object could be a module: a bare name (any alias), or a chain of attributes whose root
+    is a name bound by any import, `as` or not (`backend.main`). Round 15, AJ-1."""
+    if isinstance(v, ast.Name):
+        return True
+    while isinstance(v, ast.Attribute):
+        v = v.value
+    return isinstance(v, ast.Name) and v.id in imported
+
+
 def _dynamic_scan(tree):
     """(names stored to / deleted / setattr'd, list of dynamic routes found) in main.py's whole tree. A dynamic route
     is a dynamic name, an attribute of one or of a function's or module's inside, an import of builtins or of a
@@ -1415,6 +1475,23 @@ def _dynamic_scan(tree):
     roots, _attrs, via_call = _stores(tree)
     for r in sorted(roots & sib):
         dyn.append("a store on " + r)   # AH-2: the register reads that module's literals from its source
+    # Round 15 (cold review of f3b809c, AJ-1, AJ-2): a module object has many spellings (`import backend.main as
+    # m`, `from backend import main`, `import __main__`, an alias or loop variable over a sibling), so a store is
+    # judged by the NAME it stores. (a) At any depth: a name whose value this file reads (main.py's literals, a
+    # sibling module or a name taken from one, any attribute of such a module), a name main.py imports, a class
+    # main.py defines. (b) Any other module-level name of main.py, when the store's object is a bare name or a
+    # chain from an imported name: `app.state.limiter = limiter` stores into app.state and stays read.
+    read_names = _read_attr_names(tree)
+    imported = {a.asname or (a.name if isinstance(n, ast.ImportFrom) else a.name.split(".")[0])
+                for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    module_all = set(_module_bindings(tree)[0])
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            if n.attr in read_names:
+                dyn.append("a store to an attribute named %s, a name this file reads or main.py imports" % n.attr)
+            elif n.attr in module_all and _module_object_shaped(n.value, imported):
+                dyn.append("a store to an attribute named %s, a module-level name of main.py, on a name or an "
+                           "imported chain" % n.attr)
     if via_call:
         dyn.append("a store through a call")   # AH-2: an object the register cannot name
     for s, _n in _checked_strings(tree):
