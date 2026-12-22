@@ -1,4 +1,13 @@
 {{- if .Values.cloudflared.enabled -}}
+{{- /* The tunnel token is read from a Secret the operator creates (0.4.0). The chart
+     never holds it: a token passed as a value would be stored in the release history
+     and printed by `helm get values`. The message below never echoes the value. */}}
+{{- if .Values.cloudflared.token }}
+{{- fail "cloudflared.token is no longer read: put the tunnel token in a Secret and name it in cloudflared.tunnelToken.existingSecret" }}
+{{- end }}
+{{- $tok := .Values.cloudflared.tunnelToken | default dict }}
+{{- $secret := required "cloudflared.tunnelToken.existingSecret must name the Secret that holds the tunnel token" $tok.existingSecret }}
+{{- $key := required "cloudflared.tunnelToken.secretKey must be set" $tok.secretKey }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -28,7 +37,14 @@ spec:
             - tunnel
             - --no-autoupdate
             - run
-            - --token={{ .Values.cloudflared.token }}
+          env:
+            # cloudflared reads TUNNEL_TOKEN for `tunnel run`. Not optional: a missing
+            # Secret or key stops the pod rather than starting a tunnel without a token.
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ $key | quote }}
           resources:
             requests:
               cpu: 10m
