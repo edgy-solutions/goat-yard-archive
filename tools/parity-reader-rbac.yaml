@@ -9,8 +9,9 @@
 # and grants nothing else: no list, no pods, no replicasets, no secrets, no
 # wildcard, no pods/log, no exec. The names are the live read list of the
 # script (tools/parity_test_live.py); tools/test_parity_test_live.py checks
-# that they are equal. When the chart renders a new Deployment, ConfigMap or
-# Service on live, add its name here.
+# that they match. The script reads only names that are in BOTH its render and
+# this file (an object the render has but this file lacks is printed as
+# UNREAD-BY-DESIGN, letter R), so this file caps what can ever be read.
 #
 # Objects in which a credential sits in plain view are left out on purpose:
 # the tunnel Deployment (token in its args), litellm and the backend Postgres
@@ -21,6 +22,12 @@
 #
 # Chris names the identity: replace gya-parity-reader-REPLACE-ME in both
 # bindings before applying.
+#
+# This is the conservative list, safe on BOTH chart shapes: the one where the
+# backend Postgres Deployment carries an inline password and the one where it
+# takes it from a stored Secret. It has no Postgres Deployment. Widening it
+# is Chris's decision, after live runs a chart where the object carries no
+# plain credential.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

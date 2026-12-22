@@ -51,7 +51,34 @@ LIVE_CTX, TEST_CTX = "ctx-live-x", "ctx-test-y"
 # fixtures
 
 _RENDERS = {}
-_PROBE = {"tunnel_token_rendered": False}
+_PROBE = {"tunnel_token_rendered": False, "tunnel_ref_rendered": False}
+
+
+def _shape():
+    """"old" (inline Postgres password and tunnel --token) or "secretref" (both from
+    stored Secrets), read from values.yaml. Exactly one shape, or the test fails."""
+    with open(os.path.join(CHART._CHART, "values.yaml"), encoding="utf-8") as f:
+        v = yaml.safe_load(f)
+    pg = "existingSecret" in ((v.get("postgres") or {}).get("auth") or {})
+    tt = "existingSecret" in ((v.get("cloudflared") or {}).get("tunnelToken") or {})
+    assert pg == tt, "mixed shape: postgres.auth.existingSecret=%s tunnelToken.existingSecret=%s" % (pg, tt)
+    return "secretref" if pg else "old"
+
+
+_CM = ["ConfigMap/gya-frontend-config", "ConfigMap/gya-backend-config"]
+_OLD_LIVE = {"ConfigMap/gya-frontend-config": "AB", "ConfigMap/gya-backend-config": "AB",
+             "Deployment/gya-frontend-cloudflared": "ABN", "Deployment/litellm": "AB",
+             "Deployment/gya-backend-postgres": "AB"}
+_NEW_LIVE = {"ConfigMap/gya-frontend-config": "AB", "ConfigMap/gya-backend-config": "AB",
+             "Deployment/gya-frontend-cloudflared": "N", "Deployment/litellm": "AB",
+             "Deployment/gya-backend-postgres": "B"}
+
+
+def expected_unread(site):
+    live = _OLD_LIVE if _shape() == "old" else _NEW_LIVE
+    if site == "test":
+        return {k: v for k, v in live.items() if "cloudflared" not in k}
+    return dict(live)
 
 
 _CRED = re.compile(r"(PASS|SECRET|TOKEN|KEY|CREDENTIAL)", re.I)
@@ -80,8 +107,11 @@ def _renders():
             for release, ns, values in rel:
                 for d in CHART._render_one(release, ns, values):
                     if _is_tunnel(d):
-                        if "--token" in json.dumps(d):
+                        dumped = json.dumps(d)
+                        if "--token" in dumped:
                             _PROBE["tunnel_token_rendered"] = True
+                        if "TUNNEL_TOKEN" in dumped and "secretKeyRef" in dumped and "--token" not in dumped:
+                            _PROBE["tunnel_ref_rendered"] = True
                         continue
                     by_ns.setdefault(ns, []).append(d)
             _RENDERS[site] = by_ns
@@ -167,6 +197,12 @@ if mode == "forbid":
 if mode == "garbage":
     print("{not json PAYLOADLEAK-garbage")
     sys.exit(0)
+if mode == "leak":
+    sys.stderr.write("error: exec plugin: token=PLANTEDTOKEN123 rejected\\n")
+    sys.exit(1)
+if mode == "hang":
+    import time
+    time.sleep(4)
 site = "test" if ns == "gya-test" else "live"
 base = os.path.join(os.environ["FAKE_DIR"], site, ns, res, name)
 if os.path.exists(base + ".forbidden"):
@@ -202,12 +238,12 @@ def fake_kubectl(mode="serve", fixture_dir=None):
                     os.environ[k_] = v
 
 
-def served_run(mode="serve", edit=None, **kw):
+def served_run(mode="serve", edit=None, extra=(), **kw):
     """main() through the real fetch path, against a fake kubectl."""
     with tempfile.TemporaryDirectory() as fx:
         write_fixture(fx, edit, **kw)
         with fake_kubectl(mode, fx) as log:
-            res = run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX])
+            res = run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX] + list(extra))
             argvs = []
             if os.path.exists(log):
                 with open(log, encoding="utf-8") as f:
@@ -230,6 +266,12 @@ def line_with(out, text):
 # --------------------------------------------------------------------------
 # tests
 
+# the spec's entries differ by shape (the stack drops the daily-limit entry and
+# renumbers the declared ones), so each shape's own statuses are written out
+SHAPE_STATUSES = {"old": ["declared:candidate#8", "declared:candidate#9", "UNCHECKABLE:test-daily-limit"],
+                  "secretref": ["declared:address#5", "declared:candidate#10", "declared:candidate#11"]}
+
+
 def test_a_committed_state_is_level_apart_from_the_cluster_entries():
     """The committed render of both sites, served as a cluster, is level: every
     field difference is declared (the tunnel is not read). The run still exits 1, and only for the
@@ -241,12 +283,11 @@ def test_a_committed_state_is_level_apart_from_the_cluster_entries():
     assert err == "", err
     assert code == 1, (code, out)
     got = [s for s in statuses(out) if not s.startswith("same-after-normalize")]
-    assert got == sorted([
-        "declared:candidate#8", "declared:candidate#9", "UNREAD-BY-DESIGN",
-        "UNCHECKABLE:test-secret-extra-langfuse-public-key",
-        "UNCHECKABLE:test-secret-extra-slack-bot-token",
-        "UNCHECKABLE:test-daily-limit",
-        "STALE:test-minio-memory-request"]), got
+    want = ["UNREAD-BY-DESIGN",
+            "UNCHECKABLE:test-secret-extra-langfuse-public-key",
+            "UNCHECKABLE:test-secret-extra-slack-bot-token",
+            "STALE:test-minio-memory-request"] + SHAPE_STATUSES[_shape()]
+    assert got == sorted(want), got
     assert "undeclared=0" in out and "drift=0" in out and "missing=0" in out and "unread=9" in out, out
     # the ConfigMap that holds the declared label and address entries is unread
     # (both detectors fire), so those entries are not checked in this run
@@ -372,7 +413,8 @@ def test_f_the_argv_builder_refuses_secrets_cloudflared_and_unknown_resources():
 def test_g_a_kubectl_failure_exits_2_naming_the_resource_not_the_payload():
     code, out, err, _ = served_run("forbid")
     assert code == 2, (code, out, err)
-    assert "live/gya-backend/services/" in err and "SNTL-ff" in err, err
+    assert "live/gya-backend/services/" in err and "Forbidden" in err and "exit 1" in err, err
+    assert "SNTL-ff" not in out + err, "kubectl's own text was printed"
     assert "SECONDLINE" not in out + err and "PAYLOADLEAK" not in out + err, (out, err)
     assert "DIFFERENCES" not in out, "a fault printed a table"
     code, out, err, _ = served_run("garbage")
@@ -459,8 +501,13 @@ def test_k_a_spec_that_does_not_load_exits_2():
 
 
 def test_l_no_read_list_entry_names_cloudflared_or_a_secret_and_no_fixture_holds_a_token():
-    assert _renders() and _PROBE["tunnel_token_rendered"], \
-        "the probe cannot see: the render carries no --token for the exclusion to hide"
+    assert _renders()
+    if _shape() == "old":
+        assert _PROBE["tunnel_token_rendered"], \
+            "the probe cannot see: the render carries no --token for the exclusion to hide"
+    else:
+        assert _PROBE["tunnel_ref_rendered"] and not _PROBE["tunnel_token_rendered"], \
+            "the probe cannot see: the render must carry a TUNNEL_TOKEN secretKeyRef and no --token"
     for site in ("live", "test"):
         names, unread, _ = P.read_plan(CHART, site)
         flat = [(ns, r, n) for ns, per in names.items() for r, lst in per.items() for n in lst]
@@ -468,7 +515,7 @@ def test_l_no_read_list_entry_names_cloudflared_or_a_secret_and_no_fixture_holds
         for ns, r, n in flat:
             assert "cloudflared" not in (ns + r + n).lower() and "secret" not in (ns + r + n).lower(), (ns, r, n)
     live_unread = P.read_plan(CHART, "live")[1]
-    assert "Deployment/gya-frontend-cloudflared" in live_unread, live_unread
+    assert "N" in live_unread.get("Deployment/gya-frontend-cloudflared", ""), live_unread
     assert "Deployment/gya-frontend-cloudflared" not in P.read_plan(CHART, "test")[1]
     with tempfile.TemporaryDirectory() as tmp:
         write_fixture(tmp)
@@ -493,11 +540,21 @@ def _plan_from_rbac(docs):
     return {ns: {r: sorted(v) for r, v in per.items()} for ns, per in got.items()}
 
 
-def test_m_the_rbac_names_equal_the_live_read_list():
+def test_m_the_rbac_names_are_inside_the_render_and_the_difference_is_the_r_rows():
     _, docs = _rbac_docs()
-    plan = P.read_plan(CHART, "live")[0]
-    assert _plan_from_rbac(docs) == {ns: per for ns, per in plan.items() if per}, \
-        "the role and the script's live read list differ"
+    plan, unread, _ = P.read_plan(CHART, "live")
+    role = {"%s/%s" % (P.KIND_OF[r], n) for per in _plan_from_rbac(docs).values()
+            for r, lst in per.items() for n in lst}
+    capped = {"%s/%s" % (P.KIND_OF[r], n) for per in plan.values() for r, lst in per.items() for n in lst}
+    r_rows = {k for k, v in unread.items() if "R" in v}
+    uncapped = capped | r_rows
+    assert role <= uncapped, sorted(role - uncapped)
+    assert uncapped - role == r_rows, sorted(uncapped - role)
+    # no committed object is R today: the Postgres Deployment that is not in the
+    # role is caught by B (a USER name beside a password name) on both shapes
+    assert r_rows == set(), r_rows
+    if _shape() == "old":
+        assert role == capped, "on the old shape the role and the live read list are equal"
     assert set(plan) == {"gya-frontend", "gya-backend"}
 
 
@@ -523,6 +580,7 @@ def test_o_the_cloudflared_row_is_unread_by_design_and_prints_no_field():
     code, out, err = offline()
     row = line_with(out, "gya-frontend-cloudflared")
     assert "UNREAD-BY-DESIGN" in row and "Deployment/gya-frontend-cloudflared" in row, row
+    assert ("letters ABN;" if _shape() == "old" else "letters N;") in row, row
     assert sum("cloudflared" in l.lower() for l in out.splitlines()) == 1, out
     assert "unread=9" in out and "undeclared=0" in out and "missing=0" in out and "drift=0" in out
     low = (out + err).lower()
@@ -536,12 +594,6 @@ def test_o_the_cloudflared_row_is_unread_by_design_and_prints_no_field():
 # --------------------------------------------------------------------------
 # the two detectors
 
-LIVE_UNREAD = {"ConfigMap/gya-frontend-config", "ConfigMap/gya-backend-config",
-               "Deployment/gya-frontend-cloudflared", "Deployment/litellm",
-               "Deployment/gya-backend-postgres"}
-TEST_UNREAD = LIVE_UNREAD - {"Deployment/gya-frontend-cloudflared"}
-
-
 def _plain_docs(releases):
     return [d for r, ns, v in releases for d in CHART._render_one(r, ns, v)
             if d.get("kind") in P.COMPARED_KINDS]
@@ -553,10 +605,9 @@ def _a_keys(releases):
 
 
 def test_p_the_unread_set_per_site_and_what_stays_readable():
-    for site, want in (("live", LIVE_UNREAD), ("test", TEST_UNREAD)):
+    for site in ("live", "test"):
         names, unread, changed = P.read_plan(CHART, site)
-        assert set(unread) == want, (site, sorted(unread))
-        assert set(unread.values()) == {"AB"}, unread
+        assert unread == expected_unread(site), (site, unread)
         assert changed == [], "a sentinel changed which objects render: %s" % changed
         readable = sorted("%s/%s" % (P.KIND_OF[r], n) for per in names.values()
                           for r, lst in per.items() for n in lst)
@@ -567,7 +618,8 @@ def test_p_the_unread_set_per_site_and_what_stays_readable():
 
 
 def test_q_a_the_sentinel_render_alone_catches_the_unread_set():
-    for site, rel, want in (("live", CHART.LIVE, LIVE_UNREAD), ("test", CHART.TEST, TEST_UNREAD)):
+    for site, rel in (("live", CHART.LIVE), ("test", CHART.TEST)):
+        want = {k for k, v in expected_unread(site).items() if "A" in v}
         a, changed = _a_keys(rel)
         b = P.detect_b(_plain_docs(rel))
         assert a == want, (site, "A", sorted(a))
@@ -576,26 +628,32 @@ def test_q_a_the_sentinel_render_alone_catches_the_unread_set():
 
 
 def test_q_b_the_structural_detector_alone_catches_the_unread_set():
-    for site, rel, want in (("live", CHART.LIVE, LIVE_UNREAD), ("test", CHART.TEST, TEST_UNREAD)):
+    for site, rel in (("live", CHART.LIVE), ("test", CHART.TEST)):
+        want = {k for k, v in expected_unread(site).items() if "B" in v}
         b = P.detect_b(_plain_docs(rel))
         assert b == want, (site, "B", sorted(b))
 
 
 @contextlib.contextmanager
-def scratch_chart(env_name, value_expr):
+def scratch_chart(env_name, value_expr, as_ref=False):
     """A copy of the chart with one extra inline env entry on the ui Deployment."""
     saved = CHART._CHART
     with tempfile.TemporaryDirectory() as tmp:
         dst = os.path.join(tmp, "goat-yard-archive")
         shutil.copytree(saved, dst)
         with open(os.path.join(dst, "values.yaml"), "a", encoding="utf-8") as f:
-            f.write('\nfoo:\n  password: ""\n  conf: ""\n')
+            f.write('\nfoo:\n  password: ""\n  conf: ""\n  users:\n    - accessKey: ""\n      note: x\n')
         t = os.path.join(dst, "templates", "frontend-deployment.yaml")
         text = open(t, encoding="utf-8").read()
         anchor = "          imagePullPolicy: {{ .Values.ui.image.pullPolicy }}\n"
         assert text.count(anchor) == 1
-        text = text.replace(anchor, anchor + "          env:\n            - name: %s\n              value: {{ %s | quote }}\n"
-                            % (env_name, value_expr))
+        if as_ref:
+            env = ("          env:\n            - name: %s\n              valueFrom:\n"
+                   "                secretKeyRef:\n                  name: {{ %s | quote }}\n"
+                   "                  key: k\n" % (env_name, value_expr))
+        else:
+            env = "          env:\n            - name: %s\n              value: {{ %s | quote }}\n" % (env_name, value_expr)
+        text = text.replace(anchor, anchor + env)
         open(t, "w", encoding="utf-8").write(text)
         CHART._CHART = dst
         try:
@@ -624,12 +682,210 @@ def test_r_chart_mutations_split_the_two_detectors():
     assert _ui_caught() == (False, False)
 
 
+def test_t_a_secret_reference_is_not_a_credential_but_the_same_leaf_inline_is():
+    with scratch_chart("FOO_CONF", ".Values.foo.password", as_ref=True):
+        assert _ui_caught() == (False, False), "a credential leaf routed into a secretKeyRef name"
+    with scratch_chart("FOO_CONF", ".Values.foo.password"):
+        assert _ui_caught() == (True, False), "the same leaf in an inline env value"
+        assert P.read_plan(CHART, "live", os.path.join(_HERE, "parity-reader-rbac.yaml"))  # runs under the mutation
+    # the five reference fields, stripped; other fields stay
+    sent = "PARITYSENTINEL9999"
+    doc = {"kind": "Deployment", "metadata": {"name": "x"}, "spec": {"template": {"spec": {
+        "imagePullSecrets": [{"name": sent}],
+        "volumes": [{"name": "a", "secret": {"secretName": sent}},
+                    {"name": "b", "projected": {"sources": [{"secret": {"name": sent}}]}}],
+        "containers": [{"name": "c", "image": "i",
+                        "env": [{"name": "E", "valueFrom": {"secretKeyRef": {"name": sent, "key": sent}}},
+                                {"name": "F", "value": "keep"}],
+                        "envFrom": [{"secretRef": {"name": sent}}]}]}}}}
+    assert sent in json.dumps(doc)
+    out = json.dumps(P.strip_secret_refs(doc))
+    assert sent not in out and "keep" in out and '"image": "i"' in out, out
+    assert sent in json.dumps(doc), "the input must not be changed"
+
+
+def test_u_an_object_the_role_does_not_name_is_never_requested():
+    with tempfile.TemporaryDirectory() as tmp:
+        _, docs = _rbac_docs()
+        for d in docs:
+            if d["kind"] == "Role":
+                for rule in d["rules"]:
+                    if rule["resources"] == ["deployments"]:
+                        rule["resourceNames"] = [n for n in rule["resourceNames"] if n != "gya-frontend-ui"]
+        role = os.path.join(tmp, "role.yaml")
+        with open(role, "w", encoding="utf-8") as f:
+            yaml.safe_dump_all(docs, f)
+        code, out, err, argvs = served_run(extra=["--role", role])
+        assert err == "", err
+        assert "gya-frontend-ui" in line_with(out, "Deployment/gya-frontend-ui")
+        row = line_with(out, "Deployment/gya-frontend-ui")
+        assert "UNREAD-BY-DESIGN" in row and "letters R;" in row, row
+        assert not any("deployments.apps/gya-frontend-ui" in a for argv in argvs for a in argv), argvs
+        assert any("deployments.apps/gya-frontend-api" in a for argv in argvs for a in argv)
+        assert "missing=0" in out and "undeclared=0" in out, out
+
+
+def test_v_a_credential_leaf_inside_a_list_is_set_and_found_by_a():
+    tree = {"minio": {"users": [{"accessKey": "", "name": "x", "policy": None}], "secretKeys": ["a", "b"],
+                      "tolerations": [{"key": "k", "operator": "Exists"}]},
+            "plain": ["z"], "token": ["t"]}
+    got = sorted(P.credential_leaves(tree))
+    assert got == ["minio.secretKeys[0]", "minio.secretKeys[1]", "minio.users[0].accessKey", "token[0]"], got
+    with scratch_chart("FOO_CONF", "(index .Values.foo.users 0).accessKey"):
+        a, _ = _a_keys(CHART.LIVE)
+        assert UI in a, "a credential-named leaf in a list did not reach the object through A"
+    assert UI not in _a_keys(CHART.LIVE)[0]
+
+
+def _env_doc(env, args=None, init=False, kind="Deployment"):
+    c = {"name": "c", "image": "i", "env": env}
+    if args is not None:
+        c["args"] = args
+    return {"kind": kind, "metadata": {"name": "x"},
+            "spec": {"template": {"spec": {"initContainers" if init else "containers": [c]}}}}
+
+
+def test_w_b_reads_names_and_value_shapes_and_prints_paths_only():
+    P_ = "PLANTED0123456789"
+    caught = {
+        "DB_PWD": _env_doc([{"name": "DB_PWD", "value": P_}]),
+        "AUTHORIZATION": _env_doc([{"name": "AUTHORIZATION", "value": P_}]),
+        "DATABASE_URL userinfo": _env_doc([{"name": "DATABASE_URL", "value": "postgres://u:%s@h/db" % P_}]),
+        "user beside a password": _env_doc([{"name": "MINIO_ROOT_USER", "value": P_},
+                                            {"name": "MINIO_ROOT_PASSWORD", "valueFrom": {"secretKeyRef": {"name": "n", "key": "k"}}}]),
+        "-u user:pw": _env_doc([], ["curl", "-u", "admin:%s" % P_]),
+        "-p<secret>": _env_doc([], ["mysql", "-p" + P_]),
+        "--header=Authorization": _env_doc([], ["--header=Authorization"]),
+        "sh -c curl -u": _env_doc([], ["sh", "-c", "curl -u admin:%s http://h" % P_]),
+        "bearer in env value": _env_doc([{"name": "H", "value": "Bearer " + P_}]),
+        "DSN name": _env_doc([{"name": "SENTRY_DSN", "value": P_}]),
+        "literal starting with lower-case $": _env_doc([{"name": "DATABASE_URL", "value": "postgres://u:$h%s@h/db" % P_}]),
+        "password= literal starting with $!": {"kind": "ConfigMap", "metadata": {"name": "x"},
+                                               "data": {"run": "password=$!%s\n" % P_}},
+        "configmap key": {"kind": "ConfigMap", "metadata": {"name": "x"}, "data": {"db_pwd": P_}},
+        "configmap value": {"kind": "ConfigMap", "metadata": {"name": "x"},
+                            "data": {"config.yaml": "a: 1\npassword: %s\n" % P_}},
+    }
+    for label, doc in caught.items():
+        found = P.b_findings(doc)
+        assert found, "B missed: %s" % label
+        assert P_ not in json.dumps(found), "a finding printed a value: %s" % label
+    clean = {
+        "auth type": _env_doc([{"name": "MINIO_PROMETHEUS_AUTH_TYPE", "value": "public"}]),
+        "reference userinfo": _env_doc([{"name": "DATABASE_URL", "value": "postgres://u:$(PGPASSWORD)@h/db"}]),
+        "reference userinfo, braces": _env_doc([{"name": "DATABASE_URL", "value": "postgres://u:${PGPASSWORD}@h/db"}]),
+        "reference userinfo, bare": _env_doc([{"name": "DATABASE_URL", "value": "postgres://u:$PGPASSWORD@h/db"}]),
+        "port flag": _env_doc([], ["serve", "-p8080", "-p", "9"]),
+        "a script that reads a file": {"kind": "ConfigMap", "metadata": {"name": "x"},
+                                       "data": {"run": "SECRET=$(cat /etc/s/key)\n"}},
+        "user alone": _env_doc([{"name": "APP_USER", "value": "x"}]),
+    }
+    for label, doc in clean.items():
+        assert not P.b_findings(doc), "B fired on a clean shape: %s" % label
+
+
+def test_x_exit_code_separates_level_from_level_with_gaps():
+    ec = P.exit_code
+    assert ec(0, 0, 0, 0, 0, 0) == 0
+    assert ec(0, 0, 0, 0, 3, 0) == 3 and ec(0, 0, 0, 0, 0, 1) == 3
+    assert ec(1, 0, 0, 0, 3, 1) == 1 and ec(0, 1, 0, 0, 0, 0) == 1
+    assert ec(0, 0, 1, 0, 0, 0) == 1 and ec(0, 0, 0, 1, 5, 5) == 1
+    code, out, _ = offline()
+    stale = sorted(set(re.findall(r"STALE:(\S+)", out)))
+    assert code == 1 and stale, (code, stale)
+    spec_path = P.DEFAULT_SPEC
+    with tempfile.TemporaryDirectory() as tmp:
+        spec = yaml.safe_load(open(spec_path, encoding="utf-8"))
+        for sect in ("differences", "cluster"):
+            spec[sect] = [e for e in spec.get(sect) or [] if e.get("id") not in stale]
+        sp = os.path.join(tmp, "spec.yaml")
+        with open(sp, "w", encoding="utf-8") as f:
+            yaml.safe_dump(spec, f)
+        fx = os.path.join(tmp, "fx")
+        write_fixture(fx)
+        code, out, _ = run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX,
+                                 "--from-dir", fx, "--spec", sp])
+    assert "stale=0" in out and "undeclared=0" in out and "missing=0" in out and "drift=0" in out, out
+    assert code == 3, code
+    assert re.search(r"LEVEL WITH GAPS: \d+ unread, \d+ uncheckable, 0 list leaves unplaced", out), out
+
+
+def test_y_kubectl_text_is_never_echoed():
+    code, out, err, _ = served_run("leak")
+    assert code == 2, (code, err)
+    assert "PLANTEDTOKEN" not in out + err and "token=" not in out + err, err
+    assert "exec plugin" not in out + err and "exit 1" in err and "other" in err, err
+
+
+def test_z_value_shown_matches_whole_path_shapes_only():
+    pod = ".spec.template.spec.containers[api]"
+    for ok in (pod + ".image", ".spec.replicas", ".spec.type", pod + ".resources.requests.memory",
+               pod + ".ports[http].containerPort", ".spec.ports[web].port",
+               pod + ".env[APP_ENV].value", ".data.APP_ENV"):
+        assert P.value_shown(ok), ok
+    for bad in (pod + ".env[X.resources.Y].value", ".spec.selector.matchLabels.type",
+                ".spec.template.metadata.labels.app.type", ".metadata.labels.image",
+                pod + ".env[DB_PASSWORD].value", pod + ".env[A.image].value", ".data.DB_PASSWORD",
+                ".spec.template.spec.containers[a].resources.x.y", pod + ".args[0]",
+                ".spec.template.spec.containers[a].env[APP_ENV].valueFrom.x"):
+        assert not P.value_shown(bad), bad
+
+
+def test_za_a_crash_exits_2_naming_type_and_line_and_a_hang_exits_2():
+    def bad_time(live, test):
+        find(live, "services", "gya-frontend-ui")["metadata"]["managedFields"].append(
+            {"manager": "m", "operation": "Update", "time": "garbage-time-PLANTEDVAL"})
+    code, out, err = offline(bad_time)
+    assert code == 2, (code, err)
+    assert "CRASHED: ValueError at line" in err and "PLANTEDVAL" not in out + err, err
+    assert P.crash_line(KeyError, None).startswith("CRASHED: KeyError at line ?")
+    saved = P.KUBECTL_TIMEOUT
+    P.KUBECTL_TIMEOUT = 1
+    try:
+        code, out, err, _ = served_run("hang")
+    finally:
+        P.KUBECTL_TIMEOUT = saved
+    assert code == 2 and "timed out" in err, (code, err)
+    assert "except Exception" in open(P.__file__, encoding="utf-8").read()
+
+
+def test_zb_drift_prints_a_manager_name_only_if_it_looks_like_one():
+    def hostile(live, test):
+        mf = find(test, "services", "gya-frontend-ui")["metadata"]["managedFields"]
+        mf.append({"manager": "evil\nmanager=helm PLANTEDMGR", "operation": "Update", "time": T_LATER})
+        mf.append({"manager": "kubectl-edit", "operation": "Update", "time": T_LATER + "junk-PLANTEDTAIL"})
+    code, out, err = offline(hostile)
+    assert out.count("manager=<manager name withheld>") == 1, out
+    assert "PLANTEDMGR" not in out + err and "PLANTEDTAIL" not in out + err, out
+    assert "manager=kubectl-edit" in out and "time=2026-12-10T00:00:00Z" in out, out
+
+
+def test_zc_a_credential_in_an_init_container_is_found_by_b():
+    for doc in (_env_doc([{"name": "DB_PASSWORD", "value": "x"}], init=True),
+                _env_doc([], ["--api-key=abc"], init=True),
+                _env_doc([{"name": "URL", "value": "http://u:abc@h/"}], init=True)):
+        assert P.detect_b([doc]) == {"Deployment/x"}, doc
+    assert P.detect_b([_env_doc([{"name": "A", "value": "x"}], init=True)]) == set()
+
+
 def test_s_no_sentinel_text_reaches_stdout_or_stderr():
     hit, _ = P.detect_a(CHART, CHART.LIVE)
     assert hit, "the probe cannot see: no sentinel reached any object"
     code, out, err = offline()
     assert P.SENTINEL_PREFIX not in out + err, "a sentinel was printed"
-    assert "detector A+B" in out
+    assert "letters AB;" in out or "letters N;" in out
+
+
+def test_zd_a_list_leaf_whose_sentinel_lands_nowhere_is_a_gap_not_a_pass():
+    # the template reads accessKey only while the item's other field is set; helm's
+    # --set on users[0].accessKey replaces the list, so that field is gone in the render
+    expr = ('ternary (index .Values.foo.users 0).accessKey "none" '
+            '(not (empty (index .Values.foo.users 0).note))')
+    with scratch_chart("FOO_CONF", expr):
+        a, changed = _a_keys(CHART.LIVE)
+    hits = [c for c in changed if c.endswith(P.UNPLACED) and "foo.users[0].accessKey" in c]
+    assert hits, ("an unplaced list leaf was not reported", changed)
+    assert P.exit_code(0, 0, 0, 0, len(hits), 0) == 3
 
 
 if __name__ == "__main__":
@@ -640,7 +896,7 @@ if __name__ == "__main__":
     if p.returncode != 0:
         print("PRECONDITION: helm is not on PATH; nothing was checked")
         sys.exit(2)
-    EXPECTED_TEST_COUNT = 20
+    EXPECTED_TEST_COUNT = 31
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
@@ -660,3 +916,4 @@ if __name__ == "__main__":
     print("")
     print("%d/%d passed" % (len(tests) - failed, len(tests)))
     sys.exit(1 if failed else 0)
+
