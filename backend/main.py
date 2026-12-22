@@ -900,7 +900,12 @@ async def search(request: Request, req: SearchRequest):
                     % ", ".join(_ref_order)),
             citations=[],
             evidence=[],
-            verified=True,
+            # Prod report B1 side finding: this exit returned verified=True,
+            # so the page showed "Verified Source" over "No relevant
+            # commentary found." Nothing was quoted, so nothing is verified;
+            # and with no citation the answer is structurally a refusal.
+            verified=False,
+            refused=True,
             range_verses_without_commentary=_missing_range_refs,
         )
 
@@ -908,6 +913,7 @@ async def search(request: Request, req: SearchRequest):
     answer = "LLM Generation disabled (No Key)."
     citations = []
     verified = False
+    verification_failed = False
     unverified_sentence_ids: List[str] = []
     refused: bool = False
     # D-006. None means the generation stage did not raise. Set to one of
@@ -1045,7 +1051,9 @@ async def search(request: Request, req: SearchRequest):
 
                     answer = pred.answer
                     citations = pred.citations
+                    verification_failed = bool(getattr(pred, "verification_failed", False))
                     if stages_capture is not None:
+                        stages_capture["missing_citations"] = getattr(pred, "missing_citations", None) or []
                         stages_capture["bot_raw_answer"] = getattr(pred, "raw_answer", None) or pred.answer
                         stages_capture["bot_final_answer"] = pred.answer
                         stages_capture["bot_citations"] = sorted(pred.citations) if pred.citations else []
@@ -1257,7 +1265,7 @@ async def search(request: Request, req: SearchRequest):
     tf = time.perf_counter()
     print(f"[TIMING] Total request: {tf-t0:.3f}s")
     
-    if "Verification Failed:" in answer:
+    if verification_failed:
         verified = False
         
     if evidence_objects:

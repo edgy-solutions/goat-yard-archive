@@ -92,7 +92,7 @@ def run(answer, cited, chunks, mod=bot):
 
 
 def failed(p):
-    return p.answer.startswith("Verification Failed")
+    return bool(getattr(p, "verification_failed", False))
 
 
 def quoted(cite, text=GILL_END):
@@ -131,7 +131,7 @@ check("WHOLE-LABEL: a longer label containing it is left alone",
 
 # --- what must still fail -------------------------------------------------------------------
 p = run(quoted("[NUMBERS_11_END_S01]"), ["[NUMBERS_11_END_S01]"], [END_CHUNK])
-check("ABSENT: a label in no chunk still fails", failed(p) and "NUMBERS_11_END_S01" in p.answer, p.answer)
+check("ABSENT: a label in no chunk still fails", failed(p) and "NUMBERS_11_END_S01" in str(getattr(p, "missing_citations", "")), p.answer)
 p = run(quoted("[NUMBERS_10_end_S01]"), ["[NUMBERS_10_end_S01]"], [END_CHUNK, TWIN_CHUNK])
 check("AMBIGUOUS: a key two stored labels share is not guessed between", failed(p), p.answer)
 

@@ -165,6 +165,9 @@ CHAPTER_KIND = "chapter"          # backend/verse_ref_query.py refusal kind
 # alone cannot tell a reader-facing out-of-scope message apart from the stock
 # sentence that made D-010 look like an answer about Gill.
 REGRET_PREFIX = "I regret that the provided extracts"
+# 0.4.0 replaced the sentence (prod report B6). Both are the stock refusal, so
+# the chapter item refuses either; REGRET_PREFIX stays for the 0.3.x servers.
+REGRET_PREFIXES = (REGRET_PREFIX, "The extracts found for this question do not address it")
 
 results = []
 
@@ -674,7 +677,7 @@ def main(argv=None):
                                "chunks from eight other books is what the "
                                "old hybrid fallback did" % (query, len(ev),
                                                             refs))
-                if REGRET_PREFIX in answer:
+                if any(p in answer for p in REGRET_PREFIXES):
                     bad.append("%r answered with the stock refusal sentence; "
                                "that sentence says Gill has nothing to say, "
                                "which is not what an unsupported reference "

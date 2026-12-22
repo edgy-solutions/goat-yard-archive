@@ -17,6 +17,7 @@ import { TextWithVerses } from './components/TextWithVerses';
 import { STATUS_PAGE_URL } from './content/statusPage.ts';
 import { sendSearch, SEARCH_TIMEOUT_MS } from './searchRequest.ts';
 import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport } from './visibleText.ts';
+import { citedAfter, footnotesForProse } from './answerFootnotes.ts';
 
 // Palette removed as requested (reverting to single yellow highlight on selection)
 
@@ -705,7 +706,13 @@ function App() {
                                         not floating above — trims the gap above the answer. */}
                                     <div className="flex justify-between items-center mb-2">
                                         <span className="text-4xl leading-none text-[#E5E0D8] font-serif pointer-events-none select-none">“</span>
-                                        {response.verified ? (
+                                        {(response.evidence?.length ?? 0) === 0 ? (
+                                            // No passage came back (empty search, or a refused
+                                            // query): neither verified nor a failed check.
+                                            <span className="text-[10px] text-stone-600 bg-stone-50 px-2 py-1 rounded-full border border-stone-200 font-ui uppercase tracking-wider">
+                                                No Passage Quoted
+                                            </span>
+                                        ) : response.verified ? (
                                             <span className="flex items-center text-[10px] text-green-800 bg-green-50/80 px-2 py-1 rounded-full border border-green-100 font-bold uppercase tracking-wider font-ui backdrop-blur-sm">
                                                 ✓ Verified Source
                                             </span>
@@ -724,12 +731,15 @@ function App() {
                                     </div>
                                     <div className="prose prose-lg max-w-none text-[#2C241B] leading-relaxed font-serif">
                                         {(() => {
-                                        // Footnote definitions for the answer come from the evidence
-                                        // chunks it quotes. Merge + dedup so the answer prose can render
-                                        // `[^N]` markers as popups the same way the evidence pane does.
-                                        const answerFootnotes = Array.from(new Set(
-                                            (response.evidence || []).flatMap(ev => ev.footnotes || [])
-                                        ));
+                                        // Footnote definitions for each stretch of prose come from the
+                                        // passages cited right after it (answerFootnotes.ts), not from
+                                        // one list merged over every passage (prod report B7).
+                                        const citationIds = (p: string) => p
+                                            .replace(/^\[+|\]+$/g, '')
+                                            .split(',')
+                                            .map(s => s.trim())
+                                            .filter(Boolean)
+                                            .flatMap(expandSentenceIdRange);
                                         return response.answer.split('\n').map((line, i) => {
                                             // Allow `-` inside the citation pattern so range citations like
                                             // `[MATTHEW_24_45_S02-S04]` are matched (then expanded below).
@@ -801,11 +811,12 @@ function App() {
                                                         // superscript popups + click-to-scroll, matching the
                                                         // evidence pane. TextWithVerses also renders markdown
                                                         // (italics/bold) and Gill verse refs — a superset of what
-                                                        // ReactMarkdown did here. Footnotes are merged from the
-                                                        // answer's cited evidence chunks (answerFootnotes below).
+                                                        // ReactMarkdown did here. Footnotes come from the
+                                                        // passages cited right after this stretch of prose.
                                                         return (
                                                             <span key={partIdx}>
-                                                                <TextWithVerses text={stripSentenceIds(part)} renderMarkdown={true} footnotes={answerFootnotes} />
+                                                                <TextWithVerses text={stripSentenceIds(part)} renderMarkdown={true}
+                                                                    footnotes={footnotesForProse(citedAfter(parts, partIdx, citationIds), response.evidence || [])} />
                                                             </span>
                                                         );
                                                     })}
