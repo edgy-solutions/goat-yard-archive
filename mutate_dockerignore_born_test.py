@@ -1,6 +1,6 @@
 """Prove the build-context born-tests are live, by mutation.
 
-15 green checks say nothing on their own about whether they would notice
+16 green checks say nothing on their own about whether they would notice
 `docs/` coming back into the api context, or `.s2i/bin/run` leaving it. Each
 row below reintroduces one real way to get this wrong, runs the suite, and
 asserts which NAMED check must be the one to fail. Every file is restored and
@@ -16,10 +16,12 @@ Modes:
 
 Rows 1-5 put back the exclusions that would break the image or the ruling.
 Rows 6-9 attack the file's own discipline: a reason per group, no exception
-lines, the ui context named, the harness group. Rows 10-12 attack the
+lines, the ui context named, the harness group. Rows 10-13 attack the
 AUTHORITY -- check_api_build_context.py -- because every assertion here is
-scored against its two lists and its refusal path. Rows 13-15 attack the
-suite's own instruments: the matcher in both directions, and the pinned count.
+scored against its two lists and its refusal path; row 11 (added 2026-12-22,
+Chris's ruling 2026-12-21 (i), item 2) is the refusal when there is no docker
+PROGRAM. Rows 14-16 attack the suite's own instruments: the matcher in both
+directions, and the pinned count.
 
 Two rows are worth naming. Row 5 (`pipeline/` excluded) is the mistake this
 work actually made and caught by reading: the project in pyproject.toml is
@@ -39,7 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 IGNORE = os.path.join(HERE, ".dockerignore")
 SUITE = os.path.join(HERE, "test_build_context.py")
 CHECKER = os.path.join(HERE, "check_api_build_context.py")
-GREEN = "15/15 passed"
+GREEN = "16/16 passed"
 
 MUTATIONS = [
     # --------------------------------------- the ruling and the running image
@@ -124,6 +126,16 @@ MUTATIONS = [
      "This row is LIVE on a machine with no daemon, which is this one"),
 
     (CHECKER,
+     "    except OSError as e:\n",
+     "    except ZeroDivisionError as e:\n",
+     "test_the_REAL_checker_REFUSES_when_there_is_NO_docker_program",
+     "fail",
+     "the no-program guard disarmed, so a machine without docker gets a "
+     "FileNotFoundError traceback and exit 1 -- which reads as an assertion "
+     "failing, a verdict the checker never reached. The new test drives this "
+     "branch on every machine, docker or not"),
+
+    (CHECKER,
      '    "docs/": "the ruled reason this file exists -- a docs commit must '
      'not be "\n             "able to change an image",\n',
      "",
@@ -155,9 +167,9 @@ MUTATIONS = [
      "the one that reports a secret as safe"),
 
     (SUITE,
+     "    EXPECTED_TEST_COUNT = 16",
      "    EXPECTED_TEST_COUNT = 15",
-     "    EXPECTED_TEST_COUNT = 14",
-     "expected 14 tests, collected 15", "abort",
+     "expected 15 tests, collected 16", "abort",
      "the pinned count is the guard on the guard"),
 ]
 

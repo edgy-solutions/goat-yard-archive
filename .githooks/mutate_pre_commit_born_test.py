@@ -1,19 +1,24 @@
 # -*- coding: utf-8 -*-
-u"""Prove the pre-commit born-test is live, by mutation.
+u"""Prove the pre-commit hook test is live, by mutation.
 
-26 green checks say nothing on their own about whether they would notice rule 3 leaving the
-hook, or `|| exit 1` becoming `|| true`. Each row below reintroduces one real way to get the
-transplant wrong, runs the suite, and names the check that must be the one to fail. Files are
-restored and the restoration verified by sha256.
+23 green checks say nothing on their own about whether they would notice the ratchet block
+leaving the hook, `|| exit 1` becoming `|| true`, or a Python step going back to python3 from
+PATH. Each row below reintroduces one real way to get the hook wrong, runs the suite, and names
+the check that must be the one to fail. Files are restored and the restoration verified by
+sha256.
 
     python -X utf8 .githooks/mutate_pre_commit_born_test.py
 
 The suite's own check names are prose, so a row names a distinctive SUBSTRING of the name and
 the harness matches it against the suite's "FAIL  ..." lines.
 
-Rows 1-3 remove or alter the transplant. Rows 4-6 attack the block's behaviour, which only the
-sandbox branches can see. Rows 7-8 attack Lane A's two rules, which this transplant must not
-have touched. Rows 9-10 attack the suite's own instruments.
+The rows were rewritten with the suite (Chris, ruling 2026-12-21 (i), item 2: the commit-hook
+test brought in line with the hook now on main). The 0.3.4 rows were aimed at the transplant
+from 958784d and at text main's hook no longer has (`"$py" -X utf8 ...`), so they could only
+report anchor failures.
+
+Rows 1-5 attack the ratchet block. Rows 6-7 attack the uv interpreter step. Rows 8-9 attack
+Lane A's path rules. Rows 10-12 attack the suite's own instruments.
 """
 import hashlib
 import io
@@ -25,44 +30,34 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(HERE, "pre-commit")
 SUITE = os.path.join(HERE, "test_pre_commit_hook.py")
-GREEN = "PASS: 26/26 checks"
-
-BLOCK_START = "# --- BEGIN Lane B: Hebrew span ratchet"
+GREEN = "PASS: 23/23 checks"
 
 MUTATIONS = [
+    # ---------------------------------------------------------- the ratchet block
     (HOOK,
-     "py=$(command -v python3 || command -v python)\n",
-     "",
-     "stub was really the thing invoked", "fail",
-     "the interpreter resolution removed, so `$py` is empty forever and the block takes its "
-     "no-python notice branch on every commit. The markers survive, so a file-scoped look "
-     "still sees rule 3 installed -- only running it sees that nothing is invoked"),
+     "  uv_python -X utf8 pipeline/reextract/hebrew_span_ceiling.py || exit 1\n",
+     "  python3 -X utf8 pipeline/reextract/hebrew_span_ceiling.py || exit 1\n",
+     "invokes the module in exactly one place, through", "fail",
+     "the module run from python3 on PATH again, the 0.3.4 way. On the server that is the "
+     "system Python, not the project's"),
 
     (HOOK,
-     "# Three rules:\n",
-     "# Two rules:\n",
-     "names three rules now", "fail",
-     "the header saying two rules again. An operator reading the hook is told what guards "
-     "this repo; a stale header is a wrong answer to that"),
-
-    (HOOK,
-     '"$py" -X utf8 pipeline/reextract/hebrew_span_ceiling.py || exit 1\n',
-     '"$py" -X utf8 pipeline/reextract/hebrew_span_ceiling.py check || exit 1\n',
-     "byte-identical to 958784d's committed hook", "fail",
+     "  uv_python -X utf8 pipeline/reextract/hebrew_span_ceiling.py || exit 1\n",
+     "  uv_python -X utf8 pipeline/reextract/hebrew_span_ceiling.py check || exit 1\n",
+     "passes NO command argument", "fail",
      "a command argument added to the invocation. `ratchet` is the module's default and the "
-     "ceiling over the signed set is a different number -- and the point of this row is that "
-     "ANY edit to the block breaks the identity claim, which is what 'from 958784d' means"),
+     "ceiling over the signed set is a different number"),
 
     (HOOK,
-     " || exit 1\n",
-     " || true\n",
+     "hebrew_span_ceiling.py || exit 1\n",
+     "hebrew_span_ceiling.py || true\n",
      "REFUSING fails the commit", "fail",
      "the wall turned into a warning. No file-scoped check can see this; only running the "
      "block with a refusing stub can"),
 
     (HOOK,
-     "elif [ ! -f pipeline/reextract/hebrew_span_ceiling.py ]; then\n",
-     "elif false; then\n",
+     "if [ ! -f pipeline/reextract/hebrew_span_ceiling.py ]; then\n",
+     "if false; then\n",
      "MISSING module does not refuse", "fail",
      "the absent-module guard disabled, so a branch that predates Lane B's module -- main, "
      "today -- would refuse every commit"),
@@ -74,13 +69,27 @@ MUTATIONS = [
      "the notice stops naming where the tree IS measured. A skip nobody can act on is the "
      "hole the loud-not-fatal design exists to avoid"),
 
-    # ------------------------------------------------------- Lane A's two rules
+    # ---------------------------------------------------- the uv interpreter step
     (HOOK,
-     "     | grep -E '^pipeline/reextract/.*\\.(png|json|jsonl|html|md)$')\n",
-     "     | cat)\n",
-     "two rules still refuse on their own", "fail",
-     "rule 1's filter removed. A transplant that quietly widens or breaks the rules it was "
-     "appended to is the risk of editing another lane's file"),
+     "  command -v uv >/dev/null 2>&1 || refuse_env \"uv is not on PATH.\"\n",
+     "",
+     "no uv on PATH REFUSES", "fail",
+     "the uv check removed. The commit is still refused, by the version probe failing, but "
+     "the refusal no longer says why -- a committer is told the .venv did not start"),
+
+    (HOOK,
+     "  uv run --project \"$top\" --frozen --no-sync python \"$@\"\n",
+     "  uv run --project \"$top\" --no-sync python \"$@\"\n",
+     "uv was asked to run the module once", "fail",
+     "--frozen dropped, so uv may rewrite uv.lock during a commit"),
+
+    # ------------------------------------------------------- Lane A's path rules
+    (HOOK,
+     "d=$(printf '%s\\n' \"$staged\" | grep -E \"$CODE_ONLY_RE\" | grep -E \"$DATA_EXT_RE\")\n",
+     "d=\"\"\n",
+     "rule 1, rule 2 and rule 3", "fail",
+     "rule 1's scan removed. Its behaviour is test_pre_commit.sh's to prove; this row proves "
+     "the text check here notices it is gone"),
 
     (HOOK,
      '  echo "# Deliberate override (know why): git commit --no-verify"\n',
@@ -98,12 +107,18 @@ MUTATIONS = [
      "refusal branch never happens. The check then passes on nothing, so it must fail here"),
 
     (SUITE,
-     "       n[0] == 25, n[0])",
-     "       n[0] == 24, n[0])",
+     'echo "$@" >> "$STUBLOG"\n',
+     ': "$@"\n',
+     "uv was asked to run the module once", "fail",
+     "the stub uv stops logging. Every 'uv was / was not called' check then reads an empty "
+     "log; the positive check must notice that nothing was recorded"),
+
+    (SUITE,
+     "       n[0] == 22, n[0])",
+     "       n[0] == 21, n[0])",
      "check count is pinned", "fail",
      "the pinned count is the guard on the guard"),
 ]
-
 
 def sha(p):
     return hashlib.sha256(io.open(p, "rb").read()).hexdigest()
