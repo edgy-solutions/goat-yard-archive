@@ -65,6 +65,17 @@ cloudflared:
 api:
   enabled: true
   replicaCount: 1
+  # The key for anonymous visitors' Langfuse user id (0.4.0; backend/trace_identity.py).
+  # It is read from a Secret that the operator creates and rotates. The chart never
+  # holds the key and never makes this Secret.
+  #   existingSecret empty: no key is set, and every anonymous trace carries "anon"
+  #   (the rc2 behaviour), with one start-up line saying so.
+  #   existingSecret set: the pod will not start until that Secret and key exist.
+  #   This failure is loud on purpose: a typo in the name must not silently fall back to "anon".
+  # Changing the key in the Secret does not restart the API; a restart is the operator's step.
+  langfuseUserIdKey:
+    existingSecret: ""
+    secretKey: LANGFUSE_USER_ID_KEY
   image:
     # Update this to your GitHub repository path:
     # ghcr.io/<USERNAME>/<REPO_NAME>/backend
