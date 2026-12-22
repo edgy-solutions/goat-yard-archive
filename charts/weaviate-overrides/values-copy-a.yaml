@@ -1,0 +1,26 @@
+# Copy A of Weaviate (ADR-0016 option 1, 0.4.0): a stock install of the upstream
+# weaviate/weaviate chart in its own namespace, gya-weaviate-a. Copy B is today's
+# install (release `weaviate` in gya-backend) and is not touched by this file.
+#
+# This is an OVERLAY. Apply it LAST, on top of the same values file(s) and the same
+# chart version that the live install uses, so copy A differs from live only here.
+# Reading live's values and chart version is the operator's (helm get values / helm list).
+#
+# Never install a second copy in gya-backend: every pod of this chart carries
+# app: weaviate, and the live Services there would send visitors to it at once.
+
+image:
+  # Live's Weaviate version as read on 2026-12-20 (ADR-0016). The operator confirms it
+  # against the live pod's image before installing; a copy must run live's version.
+  tag: "1.34.0"
+
+# One copy in each power group: B (live) is on worker6, power group b, so A goes in
+# power group a. local-path pins the volume to the node the pod first lands on, so the
+# node is named here, once, at install. Which worker is the operator's choice; until it
+# is filled in, the pod stays Pending and nothing is written anywhere.
+nodeSelector:
+  power-group: a
+  kubernetes.io/hostname: CHOOSE-A-POWER-GROUP-A-WORKER
+
+storage:
+  size: 32Gi
