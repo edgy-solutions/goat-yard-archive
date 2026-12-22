@@ -45,8 +45,15 @@ if not os.path.isdir(os.path.join(CHART, "charts")):
     sys.exit(2)
 
 
+# The install line names the stored credential Secrets (from #7 on the chart
+# refuses to render without them). Stand-in names; before #7 they are unread.
+STORED_SECRET_ARGS = ["--set", "minio.existingSecret=test-only-minio-root",
+                      "--set", "postgres.auth.existingSecret=test-only-postgres"]
+
+
 def render(values="values-test.yaml", sets=()):
     cmd = ["helm", "template", "rel", CHART, "-f", os.path.join(CHART, values)]
+    cmd += STORED_SECRET_ARGS
     for s in sets:
         cmd += ["--set", s]
     p = subprocess.run(cmd, capture_output=True, text=True)
