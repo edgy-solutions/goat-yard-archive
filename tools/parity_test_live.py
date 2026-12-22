@@ -77,7 +77,8 @@ Does NOT see:
     is not in a Secret. Moving these values into Secret references in the chart
     (the P0-5 class) would make those objects readable again;
   - what B does not catch, in full (cold review of 0e77ac3, I-1, I-2): prose that
-    names a credential ("the password is x"); a credential that is a bare value
+    names a credential with no credential word before a token (the word `password` with a
+    token after it is a finding since e33a362, AG-1); a credential that is a bare value
     with no name, URL, flag or known shape around it (a random token in a data
     value, a base64 blob under a harmless name); a Basic token shorter than 8
     characters; a literal that starts with $ and capitals is read as a reference
@@ -92,16 +93,20 @@ Does NOT see:
   - the same-named object in two namespaces of one site (cold review of 0e77ac3,
     N-1): object keys are Kind/name with no namespace, so the pair collapses to
     the last one; the render-time duplicate check lives in charts/test_gyatest_parity.py;
-  - Does NOT solve (cold review of 6e1fac5, F3): a credential in a line of prose that
-    starts with no credential word; a whitespace-separated name with no word of
-    CRED_WORDS (`set $pw "V"`). Prose that does start with one is a finding (overmatch).
+  - Does NOT solve (cold review of e33a362, AG-1, AG-3, AG-4): a name with no credential
+    word, as a substring or as a whole token (`set $upw "V"`, OTPSEED, PINCODE, PRIVATE); a
+    value on the line after its name with no `:` or `=` between (except the Hadoop <name>/<value> pair); camelCase
+    whole-token names (authPin). Overmatch, by statement: any line with a credential word
+    and a token after it is a finding (LINE_CRED_RE comment); `-a` is a credential only
+    beside `redis-cli`.
   - Does NOT solve (F6b): a subchart's own default values are not swept by A; B is the
     backstop (on 6e1fac5 none reaches a non-Secret object).
   - Does NOT solve (ruling 20261222c): an exempt leaf of A_EXEMPT_LEAVES that someone
     later makes a credential is not seen by A, only by B; every run prints a NOTE for it.
   - Does NOT solve (cold review of 6e1fac5, F4a; owner decision round 8): a credential-named
-    annotation or label key equal to "checksum/secret" or "checksum/secrets" is not seen by
-    the key check (META_KEY_EXEMPT, exact equality); its value is still walked by B.
+    annotation key equal to "checksum/secret" or "checksum/secrets" whose value is 64
+    lowercase hex is not seen by the key check (META_KEY_EXEMPT, exact equality; AG-6: a label,
+    or any other value, is a finding); its value is still walked by B.
   - Secrets (so the `cluster` entries about Secret keys are UNCHECKABLE).
 
 Does NOT prevent: the detectors judge the chart's render, but the role reads
@@ -223,39 +228,58 @@ def build_argv(context, namespace, resource, name):
 # exception is only on the AUTH word, so SECRET_AUTH_TYPE still fires by SECRET. AUTH_TYPE_X, AUTH_HEADER,
 # X_AUTH_Y, BASIC_AUTH still fire (cold review of 6e1fac5, F4b; owner decision round 8).
 # CRED / CREDS count as a word (DB_CREDS), not inside CREDIT.
-# BEARER and LOGIN count anywhere in a name; PIN and OTP count only as a whole underscore-separated
-# word ((^|_)PIN(_|$)), so SPINDLE and PINNED are clean; a camelCase authPin is not seen (cold review of 6e1fac5, F4).
-CRED_NAME_RE = re.compile(r"(PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|(^|_)CREDS?(_|$)|DSN|JWT|SALT|SIGNING"
-                          r"|COOKIE|AUTHORIZATION|(^|_)AUTH(?!_TYPE\Z)(_|$)|BEARER|LOGIN|(^|_)PIN(_|$)|(^|_)OTP(_|$))", re.I)
+# BEARER, LOGIN and HMAC count anywhere in a name. The WHOLE-TOKEN words (cold review of e33a362,
+# AG-2 and AG-4: CRED, CREDS, AUTH, PIN, OTP, TOTP, PW, PSK, PAT, WEBHOOK) count only between two
+# non-alphanumeric characters or the ends, whatever the separator (`_`, `-`, `.`, `/`: env names,
+# header names, annotation and label keys, file-like data keys), so SPINDLE, PINNED, AUTHOR, CREDIT,
+# PATH, PATTERN and UPWARD are clean. Limits (stated, pinned in a test): a name with the word glued
+# to another (OTPSEED, PINCODE) or in camelCase (authPin); PRIVATE with no other word.
+_WHOLE_WORDS = ("pw", "psk", "pat", "pin", "otp", "totp", "webhook")
+_SEP_L, _SEP_R = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
+_WHOLE_ALT = _SEP_L + "(?:" + "|".join(_WHOLE_WORDS) + ")" + _SEP_R
+CRED_NAME_RE = re.compile(r"(PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|DSN|JWT|SALT|SIGNING|HMAC"
+                          r"|COOKIE|AUTHORIZATION|BEARER|LOGIN"
+                          r"|(^|[^A-Za-z0-9])(?:CREDS?|PIN|OTP|TOTP|PW|PSK|PAT|WEBHOOK)([^A-Za-z0-9]|$)"
+                          r"|(^|[^A-Za-z0-9])AUTH(?![^A-Za-z0-9]TYPE\Z)([^A-Za-z0-9]|$))", re.I)
 # cold review of 6e1fac5, F4a; owner decision round 8: annotation and label KEYS are always name-checked,
-# except these two key strings, by exact equality (no prefix, no case-fold).
+# except these two key strings, by exact equality (no prefix, no case-fold), and (cold review of e33a362,
+# AG-6) only on an ANNOTATION (metadata.annotations or a pod template's annotations, never a label)
+# whose value is exactly 64 lowercase hex (META_VALUE_RE, fullmatch); any other value is a finding.
 _CHK_REASON = ("a declared checksum annotation: the key names the Secret it hashes; "
                "its value is a hash, still walked by B")
 META_KEY_EXEMPT = {"checksum/secret": _CHK_REASON, "checksum/secrets": _CHK_REASON}
+META_VALUE_RE = re.compile(r"[0-9a-f]{64}")
 # ONE list of credential words (cold review of 6e1fac5, F1): the union of the words in LEAF_RE, _PW_WORDS
-# and CRED_FLAG_RE. CRED_FLAG_RE, the bare-flag test and the whitespace-assignment line test are built
+# and CRED_FLAG_RE. CRED_FLAG_RE, the bare-flag test and the line test (LINE_CRED_RE) are built
 # from it; LEAF_RE and _PW_WORDS keep their own spelling (they are anchored differently).
 # Drift guard (owner decision round 8): a test pins which words LEAF_RE and _PW_WORDS do NOT match:
 #   LEAF_RE misses "basic": a values key like basicAuth is already caught by "auth"; "basic" alone would
 #     overmatch every leaf named basic*.
 #   _PW_WORDS misses "bearer" and "basic": those are Authorization header schemes read by AUTH_WORD_RE
 #     as "bearer <tok>" / "basic <b64>", not a name=value assignment word.
+#   _WHOLE_WORDS (pw, psk, pat, pin, otp, totp, webhook; cold review of e33a362, AG-4) are not in CRED_WORDS:
+#     they match only as a whole token (CRED_NAME_RE, flags, LINE_CRED_RE), so neither LEAF_RE nor
+#     _PW_WORDS holds them (a values key `pw` is not a leaf of A, and `pw: V` is not a PW_ASSIGN_RE
+#     assignment; LINE_CRED_RE reads it). hmac is a substring word and is in both.
 # A word added here must be placed (in LEAF_RE / _PW_WORDS, or in that test's stated misses).
 CRED_WORDS = ("pass", "password", "passwd", "passphrase", "pwd", "secret", "token", "key", "api key",
               "credential", "cred", "creds", "dsn", "auth", "jwt", "salt", "bearer", "cookie", "signing",
-              "basic")
+              "basic", "hmac")
 _WORD_ALT = "|".join(re.escape(w).replace(r"\ ", "[_ -]?") for w in CRED_WORDS)
-CRED_WORD_RE = re.compile(_WORD_ALT, re.I)
+# every credential word of a name: the substring words, or a whole-token word (flags, lines, bare flags)
+_ANY_ALT = _WORD_ALT + "|" + _WHOLE_ALT
+CRED_WORD_RE = re.compile(_ANY_ALT, re.I)
 USER_NAME_RE = re.compile(r"USER", re.I)  # a credential only when paired with a password-shaped name
 # A's leaf names: the words of CRED_NAME_RE plus pwd, dsn, creds, auth, jwt, salt, bearer, cookie,
 # signing, passphrase, anywhere in the key, any case (overmatch: author, authType)
 LEAF_RE = re.compile(r"(pass(word|wd|phrase)?|pwd|secret|token|key|credential|creds?|dsn|auth|jwt|salt"
-                     r"|bearer|cookie|signing)", re.I)
-# `(?=[\w-]*?(alt))` finds the word once, `[\w-]*+` then takes the whole token: linear, and the
-# same strings as `[\w-]*(alt)[\w-]*` followed by (=|\s|$)
-CRED_FLAG_RE = re.compile(r"(^|\s)--?(?=[\w-]*?(?:" + _WORD_ALT + r"))"  # cold review of 6e1fac5, F1
-                          r"[\w-]*+(=|\s|$)", re.I)
-_FLAG_NAME_RE = re.compile(r"--?[\w-]++")
+                     r"|bearer|cookie|signing|hmac)", re.I)
+# `(?=[\w.-]*?(alt))` finds the word once, `[\w.-]*+` then takes the whole token: linear, and the
+# same strings as `[\w.-]*(alt)[\w.-]*` followed by (=|\s|$). `.` is a name character (cold review of
+# e33a362, AG-3: --spring.datasource.password, --tls.key); the words are CRED_WORDS and _WHOLE_WORDS.
+CRED_FLAG_RE = re.compile(r"(^|\s)--?(?=[\w.-]*?(?:" + _ANY_ALT + r"))"  # cold review of 6e1fac5, F1
+                          r"[\w.-]*+(=|\s|$)", re.I)
+_FLAG_NAME_RE = re.compile(r"--?[\w.-]++")
 # short flags that carry the credential in the same item: -u user:pw, -phunter2,
 # --user=user:pw, "--user user:pw"
 CRED_SHORT_RE = re.compile(r"(^|\s)(-u\s*\S*:\S+|--user[=\s]\s*\S*:\S+|-p(?!\d+(\s|$))\S+)")
@@ -291,21 +315,53 @@ TOKEN_SHAPE_RE = re.compile(
 # No leading [\w.-]* in the match and no backtracking into the run: either is quadratic on a
 # long unbroken value.
 _PW_WORDS = (r"password|passwd|passphrase|pwd|secret|api[_-]?key|token|credential|pass|key|auth|creds?"
-             r"|dsn|jwt|salt|cookie|signing")
+             r"|dsn|jwt|salt|cookie|signing|hmac")
 # cold review of 6e1fac5, F5: a quote may be backslash-escaped (JSON inside a string: {\"password\": \"V\"})
 _NAME_END = r"[\w.-]++(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?+"  # possessive: a skipped \" must not let the \ be the value
 PW_ASSIGN_RE = re.compile(
     r"(?<![\w.-])(?:(?=[\w.-]*?(?:" + _PW_WORDS + r"))" + _NAME_END + _REF + r"[^\s\"']"
     r"|(?=[\w.-]*?login)" + _NAME_END + r"[^\s\"':]++:[^\s\"'])", re.I)
-# cold review of 6e1fac5, F3: a LINE whose first word (after spaces and an optional `set $`) holds a
-# credential word, then whitespace, then a non-empty token that is not a reference: `requirepass V`,
-# `masterauth V`, a netrc `password V`, `set $pwd "V";`. Anchored at a line start (re.M), the first
-# word is found once by the lookahead and taken possessively: linear. Prose goes the OVERMATCH way:
-# `passwords are checked` is a finding (first word holds "pass"); `# a comment about passwords` is not
-# (its first word is `#`). Does NOT catch: a name with no word of CRED_WORDS (`set $pw "V"`).
-WS_ASSIGN_RE = re.compile(
-    r"^[ \t]*+(?:set[ \t]++\$)?(?=[\w.-]*?(?:" + _WORD_ALT + r"))[\w.-]*+[ \t]++" + _REF + r"\S",
-    re.I | re.M)
+# cold review of e33a362, AG-1 (replaces WS_ASSIGN_RE of 6e1fac5, F3, which was anchored at the first
+# word of a line). On ONE line, anywhere in it: a name (a run of [\w.-]) that holds a credential word
+# (any of CRED_WORDS, or a whole-token word of _WHOLE_WORDS), then a separator run made only of spaces,
+# tabs and : = > " ' ( , then a token that is not a reference (_REF) and not empty. Catches
+# `requirepass V`, `CREATE USER a WITH PASSWORD 'V';`, `echo requirepass V >> f`, `mysqladmin -u r password V`,
+# `machine h login u password V`, `proxy_set_header X-Api-Key V;`, `<password>V</password>`, `set $pwd "V";`,
+# and `sentinel auth-pass mymaster V` (the name is followed by the token `mymaster`: caught, whatever the
+# token is; it is not read as a name and a value). A line whose first non-blank character is `#` is
+# skipped, as WS_ASSIGN_RE did (`# requirepass V` is clean); PW_ASSIGN_RE still reads `name: V` on it.
+# Empty stays clean: `password:`, `password: ""`, `password: ''` (the token may not follow a doubled
+# quote), `<password></password>` (the token may not be a closing tag).
+# OVERMATCH, the safe direction (cold review of e33a362, AG-8; the cost on this chart is measured in the
+# round-9 report): any line with a credential word followed by a token is a finding, so `passwords are
+# checked`, `the password is x`, `proxy_cache_key "$scheme$host$request_uri";`, `auth_basic off;`,
+# `ssl_session_ticket_key /etc/x/ticket.key;`, `{"password": "", "user": "x"}` and `getPassword()` are
+# unread (a gap, exit 3), never read. Does NOT catch: a name with no credential word as a word or a
+# substring (`set $upw "V"`, OTPSEED, PINCODE, PRIVATE); a value on the NEXT line with no `:` or `=` after
+# the name (`password` newline `V`; PW_ASSIGN_RE reads `password:` newline `V`; the Hadoop pair is below); a value that follows a separator other than the nine above (`password |`).
+# Linear: the `^` anchor and the lazy `[^\n]*?` walk the line once; the name starts only after a
+# non-name character (lookbehind); the lookahead finds the word once, the run is taken possessively
+# and so is the separator run.
+_NAME_WORD = r"(?=[\w.-]*?(?:" + _ANY_ALT + r"))[\w.-]*+"
+LINE_CRED_RE = re.compile(
+    r"^(?![ \t]*+#)[^\n]*?(?<![\w.-])" + _NAME_WORD + r"[ \t:=>\"'(,]++" + _REF
+    + r"(?<!\"\")(?<!'')(?!</)\S", re.I | re.M)
+# The Hadoop pair over two lines: <name>fs.s3a.secret.key</name> then <value>V</value>. A name that
+# holds a credential word, then a <value> that is not empty and not a reference. Linear: literal
+# anchors, one possessive name run, possessive whitespace.
+HADOOP_CRED_RE = re.compile(
+    r"<name>[ \t]*+" + _NAME_WORD + r"[ \t]*+</name>\s*+<value>\s*+" + _REF + r"(?!</value>)\S", re.I)
+# redis-cli takes its password after -a: in one line, `redis-cli` and later ` -a ` and a token that is not
+# a reference (cold review of e33a362, AG-3). A function: one find per line, one scan from there.
+_REDIS_A_RE = re.compile(r"(?<![^\s])-a[ \t]++[\"']?+" + _REF + r"\S")
+
+
+def _redis_cli_a(v):
+    for line in v.split("\n"):
+        i = line.find("redis-cli")
+        if i >= 0 and _REDIS_A_RE.search(line, i):
+            return True
+    return False
 # Schemeless userinfo: u:pw@host after the start or a space, =, /, , or ; (--db=u:pw@h,
 # u:pw@h:5432/db). Not an image with a digest (repo/name:tag@sha256:...). A function and not
 # one regex: the password may hold = , ; so a regex would rescan it from each delimiter.
@@ -346,7 +402,8 @@ def _value_shape(v):
     v = str(v)
     return bool(URL_USERINFO_RE.search(v) or AUTH_WORD_RE.search(v) or PW_ASSIGN_RE.search(v)
                 or CRED_SHORT_RE.search(v) or TOKEN_SHAPE_RE.search(v) or _schemeless_userinfo(v)
-                or WS_ASSIGN_RE.search(v))  # cold review of 6e1fac5, F3
+                or LINE_CRED_RE.search(v) or HADOOP_CRED_RE.search(v)  # cold review of e33a362, AG-1
+                or _redis_cli_a(v))  # cold review of e33a362, AG-3
 
 
 _CRED_USER_ITEMS = ("-u", "--user")
@@ -363,10 +420,17 @@ _CONTAINER_LISTS = ("containers", "initContainers", "ephemeralContainers")
 _OLD_FIELDS = ("env", "args", "command")  # read by the older, named rules in b_findings
 
 
-def _paired_user(items, i):
+def _has_redis_cli(items):
+    return any(isinstance(x, str) and x.rsplit("/", 1)[-1] == "redis-cli" for x in items)
+
+
+def _paired_user(items, i, redis=None):
     """A bare -u or --user followed by an item that holds user:password; a bare
     --password, --pass, --token, --basic or --auth followed by any item; a bare -p
-    followed by an item that is not a number and does not start with -."""
+    followed by an item that is not a number and does not start with -; a bare -a
+    followed by an item that is not a reference, when some item of the list has the
+    basename redis-cli (redis: _has_redis_cli(items), computed once per list by a
+    caller that tests every item; None means compute it here)."""
     if not (isinstance(items[i], str) and i + 1 < len(items) and isinstance(items[i + 1], str)):
         return False
     nxt = items[i + 1]
@@ -374,6 +438,10 @@ def _paired_user(items, i):
         return ":" in nxt
     if _cred_next_item(items[i]):
         return True
+    if items[i] == "-a":  # redis-cli -a PASSWORD (cold review of e33a362, AG-3); `-a` alone elsewhere is clean
+        if redis is None:
+            redis = _has_redis_cli(items)
+        return redis and bool(_NOT_REF_RE.match(nxt))
     return items[i] == "-p" and not _NUMBER_RE.fullmatch(nxt) and not nxt.startswith("-")
 
 
@@ -386,8 +454,9 @@ def _walk(node, path, out, full):
         if _value_shape(node) or (full and CRED_FLAG_RE.search(node)):
             out.append(path)
     elif isinstance(node, list):
+        redis = _has_redis_cli(node) if full else False
         for i, v in enumerate(node):
-            if full and _paired_user(node, i):
+            if full and _paired_user(node, i, redis):
                 out.append("%s[%d]" % (path, i))
             _walk(v, "%s[%d]" % (path, i), out, full)
     elif isinstance(node, dict):
@@ -426,8 +495,11 @@ def b_findings(doc):
             _walk(md.get(part) or {}, "%s.%s" % (where, part), out, False)
             # cold review of 6e1fac5, F4a; owner decision round 8: the KEY is name-checked like an env
             # name; only the two exact strings of META_KEY_EXEMPT are skipped
-            for k in (md.get(part) or {}):
-                if k not in META_KEY_EXEMPT and CRED_NAME_RE.search(str(k)):
+            for k, kv in (md.get(part) or {}).items():
+                # AG-6: the exemption is for an annotation with a 64-hex value, never a label
+                exempt = (part == "annotations" and k in META_KEY_EXEMPT
+                          and isinstance(kv, str) and META_VALUE_RE.fullmatch(kv))
+                if not exempt and CRED_NAME_RE.search(str(k)):
                     out.append("%s.%s.%s (key)" % (where, part, k))
     if doc.get("kind") == "ConfigMap":
         for k in doc.get("binaryData") or {}:  # bytes this tool cannot test: any key is a finding
@@ -455,8 +527,9 @@ def b_findings(doc):
                     elif _value_shape(e.get("value")):
                         out.append("%s.env[%s] (value shape)" % (where, n))
                 items = [str(i) for i in (c.get("args") or []) + (c.get("command") or [])]
+                redis = _has_redis_cli(items)
                 for i, item in enumerate(items):
-                    if CRED_FLAG_RE.search(item) or _value_shape(item) or _paired_user(items, i):
+                    if CRED_FLAG_RE.search(item) or _value_shape(item) or _paired_user(items, i, redis):
                         out.append("%s.args[%d]" % (where, i))
                 for k, v in c.items():
                     if k not in _OLD_FIELDS:
@@ -999,7 +1072,8 @@ _WORD_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 def _safe_word(v):
     """A field manager or operation is free text that any client can set. It is
     printed only if it looks like a name."""
-    return v if isinstance(v, str) and _WORD_RE.match(v) else "<manager name withheld>"
+    ok = isinstance(v, str) and _WORD_RE.match(v) and not TOKEN_SHAPE_RE.search(v) and not _value_shape(v)
+    return v if ok else "<manager name withheld>"  # cold review of e33a362, AG-5
 
 
 def drift_rows(site, objs):

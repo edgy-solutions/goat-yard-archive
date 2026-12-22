@@ -1303,7 +1303,7 @@ def test_zr_the_word_list_login_references_and_linear_time():
     for v in hit:
         assert P.PW_ASSIGN_RE.search(v) and P._value_shape(v), "missed: %s" % v.replace(FK, "<v>")
         assert P.b_findings(_cm(v)) == ["data.a.conf (value shape)"], v.replace(FK, "<v>")
-    clean = ["login: bob", "login: $(X)", "key: ", "key: $(K)", "the password is " + FK, "loginx: y"]
+    clean = ["login: bob", "login: $(X)", "key: ", "key: $(K)", "loginx: y"]  # "the password is x" moved: AG-1
     for v in clean:
         assert not P._value_shape(v), "fired on a clean shape: %s" % v.replace(FK, "<v>")
     # 1b: LiteLLM's reference form is a reference only when NAME ends at the end, a space, a quote or a comma
@@ -1317,7 +1317,14 @@ def test_zr_the_word_list_login_references_and_linear_time():
     n = 200000
     adversaries = ["a" * n, "key" * (n // 3), "password" * (n // 8), "=a:" * (n // 3), "://" * (n // 3),
                    "sk-" * (n // 3), "login" * (n // 5), "a:b@" * (n // 4), "basic " * (n // 6),
-                   "-" * n, "." * n, "@" * n, "k" * (n - 1) + "="]
+                   "-" * n, "." * n, "@" * n, "k" * (n - 1) + "=",
+                   # round 9: the shapes of the new rules (LINE_CRED_RE, HADOOP_CRED_RE, redis -a, flags with
+                   # a dot, whole-token words, name separators)
+                   "password" + " " * n, "key " * (n // 4), "requirepass x\n" * (n // 14), "# password x\n" * (n // 13),
+                   "--a." * (n // 4), "<password>" * (n // 10), "x-auth-" * (n // 7), "<name>" * (n // 6),
+                   "<name>key</name>" * (n // 16), "redis-cli " * (n // 10), "redis-cli -a " * (n // 13),
+                   "pw " * (n // 3), "-a " * (n // 3), "p" * (n - 1) + "w", "\"\"" * (n // 2),
+                   "password " + "\"" * n, "password" + ":'" * (n // 2)]
     import signal
 
     def _too_slow(signum, frame):
@@ -1325,13 +1332,17 @@ def test_zr_the_word_list_login_references_and_linear_time():
     old = signal.signal(signal.SIGALRM, _too_slow)
     try:
         for s in adversaries:
-            signal.alarm(20)  # a quadratic search is stopped here instead of hanging the run
-            t0 = time.perf_counter()
-            P._value_shape(s)
-            P.b_findings(_env_doc([{"name": "A", "value": s}], [s, "--" + s + "!"]))
-            dt = time.perf_counter() - t0
-            signal.alarm(0)
-            assert dt < 1.0, "a %d-character value took %.2f s: %r" % (len(s), dt, s[:12])
+            # each entry point has its own 1 s (round 9 added entry points: one budget for all of them
+            # would be a tighter test than the 0.5 s a quadratic search needs ten times over)
+            for call in (lambda: P._value_shape(s), lambda: P.CRED_NAME_RE.search(s),
+                         lambda: P.b_findings(_env_doc([{"name": "A", "value": s}], [s, "--" + s + "!"])),
+                         lambda: P.b_findings(_env_doc([{"name": s, "value": "x"}], ["redis-cli", "-a", s]))):
+                signal.alarm(20)  # a quadratic search is stopped here instead of hanging the run
+                t0 = time.perf_counter()
+                call()
+                dt = time.perf_counter() - t0
+                signal.alarm(0)
+                assert dt < 1.0, "a %d-character value took %.2f s: %r" % (len(s), dt, s[:12])
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, old)
@@ -1413,12 +1424,13 @@ def test_zu_names_args_and_binary_data():
 
 def test_zv_the_stated_limits_are_pinned_both_ways():
     # not caught, by statement (docstring "Does NOT see")
-    for v in ("the password is " + FK, "my login is bob and the secret is " + FK, FK, "abc" + FK + "def",
-              "password=$ECRETNAME", "https://u:$ECRETNAME@h/x", "token: $TOKEN_VAR"):
-        # ("Basic short" moved to the overmatch list: the F3 line rule reads it)
+    for v in (FK, "abc" + FK + "def", "password=$ECRETNAME", "https://u:$ECRETNAME@h/x", "token: $TOKEN_VAR",
+              "the pass" + "phrase\n" + FK, "OTPSEED=" + FK, "PRIVATE " + FK, "set $up" + "w \"" + FK + "\";"):
+        # ("Basic short", "the password is x" moved to the overmatch list: LINE_CRED_RE reads them, AG-1)
         assert not P._value_shape(v), "the stated limit moved (now caught): %s" % v.replace(FK, "<v>")
     # overmatch, by statement
-    for v in ("monkey: x", "AUTH_TYPE=basic", "postgres://user@host", "basic configuration", "Basic short"):
+    for v in ("monkey: x", "AUTH_TYPE=basic", "postgres://user@host", "basic configuration", "Basic short",
+              "the password is " + FK, "my login is bob and the secret is " + FK):
         assert P._value_shape(v), "the stated overmatch is gone: %s" % v
     # the limits are in the docstring
     for phrase in ("prose that", "$ECRETNAME", "os.environ/NAME", "N-1", "N-2", "N-3", "cold review of 0e77ac3"):
@@ -1542,20 +1554,24 @@ def test_zzb_a_whitespace_separated_name_and_value_line_is_a_finding():
     hit = ["requirepass " + FK, "masterauth " + FK, "password " + FK, '  set $pwd "' + FK + '";',
            'set $password "%s";' % FK, "port 6379\nrequirepass " + FK + "\nbind x", "\tpass\t" + FK]
     for v in hit:
-        assert P.WS_ASSIGN_RE.search(v) and P._value_shape(v), "missed: %s" % v.replace(FK, "<v>")
+        assert P.LINE_CRED_RE.search(v) and P._value_shape(v), "missed: %s" % v.replace(FK, "<v>")
         assert P.b_findings(_cm(v)) == ["data.a.conf (value shape)"], v.replace(FK, "<v>")
+    # round 9 (AG-1): the first-word anchor is gone, so a word later in the line is a finding too;
+    # `#` at the start of a line still skips it
     clean = ["requirepass ${REDIS_PW}", "requirepass $(REDIS_PW)", "requirepass $REDIS_PW", "requirepass",
-             "requirepass   ", "port 6379", "a requirepass " + FK, "# a comment about passwords",
-             "x\n# requirepass " + FK]
+             "requirepass   ", "port 6379", "# a comment about passwords", "x\n# requirepass " + FK,
+             "  \t# requirepass " + FK]
     for v in clean:
         assert not P._value_shape(v), "fired on a clean shape: %s" % v.replace(FK, "<v>")
-    # the stated direction of the prose cases: a prose line whose FIRST word holds a credential word is
-    # a finding (overmatch); one that starts with another word is not (a limit, pinned both ways)
+    assert P._value_shape("a requirepass " + FK) and P._value_shape("x\n  a requirepass " + FK)
+    # the stated direction of the prose cases: a prose line with a credential word and a token after it
+    # is a finding (overmatch)
     assert P._value_shape("passwords are checked")
     assert P._value_shape("Basic FAKE") and P._value_shape("basic 1234567") and P._value_shape("Basic short")
-    # a name with no word of the list is not seen (stated limit)
-    assert not P._value_shape('set $pw "%s";' % FK)
-    assert "Does NOT solve (cold review of 6e1fac5, F3)" in P.__doc__
+    # a name with no credential word at all is not seen (stated limit)
+    assert not P._value_shape('set $up' + 'w "%s";' % FK)
+    assert "Does NOT solve (cold review of e33a362, AG-1" in P.__doc__
+    assert not hasattr(P, "WS_ASSIGN_RE"), "WS_ASSIGN_RE is replaced by LINE_CRED_RE"
 
 
 def test_zzc_annotation_and_label_keys_are_name_checked_except_two_exact_strings():
@@ -1584,15 +1600,39 @@ def test_zzc_annotation_and_label_keys_are_name_checked_except_two_exact_strings
                     assert not (f.endswith(" (key)") and (".annotations." in f or ".labels." in f)), f
         assert real_keys, "no annotation or label read: the check above would pass on nothing"
         # mutants that must fire: the exemption is exact equality, no case-fold, no prefix, no suffix
-        def tm(key):
+        def tm(key, value=_DIGEST):
             return {"kind": "Deployment", "metadata": {"name": "d"}, "spec": {"template": {
-                "metadata": {"annotations": {key: "a"}}, "spec": {"containers": []}}}}
+                "metadata": {"annotations": {key: value}}, "spec": {"containers": []}}}}
         for key in ("checksum/secret", "checksum/secrets"):
             assert P.b_findings(tm(key)) == [], key
         for key in ("Checksum/secret", "checksum/secret/x", "checksum/secret-token", "x/checksum/secret",
                     "checksum/secretX", "checksum/configmap-secret"):
             assert P.b_findings(tm(key)) == ["template.metadata.annotations.%s (key)" % key], key
         assert "Does NOT solve (cold review of 6e1fac5, F4a" in P.__doc__
+
+
+def test_zzn_the_checksum_exemption_is_an_annotation_with_64_hex_and_nothing_else():
+    # cold review of e33a362, AG-6
+    key = "checksum/secret"
+    ann = "metadata.annotations.checksum/secret (key)"
+    # exempt: an annotation (object or pod template) whose value is exactly 64 lowercase hex
+    assert P.b_findings({"kind": "ConfigMap", "metadata": {"name": "x", "annotations": {key: _DIGEST}}}) == []
+    tm = {"kind": "Deployment", "metadata": {"name": "d"}, "spec": {"template": {
+        "metadata": {"annotations": {key: _DIGEST}}, "spec": {"containers": []}}}}
+    assert P.b_findings(tm) == []
+    # a credential-looking value under that key, on a ConfigMap annotation and on a Service label
+    assert P.b_findings({"kind": "ConfigMap", "metadata": {"name": "x", "annotations": {key: FK}}}) == [ann]
+    assert P.b_findings({"kind": "Service", "metadata": {"name": "s", "labels": {key: FK}}}) == [
+        "metadata.labels.checksum/secret (key)"]
+    assert P.b_findings({"kind": "Service", "metadata": {"name": "s", "labels": {key: _DIGEST}}}) == [
+        "metadata.labels.checksum/secret (key)"], "a label is never exempt, whatever the value"
+    tm["spec"]["template"]["metadata"] = {"labels": {key: _DIGEST}}
+    assert P.b_findings(tm) == ["template.metadata.labels.checksum/secret (key)"]
+    # the value must fullmatch: 63, 65, upper case, a trailing newline, a non-string
+    for bad in (_DIGEST[:63], _DIGEST + "0", _DIGEST.upper(), _DIGEST + "\n", "g" * 64, 7, None):
+        obj = {"kind": "ConfigMap", "metadata": {"name": "x", "annotations": {key: bad}}}
+        assert P.b_findings(obj) == [ann], repr(bad)
+    assert "AG-6" in P.__doc__
 
 
 def test_zzh_the_word_lists_agree_except_for_the_stated_misses():
@@ -1603,6 +1643,17 @@ def test_zzh_the_word_lists_agree_except_for_the_stated_misses():
     assert leaf_miss == {"basic"}, leaf_miss
     assert pw_miss == {"bearer", "basic"}, pw_miss
     assert len(P.CRED_WORDS) == len(set(P.CRED_WORDS))
+    # round 9 (AG-4): hmac is a substring word, placed in both; the whole-token words are in neither
+    # (stated misses): they act on names, flags and lines, not on a values key or a name=value assignment
+    assert "hmac" in P.CRED_WORDS and P.LEAF_RE.search("hmac") and pw.search("hmac")
+    assert P._WHOLE_WORDS == ("pw", "psk", "pat", "pin", "otp", "totp", "webhook")
+    assert not any(w in P.CRED_WORDS for w in P._WHOLE_WORDS)
+    assert {w for w in P._WHOLE_WORDS if not P.LEAF_RE.search(w)} == set(P._WHOLE_WORDS)
+    assert {w for w in P._WHOLE_WORDS if not pw.search(w)} == set(P._WHOLE_WORDS)
+    for w in P._WHOLE_WORDS:  # but each one fires in all three places that take it
+        assert P.CRED_NAME_RE.search("X_" + w.upper()), w
+        assert P.CRED_FLAG_RE.search("--" + w + "=1") and P._cred_next_item("--" + w), w
+        assert P.LINE_CRED_RE.search(w + " " + FK), w
 
 
 def test_zzd_json_escaped_inside_a_string_is_a_password_assignment():
@@ -1667,6 +1718,27 @@ def test_zzg_the_two_exempt_paths_are_exact_and_never_silent():
     with scratch_chart("FOO_CONF", ".Values.other.postgres.auth.user",
                        values_extra="\nother:\n  postgres:\n    auth:\n      user: " + FK + "\n"):
         assert _ui_caught()[0] is True, "other.postgres.auth.user must not be exempt"
+    # (vi) cold review of e33a362, AG-7: no case-fold, no escaped-dot spelling, no key beneath the leaf.
+    # The leaf paths first (what detect_a compares), then each through a render, so that a case-fold
+    # mutant of the exemption in detect_a fails here
+    for tree, leaf in (({"Postgres": {"Auth": {"User": FK}}}, "Postgres.Auth.User"),
+                       ({"postgres": {"auth": {"USER": FK}}}, "postgres.auth.USER"),
+                       ({"postgres.auth.user": FK}, "postgres\\.auth\\.user"),
+                       ({"postgres": {"auth": {"user": {"x": FK}}}}, "postgres.auth.user.x")):
+        assert [p for p, _ in P.credential_leaf_info(tree)[0]] == [leaf], leaf
+        assert leaf not in P.A_EXEMPT_LEAVES, leaf
+    with scratch_chart("FOO_CONF", ".Values.Postgres.Auth.User",
+                       values_extra="\nPostgres:\n  Auth:\n    User: " + FK + "\n"):
+        assert _ui_caught()[0] is True, "Postgres.Auth.User must not be exempt (no case-fold)"
+    with scratch_chart("FOO_CONF", ".Values.postgres.auth.USER",
+                       values_edit=lambda t: t.replace("\n    user: user\n", "\n    user: user\n    USER: " + FK + "\n", 1)):
+        assert _ui_caught()[0] is True, "postgres.auth.USER must not be exempt (no case-fold)"
+    with scratch_chart("FOO_CONF", '(index .Values "postgres.auth.user")',
+                       values_extra='\n"postgres.auth.user": ' + FK + "\n"):
+        assert _ui_caught()[0] is True, "postgres\\.auth\\.user must not be exempt (no dotted-key form)"
+    with scratch_chart("FOO_CONF", ".Values.postgres.auth.user.x",
+                       values_edit=lambda t: t.replace("\n    user: user\n", "\n    user:\n      x: " + FK + "\n", 1)):
+        assert _ui_caught()[0] is True, "postgres.auth.user.x must not be exempt (no prefix match)"
     # the NOTE lines: one per release and exempt path, printed before the results, with the reason
     code, out, err = offline()
     notes = [l for l in out.splitlines() if l.startswith("NOTE: detector A exempts ")]
@@ -1678,6 +1750,150 @@ def test_zzg_the_two_exempt_paths_are_exact_and_never_silent():
     assert all(i < first_result for i, l in enumerate(out.splitlines()) if l.startswith("NOTE: detector A")), out
 
 
+def _finds(v):
+    """A ConfigMap value is a finding by shape, and nothing else."""
+    return P.b_findings(_cm(v)) == ["data.a.conf (value shape)"] and P._value_shape(v)
+
+
+def test_zzi_a_credential_word_then_a_token_on_one_line_and_the_hadoop_pair_are_findings():
+    # cold review of e33a362, AG-1. Every literal is built from pieces.
+    q, pw = "'", "pass" + "word"
+    hit = ["CREATE USER app WITH " + pw.upper() + " " + q + FK + q + ";", "ALTER ROLE app " + pw.upper() + " " + q + FK + q,
+           'sh -c "echo require' + 'pass ' + FK + ' >> /etc/redis.conf"', "mysqladmin -u root " + pw + " " + FK,
+           "sentinel auth-" + "pass mymaster " + FK,  # decided: caught by the rule (token `mymaster` follows the name)
+           "export require" + "pass " + FK, "machine h login u " + pw + " " + FK,
+           "proxy_set_header X-Api-" + "Key " + FK + ";", "<" + pw + ">" + FK + "</" + pw + ">",
+           "<name>fs.s3a.sec" + "ret.key</name>\n    <value>" + FK + "</value>",
+           "  <name>fs.s3a.sec" + "ret.key</name><value>\n" + FK + "</value>"]
+    for v in hit:
+        assert _finds(v), "missed: %s" % v.replace(FK, "<v>")
+    for v in hit[-2:]:  # the Hadoop pair is read by its own rule: no line of it has a name and a token
+        assert P.HADOOP_CRED_RE.search(v) and not P.LINE_CRED_RE.search(v), v.replace(FK, "<v>")
+    clean = [pw + ": ${DB_" + pw.upper() + "}", "api_" + "key: os.environ/OPENROUTER_API_" + "KEY", pw + " $(PW)",
+             pw + ":", pw + ": " + '""', pw + ": " + q + q, "<" + pw + "></" + pw + ">", pw, pw + " ",
+             "# a comment about " + pw + "s", "x\n# require" + "pass " + FK, "    # " + pw + " " + FK,
+             "<name>fs.s3a.sec" + "ret.key</name>\n<value>${S3_KEY}</value>",
+             "<name>fs.s3a.sec" + "ret.key</name>\n<value></value>", "<name>fs.s3a.sec" + "ret.key</name>",
+             "<name>a.b</name>\n<value>" + FK + "</value>", "<value>" + FK + "</value>"]
+    for v in clean:
+        assert not P._value_shape(v), "fired on a clean shape: %s" % v.replace(FK, "<v>")
+    # the rule is the same on a name in the middle of a line, behind a quote and behind a bracket
+    for v in ('{"x": 1, "pass' + 'word": "%s"}' % FK, "a(" + "pass" + "word " + FK + ")", "cmd --x " + "tok" + "en=" + FK):
+        assert P._value_shape(v), v.replace(FK, "<v>")
+    # stated limits, pinned: the value on the next line with no : or =, a name with no credential word
+    assert not P._value_shape(pw + "\n  " + FK) and not P._value_shape("set $up" + 'w "' + FK + '";')
+    assert P._value_shape(pw + ":\n  " + FK), "PW_ASSIGN_RE reads a `:` then the next line, as before"
+    assert "Does NOT solve (cold review of e33a362, AG-1" in P.__doc__
+
+
+def test_zzj_the_whole_word_rules_take_any_non_alphanumeric_separator():
+    # cold review of e33a362, AG-2
+    keys = ["example.com/auth", "x-auth", "a.auth", "example.com/basic-auth", "example.com/otp", "example.com/pin",
+            "example.com/creds", "x/auth"]
+    for k in keys:
+        svc = {"kind": "Service", "metadata": {"name": "s", "annotations": {k: "v"}}}
+        assert P.b_findings(svc) == ["metadata.annotations.%s (key)" % k], k
+    tmpl = {"kind": "Deployment", "metadata": {"name": "d"}, "spec": {"template": {
+        "metadata": {"annotations": {"x/auth": "v"}}, "spec": {"containers": []}}}}
+    assert P.b_findings(tmpl) == ["template.metadata.annotations.x/auth (key)"]
+    for k in ("redis.auth", "app.pin", "app-otp"):
+        assert P.b_findings({"kind": "ConfigMap", "metadata": {"name": "x"}, "data": {k: "v"}}) == [
+            "data.%s (key)" % k], k
+    for h in ("X-Auth", "X-Otp", "X-Pin"):
+        got = P.b_findings(_c_doc({"livenessProbe": {"httpGet": {"httpHeaders": [{"name": h, "value": "v"}]}}}))
+        assert len(got) == 1 and got[0].endswith("(name)"), (h, got)
+    assert P.b_findings(_env_doc([{"name": "SERVICE-AUTH", "value": "v"}])) == ["containers[c].env[SERVICE-AUTH] (name)"]
+    for n in ("SPIN", "PINNED", "AUTHOR", "CREDIT", "PATH", "PATTERN", "UPWARD", "x-auth-type", "auth.type",
+              "example.com/auth-type", "X.AUTH.TYPE"):
+        assert not P.CRED_NAME_RE.search(n), n
+        assert not P.b_findings(_env_doc([{"name": n, "value": "v"}])), n
+    for n in ("AUTH_TYPE_X", "SECRET_AUTH_TYPE", "AUTH_HEADER", "x-auth-type-x", "auth.type.x", "auth-types"):
+        assert P.CRED_NAME_RE.search(n), n
+
+
+def test_zzk_a_dotted_flag_and_redis_cli_dash_a_are_findings():
+    # cold review of e33a362, AG-3
+    for flag in ("--spring.datasource.password", "--tls.key", "-tls.key"):
+        assert P.b_findings(_env_doc([], [flag, FK])) == ["containers[c].args[0]"], flag
+        assert P.b_findings(_env_doc([], ["sh", "-c", "run %s %s" % (flag, FK)])) == ["containers[c].args[2]"], flag
+        assert P.b_findings(_env_doc([], [flag + "=" + FK])) == ["containers[c].args[0]"], flag
+        assert P._paired_user([flag, FK], 0) and P._cred_next_item(flag), flag
+    assert not P.b_findings(_env_doc([], ["--web.config.file", "/etc/x.yml", "--storage.tsdb.path", "/data"]))
+    # redis-cli -a: an item with the basename redis-cli in the list, then -a, then the credential
+    for args, at in ((["redis-cli", "-a", FK, "ping"], 1), (["/usr/bin/redis-cli", "-h", "x", "-a", FK], 3),
+                     (["-h", "x", "-a", FK, "redis-cli"], 2)):
+        assert P.b_findings(_env_doc([], args)) == ["containers[c].args[%d]" % at], args
+    assert P.b_findings(_c_doc({"lifecycle": {"preStop": {"exec": {"command": ["redis-cli", "-a", FK]}}}})) == [
+        "containers[ui].lifecycle.preStop.exec.command[1]"]
+    for args in (["-a", FK], ["tar", "-a", FK], ["redis-cli", "-a"], ["redis-cli", "-a", "$(PW)"],
+                 ["redis-cli", "-a", "${PW}"], ["my-redis-cli", "-a", FK], ["redis-cli", "ping", "-h", "x"]):
+        assert not P.b_findings(_env_doc([], args)), args
+    # one string: redis-cli, later ` -a `, then a token that is not a reference, on one line
+    for v in ("redis-cli -h x -a " + FK + " ping", "redis-cli ping -a " + FK, "sh -c 'redis-cli -a \"" + FK + "\"'",
+              "echo x\nredis-cli -a " + FK):
+        assert P._value_shape(v), v.replace(FK, "<v>")
+    for v in ("redis-cli -h x ping", "tar -a x", "redis-cli -a $REDIS_PW", 'redis-cli -a "${PW}"', "-a " + FK,
+              "redis-cli ping\ntar -a " + FK, "redis-cli -a"):
+        assert not P._value_shape(v), v.replace(FK, "<v>")
+
+
+def test_zzl_abbreviations_are_names_flags_and_line_words_only_as_whole_tokens():
+    # cold review of e33a362, AG-4
+    url = "https://hooks.example.com/services/T0/B0/" + FK
+    for n, val in (("PW", FK), ("GITHUB_PAT", FK), ("HMAC", FK), ("TOTP_SEED", FK), ("WEBHOOK_URL", url), ("DB_PSK", FK),
+                   ("x.hmac-key", FK)):
+        assert P.b_findings(_env_doc([{"name": n, "value": val}])) == ["containers[c].env[%s] (name)" % n], n
+    for flag in ("--pw", "--psk", "--pat", "-pw"):
+        assert P.b_findings(_env_doc([], [flag, FK])) == ["containers[c].args[0]"], flag
+        assert P.b_findings(_env_doc([], [flag + "=" + FK])) == ["containers[c].args[0]"], flag
+        assert P.b_findings(_env_doc([], ["run " + flag + " " + FK])), flag
+    for n in ("PATH", "PATTERN", "UPWARD", "SPIN", "PINNED", "SPAT", "TYPEWRITER"):
+        assert not P.b_findings(_env_doc([{"name": n, "value": "v"}])), n
+    assert not P.b_findings(_env_doc([], ["--path", "/x", "--pattern", "y", "--upward", "z"]))
+    # in a line: a whole-token word, then a token
+    for v in ("pw " + FK, "export PW=" + FK, "psk: " + FK, "set $pw \"" + FK + "\";"):
+        assert P._value_shape(v), v.replace(FK, "<v>")
+    for v in ("path /x", "pattern y", "upward z", "PATH=/usr/bin"):
+        assert not P._value_shape(v), v
+    # stated limits, pinned: the word glued to another, and PRIVATE with no other word
+    for n in ("OTPSEED", "PINCODE", "PRIVATE"):
+        assert not P.CRED_NAME_RE.search(n), n
+        assert not P.b_findings(_env_doc([{"name": n, "value": FK}])), n
+    for phrase in ("AG-4", "OTPSEED", "PINCODE", "PRIVATE"):
+        assert phrase in P.__doc__, phrase
+
+
+def test_zzm_a_manager_name_with_a_credential_shape_is_withheld():
+    # cold review of e33a362, AG-5
+    ghp = "ghp_" + "A" * 36
+    assert P._safe_word("kubectl-edit") == "kubectl-edit" and P._safe_word("helm") == "helm"
+    for w in (ghp, "x" + ghp, "AKIA" + "FAKEPLANT" + "1234567", "pass" + "word:" + FK, "tok" + "en:" + FK,
+              "evil\nmanager", None, 7):
+        assert P._safe_word(w) == "<manager name withheld>", repr(w)[:20]
+
+    def hostile(live, test):
+        mf = find(test, "services", "gya-frontend-ui")["metadata"]["managedFields"]
+        mf.append({"manager": ghp, "operation": "Update", "time": T_LATER})
+    code, out, err = offline(hostile)
+    assert ghp not in out + err and "manager=<manager name withheld>" in out, out
+
+
+def test_zzo_ordinary_config_lines_with_a_credential_word_are_findings_never_read():
+    # cold review of e33a362, AG-8: the stated overmatch, the safe direction
+    for v in ('proxy_cache_' + 'key "$scheme$host$request_uri";', "auth_basic off;",
+              "ssl_session_ticket_" + "key /etc/x/ticket.key;"):
+        assert _finds(v), v
+        assert P.detect_b([_cm(v)]) == {"ConfigMap/x"}, v
+    # the same lines with a reference value, or none, are clean
+    for v in ("auth_basic", "proxy_cache_" + "key ${KEY}"):
+        assert not P._value_shape(v), v
+    import inspect
+    src = inspect.getsource(P)
+    for line in ("proxy_cache_key \"$scheme$host$request_uri\";", "auth_basic off;",
+                 "ssl_session_ticket_key /etc/x/ticket.key;"):
+        assert line in src, "the overmatch is stated next to LINE_CRED_RE: %s" % line
+
+
 if __name__ == "__main__":
     if yaml is None:
         print("PRECONDITION: PyYAML is not importable; nothing was checked")
@@ -1686,7 +1902,7 @@ if __name__ == "__main__":
     if p.returncode != 0:
         print("PRECONDITION: helm is not on PATH; nothing was checked")
         sys.exit(2)
-    EXPECTED_TEST_COUNT = 60
+    EXPECTED_TEST_COUNT = 67
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
