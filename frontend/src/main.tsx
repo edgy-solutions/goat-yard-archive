@@ -37,8 +37,12 @@ if (POSTHOG_KEY) {
         // visit starts opted out, and AnalyticsManager opts in again only once Clerk says this visitor is
         // signed in and has accepted the terms. `loaded` runs before the first pageview and before any queued
         // event is sent.
+        // An identity left from an earlier sign-in (distinct_id, and the email in person_properties) is cleared
+        // here too: posthog-js sends /flags right after `loaded`, and its body carries the stored identity.
+        // A signed-in visitor is identified again by AnalyticsManager on every visit.
         loaded: (ph) => {
             if (ph.has_opted_in_capturing()) ph.opt_out_capturing()
+            if (ph.get_property('$user_state') === 'identified') ph.reset()
         }
     })
 }
