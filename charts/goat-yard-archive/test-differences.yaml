@@ -3,7 +3,10 @@
 # gya-test is a faithful gate only if a release that passes there behaves the
 # same way on live. So "level" is a check, not a state: test and live run the
 # same chart commit, the same values apart from the entries below, the same
-# image digests apart from the candidate under gate, and the same Weaviate.
+# image digests apart from the candidate under gate, and Weaviates that hold
+# the same corpus. (Each site has its own Weaviate, declared below; the chart
+# renders no Weaviate object, so whether the corpus matches is a cluster
+# question for the parity script, not for this render.)
 # (Plan: Lane A1 "bringing gya-test level with live", accepted as a plan and
 # decided by Chris in ruling 2026-12-22.)
 #
@@ -18,7 +21,8 @@
 #   - any entry that no longer matches a difference (the list cannot go stale);
 #   - any entry for a path on the `never_allowed` list, whatever its reason;
 #   - an entry of kind `candidate` anywhere but the api and ui container images,
-#     or one of those two without the other (the gate scored them as a pair);
+#     or one of those two without the other (the gate scored them as a pair),
+#     or either image declared under any kind but `candidate`;
 #   - a `normalize` rule that matched nothing (a rule that never fires is a
 #     probe that missed, not a pass).
 #
