@@ -78,6 +78,18 @@ spec:
                 name: {{ include "goat-yard-archive.fullname" . }}-config
             - secretRef:
                 name: {{ include "goat-yard-archive.fullname" . }}-secrets
+          {{- with .Values.api.langfuseUserIdKey }}
+          {{- if .existingSecret }}
+          env:
+            # The keyed hash for anonymous visitors' Langfuse user id. Not optional:
+            # a missing Secret stops the pod, it does not fall back to "anon".
+            - name: LANGFUSE_USER_ID_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret | quote }}
+                  key: {{ required "api.langfuseUserIdKey.secretKey must be set when existingSecret is" .secretKey | quote }}
+          {{- end }}
+          {{- end }}
           resources:
             requests:
               cpu: 100m
