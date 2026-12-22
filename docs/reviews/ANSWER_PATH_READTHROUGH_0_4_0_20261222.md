@@ -31,7 +31,7 @@ Added 2026-12-22T15:12Z (Tue Dec 22 09:12:04 CST 2026), after the release rehear
 - **Still failing on the stack (rehearsal 6f73875):** F1, F4, F5, F6, F7, F8 and the three F3 reads.
   - #33 (a450916) changes how bot.py marks Scripture sentences. F7 still fails on the stack, with the same reason (`no_gill_quote_for_citation`).
 - **The register now accepts either shape of code.**
-  - The badge: a precondition detects the old badge order or the evidence-first order. Exactly one must be found. Block and JSX comments are removed first, and the badge test itself fails when neither order is found (cold review of d587196, I6).
+  - The badge: a precondition detects the old badge order or the evidence-first order. Exactly one must be found. Block, JSX and `//` line comments are removed first, and the badge test itself fails when neither order is found (cold reviews of d587196, I6, and a2ff9a1, I-3).
   - The bot (since the cold review of 7a28918): no shape is required. The backend's F2 precondition reads behaviour (the absent label leaves no citation; the control's present label leaves one), and the F2 checks read bot's real answer, so any fix of the text is judged by what the visitor would be sent. The page renders every text bot.py's code could send. If bot.py's code has neither "Verification Failed" nor `CITATION_CHECK_FAILED`, the page half passes with a diagnostic and leaves the judgement to the backend half.
   - The bot shape is read from code, not comments: by ast in the backend, and with bot.py's full-line comments removed on the page. #30's own comment quotes the old sentence; the cold review of 1a921d4 showed that a raw-text read refuses #30 once that comment is on one line.
   - On #30's shape, page F2 renders the text of `CITATION_CHECK_FAILED` read from bot.py, so it passes on the real text.
@@ -65,7 +65,7 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
 ### F2. The "Verification Failed" sentence is sent to the visitor as the answer
 - **What a visitor sees:** "Verification Failed: Cited sources not found in context. Missing: ['']" under "⚠️ Unverified". The label inside the brackets has been stripped, as in F1.
 - **Where:** bot.py:1323 replaces the answer with that sentence. main.py:1260 only sets `verified=False`, and the page has no case for it.
-- **Tests:** backend F2 ×2, on bot's real answer; frontend F2, on the page text. This is one fault, fixable on either side. Both halves turn green if bot stops writing the sentence, or if main.py's `Verification Failed:` block replaces the answer with a value that does not read `answer` (read from source; `answer = answer` does not count). The page half also turns green if the page stops showing it.
+- **Tests:** backend F2 ×2, on bot's real answer; frontend F2, on the page text. This is one fault, fixable on either side. Both halves turn green if bot stops writing the sentence, or if main.py's `Verification Failed:` block replaces the answer. The backend half runs that block on bot's real answer and judges the text it leaves (since the cold review of a2ff9a1). The page half renders a plain-text replacement and defers any other assignment to the backend half, with a diagnostic. The page half also turns green if the page stops showing it.
 - **The "['']" detail** comes from the copy of the page render, not from a browser.
 
 ### F3. "No relevant commentary found." wears the green Verified badge, and three response fields are never read
@@ -112,7 +112,7 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
   - main.py:453 sets the signed-in limit (`100/day`). main.py:454 sets the anonymous `RATE_LIMIT`.
   - Both limits use `custom_rate_limit_handler`, which has one fixed text.
   - frontend/src/visibleText.ts:39-42 `SEARCH_ERROR_SENTENCE.rate_limit` holds the same text, on purpose, for every 429.
-- **Test:** backend F8, by ast. It passes when the handler stops giving both lines to everyone, or when who was limited or the configured limit reaches the text. That means one of two things. Context is composed into the expression that holds the phrase (an f-string, `+`, a call, `or`, a conditional), directly or one assignment back. Or a branch tested on context returns early. A context field beside the text, such as `"limit": exc.detail`, does not count.
+- **Test:** backend F8, by ast. It passes when the handler stops giving both lines to everyone, or when context reaches the text. Context is anything read from the handler's own parameters (`request`, `exc`), or getenv, environ or settings. It reaches the text in one of two ways. It is composed into the expression that holds the phrase (an f-string, `+`, a method on the text, `or`, a conditional), directly or one assignment back. Or an `if` tested on context returns a 429. A context field beside the text, such as `"limit": exc.detail`, does not count, and neither does an early return of another status.
 
 ## Seen but not tested (internal, nothing a visitor sees)
 - main.py never reads the bot's `structured_violations`, `payload` or `meta`.
@@ -127,6 +127,7 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
   - F5 mirrors main.py's `refused` rule;
   - F6 expects `_norm_sid` to keep the "?";
   - F8 reads structure, not words: a text that composes context but still tells every visitor "ten inquiries" passes;
+  - the page half of F2 passes, with a diagnostic, on any main.py assignment to `answer` it cannot evaluate (`answer = answer` included); the backend half runs the block and fails it, so read the two together;
   - the three F3 "reads" checks are a text search in frontend/src, so a read that reaches nothing a visitor sees still passes them (cold review of d587196, I5).
 - **Two page-side false fails are known.** A docstring or log string in bot.py that holds "Verification Failed", or a `#` comment inside `CITATION_CHECK_FAILED`'s parentheses that quotes a word, fails page F2 on a correct tree. The backend half reads by ast and is not affected.
 - **F6's reach and F7's status are open questions**, as above.

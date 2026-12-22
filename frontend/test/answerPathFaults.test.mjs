@@ -72,7 +72,10 @@ const BADGE_ORDER_NEW = ['{(response.evidence?.length ?? 0) === 0 ? (', 'No Pass
     ') : (', '⚠️ Unverified'];
 // Block comments, JSX `{/* */}` included, are removed first: a label kept only in a comment is not rendered
 // (cold review of d587196, I6: `✓ Verified Source {/* No Passage Quoted */}` passed the order).
-const APP_CODE = APP.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+// `//` line comments too (cold review of a2ff9a1, I-3: a badge order in a `//` comment passed). Only a `//`
+// at a line start or after whitespace is a comment here, so `https://` and `\/\/` in a regex are kept.
+const APP_CODE = APP.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[ \t])\/\/.*$/gm, '$1');
 function orderFound(order) {
     let at = APP_CODE.indexOf(order[0]);
     if (at < 0) return false;
@@ -95,9 +98,15 @@ test('PRECONDITION: App.tsx has the answer split and match regexes', () => {
 });
 // The reasoning panel's two regexes (App.tsx ~838-839), read whatever they are: a fix that widens them must
 // not trip a precondition (cold review of d587196, I3). Page F5 below judges them.
-const rSplitLit = APP.match(/response\.reasoning\.split\((\/.*?\/[a-z]*)\)\.map/)?.[1];
-const afterRSplit = rSplitLit ? APP.slice(APP.indexOf(rSplitLit)) : '';
-const rMatchLit = afterRSplit.match(/const m = part\.match\((\/.*?\/[a-z]*)\);/)?.[1];
+// Read from APP_CODE, comments removed (cold review of a2ff9a1, I-2: a widened regex in a JSX comment passed F5).
+// The argument may be a literal or a name; a name is followed to its `const NAME = /.../flags` (I-5).
+const constLit = (name) => APP_CODE.match(new RegExp('\\bconst ' + name + '\\s*=\\s*(\\/.*?\\/[a-z]*)\\s*;?\\s*$', 'm'))?.[1];
+const litOrConst = (arg) => (arg && /^[A-Za-z_$][\w$]*$/.test(arg) ? constLit(arg) : arg);
+const rSplitArg = APP_CODE.match(/response\.reasoning\.split\((\/.*?\/[a-z]*|[A-Za-z_$][\w$]*)\)\.map/)?.[1];
+const afterRSplit = rSplitArg ? APP_CODE.slice(APP_CODE.indexOf('response.reasoning.split(' + rSplitArg)) : '';
+const rMatchArg = afterRSplit.match(/const m = part\.match\((\/.*?\/[a-z]*|[A-Za-z_$][\w$]*)\);/)?.[1];
+const rSplitLit = litOrConst(rSplitArg);
+const rMatchLit = litOrConst(rMatchArg);
 const R_SPLIT_RE = rSplitLit && regexFromLiteral(rSplitLit);
 const R_MATCH_RE = rMatchLit && regexFromLiteral(rMatchLit);
 test('PRECONDITION: App.tsx has the reasoning-panel split and match regexes (~838) and the three badges (~707-722)', () => {
@@ -167,6 +176,7 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
         t.diagnostic('bot.py code has no "Verification Failed" and no CITATION_CHECK_FAILED: the backend half reads bot\'s real answer');
         return;
     }
+    let replaced = null;
     const vf = MAIN_PY.split('\n');
     const i = vf.findIndex((l) => /^\s*if "Verification Failed:" in answer:/.test(l));
     if (i >= 0) {
@@ -174,12 +184,24 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
         for (let j = i + 1; j < vf.length; j++) {
             if (vf[j].trim() === '') continue;
             if (vf[j].match(/^\s*/)[0].length <= ind) break;
-            // The new value must not be built from the old answer (`answer = answer` sends the same text; cold
-            // review of d587196, I7).
-            if (/^\s*answer\s*=(?!=)/.test(vf[j]) && !/\banswer\b/.test(vf[j].replace(/^\s*answer\s*=/, ''))) return;
+            // A plain string put in `answer` is rendered and judged here. Any other assignment to `answer` cannot be
+            // evaluated by the page: the backend half RUNS main.py's block and judges what it leaves (cold review
+            // of a2ff9a1, I-6). Stated: this half alone then passes, with a diagnostic; read the two together.
+            const lit = vf[j].match(/^\s*answer\s*(?::\s*[\w.]+\s*)?=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*(#.*)?$/);
+            if (lit) {
+                replaced = lit[1].slice(1, -1);
+                break;
+            }
+            // `answer` anywhere left of a plain `=` (a tuple target too: cold review of a2ff9a1, I-6); `+=` and `==`
+            // are not assignments that replace the text.
+            const lhs = vf[j].match(/^([^=#]*?)(?<![=!<>+\-*/%&|^:])=(?!=)/)?.[1];
+            if (lhs !== undefined && /\banswer\b/.test(lhs)) {
+                t.diagnostic(`main.py line ${j + 1} assigns answer from an expression the page cannot evaluate; the backend half runs the block`);
+                return;
+            }
         }
     }
-    const shown = visibleText(answer, evidence);
+    const shown = visibleText(replaced ?? answer, evidence);
     assert.ok(!/Verification Failed/.test(shown), JSON.stringify(shown));
     assert.ok(!/Missing:/.test(shown), JSON.stringify(shown));
     assert.ok(!shown.includes("['']"), JSON.stringify(shown));

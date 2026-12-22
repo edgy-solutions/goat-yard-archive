@@ -199,23 +199,79 @@ print("preconditions: all passed\n")
 # not change what search sends (cold review of 7a28918, N6).
 
 
-def _main_replaces_failure_answer():
-    for n in ast.walk(_SEARCH[0]):
-        if isinstance(n, ast.If) and any(isinstance(c, ast.Constant) and isinstance(c.value, str)
-                                         and "Verification Failed" in c.value for c in ast.walk(n.test)):
-            for b in n.body:
-                for t in ast.walk(b):
-                    if isinstance(t, (ast.Assign, ast.AnnAssign)) and t.value is not None:
-                        tg = t.targets if isinstance(t, ast.Assign) else [t.target]
-                        # The new value must not be built from the old answer: `answer = answer` or
-                        # `answer = answer.strip()` still sends bot's sentence (cold review of d587196, I7).
-                        uses_old = any(isinstance(x, ast.Name) and x.id == "answer" for x in ast.walk(t.value))
-                        if any(isinstance(x, ast.Name) and x.id == "answer" for x in tg) and not uses_old:
-                            return True
-    return False
+# The block is RUN, not read: every `if` in `search` whose test holds "Verification Failed" is executed, in
+# source order, with `answer` set to bot's real answer, and the answer it leaves is what the visitor gets.
+# A shape read was fooled both ways (cold reviews of d587196, I7, and a2ff9a1, I-6 and N-1): `answer = answer`,
+# an alias, or `if False:` passed; a tuple target or a fix built from `answer` (a split) failed.
+# Names the block reads that are not set in it: main.py's top-level literal constants are supplied; `re` and
+# `json` are real; any other name is an opaque stand-in whose attributes and calls return itself and which is
+# true in a test. Stated limits: an answer set from a main.py helper this file cannot run is not a string, and
+# the check fails naming it; a test on an unknown name is taken as true.
+import builtins as _builtins
+import json as _json
+
+_MAIN_LITERALS = {}
+for _n in ast.parse(MAIN_SRC).body:
+    if isinstance(_n, ast.Assign) and len(_n.targets) == 1 and isinstance(_n.targets[0], ast.Name):
+        try:
+            _MAIN_LITERALS[_n.targets[0].id] = ast.literal_eval(_n.value)
+        except Exception:
+            pass
 
 
-MAIN_REPLACES = _main_replaces_failure_answer()
+class _Opaque:
+    def __getattr__(self, k):
+        return self
+
+    def __call__(self, *a, **k):
+        return self
+
+    def __bool__(self):
+        return True
+
+    def __iter__(self):
+        return iter(())
+
+    def __repr__(self):
+        return "<opaque>"
+
+
+_BLOCK_GLOBALS = {"__builtins__": _builtins, "re": re, "json": _json}
+
+
+class _BlockNames(dict):
+    def __missing__(self, k):
+        if k in _MAIN_LITERALS:
+            return _MAIN_LITERALS[k]
+        if k in _BLOCK_GLOBALS or hasattr(_builtins, k):
+            raise KeyError(k)
+        return _Opaque()
+
+
+def _failure_blocks():
+    found = [n for n in ast.walk(_SEARCH[0]) if isinstance(n, ast.If)
+             and any(isinstance(c, ast.Constant) and isinstance(c.value, str) and "Verification Failed" in c.value
+                     for c in ast.walk(n.test))]
+    inner = {id(x) for n in found for x in ast.walk(n) if x is not n}
+    return sorted((n for n in found if id(n) not in inner), key=lambda n: n.lineno)
+
+
+def _main_block_answer(sent):
+    """What main.py's failure block(s) leave in `answer` when bot sends `sent`: (answer, problem or None)."""
+    names = _BlockNames(answer=sent)
+    for blk in _failure_blocks():
+        try:  # compile inside: an `await` in the block cannot compile outside its async def
+            code = compile(ast.fix_missing_locations(ast.Module(body=[blk], type_ignores=[])), "main.py", "exec")
+            exec(code, _BLOCK_GLOBALS, names)
+        except Exception as e:  # the block cannot run here: say so, never pass on it
+            return None, "main.py's block at line %d could not run here: %s: %s" % (blk.lineno, type(e).__name__, e)
+    out = dict.get(names, "answer")
+    if not isinstance(out, str):
+        return None, "main.py's block sets answer from something this file cannot run: %r" % (out,)
+    return out, None
+
+
+MAIN_SENT, MAIN_PROBLEM = _main_block_answer(p_f2.answer)
 
 # ==============================================================================================
 # F2 (backend half)
@@ -223,14 +279,17 @@ MAIN_REPLACES = _main_replaces_failure_answer()
 #   Missing: ['']" under "⚠️ Unverified".
 # Source: bot.py ~1323 (the replacement answer); main.py ~1260 only sets verified=False and sends
 # the text on. Page half: frontend/test/answerPathFaults.test.mjs F2.
-# ONE FAULT, EITHER SIDE: these pass if bot stops writing the sentence OR main.py's block replaces
-# `answer` (read by ast; main.py cannot run here). The page half accepts the same two fixes.
+# ONE FAULT, EITHER SIDE: these judge the text main.py sends, which is bot's real answer after main.py's
+# failure block has run on it (above). They pass if bot stops writing the sentence OR main.py's block
+# replaces it. The page half renders a plain-text replacement and defers any other to this half.
 # On the 0.4.0 stack: fixed by #30 (62a0b5e); the visitor sees CITATION_CHECK_FAILED's text under '⚠️ Unverified'.
 # ==============================================================================================
 check("F2: the answer sent to a visitor carries no 'Verification Failed'",
-      MAIN_REPLACES or "Verification Failed" not in p_f2.answer, p_f2.answer)
+      MAIN_SENT is not None and "Verification Failed" not in MAIN_SENT, MAIN_PROBLEM or MAIN_SENT)
 check("F2: the answer sent to a visitor carries no 'Missing:'",
-      MAIN_REPLACES or "Missing:" not in p_f2.answer, p_f2.answer)
+      MAIN_SENT is not None and "Missing:" not in MAIN_SENT, MAIN_PROBLEM or MAIN_SENT)
+if MAIN_SENT is not None and MAIN_SENT != p_f2.answer:
+    print("   NOTE  main.py's failure block changes the answer bot sends")
 if p_f2.answer == getattr(bot, "CITATION_CHECK_FAILED", None):
     print("   NOTE  F2 is fixed on this tree by #30 (62a0b5e): bot answers CITATION_CHECK_FAILED")
 
@@ -306,16 +365,20 @@ check("F7: a Gill quote plus a KJV scripture_quote phrase verifies (quote_failur
 # ==============================================================================================
 # "Varies" is judged on the text that carries the phrases, two ways (cold review of d587196, I1, I2):
 #  (a) COMPOSED: walking up from a phrase-bearing string, before the first container (dict, list, tuple,
-#      keyword argument) or statement, an f-string, `+`, call, `or`/`and` or conditional expression uses a
-#      context name. A context value put BESIDE the text (`"limit": exc.detail`) does not count.
-#  (b) BRANCHED: an `if` statement whose test uses a context name has a return in a branch,
-#      so who is limited decides which text is sent.
-# A local is followed one step: `msg = request.state.x` makes `msg` a context name. An unused local does not
-# count (review of 7a28918, N5). Stated limits: a deeper flow reads as not varying; two branches that both
-# return the same phrases read as varying.
+#      keyword argument, a call's argument list) or statement, an f-string, `+`, a method on the text, `or`/`and`
+#      or conditional expression uses context. A context value put BESIDE the text (`"limit": exc.detail`)
+#      does not count.
+#  (b) BRANCHED: an `if` statement whose test uses context returns a 429 in a branch (a 429 constant or a
+#      name holding "429" in the returned expression), so who is limited decides which 429 text is sent. An
+#      early return of another status does not count (cold review of a2ff9a1, I-1).
+# CONTEXT is anything read from the handler's own parameters (`request`, `exc`), or getenv/environ/settings
+# (cold review of a2ff9a1, I-4: a closed list of words failed `anon_limit_key(request)`). A local is followed
+# one step: `msg = request.state.x` makes `msg` context. An unused local does not count (review of 7a28918, N5).
+# Stated limits: a deeper flow reads as not varying; context that does not tell who was limited (`request.url`)
+# still counts; two branches, or the two arms of a conditional, that give the same phrases read as varying;
+# a helper called with the text as an argument (`_text_for(request, "...")`) reads as not composed.
 fn = handler[0]
-CONTEXT = {"user_id", "user", "state", "limit", "getenv", "environ", "detail", "headers", "authorization",
-           "cookies", "session"}
+CONTEXT = {a.arg for a in fn.args.args + fn.args.kwonlyargs} | {"getenv", "environ", "settings"}
 
 
 def _names(node):
@@ -336,11 +399,26 @@ _STOP = (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.keyword, ast.stmt)
 
 
 def _composed(const):
-    n = parent.get(const)
+    child, n = const, parent.get(const)
     while n is not None and not isinstance(n, _STOP):
+        # A call is composing only when the text is its receiver (`"...{n}".format(n=exc.detail)`); entered
+        # through an argument, its other arguments sit BESIDE the text, like a dict's other values.
+        if isinstance(n, ast.Call) and child is not n.func:
+            return False
         if isinstance(n, _COMPOSE) and (_names(n) & ctx):
             return True
-        n = parent.get(n)
+        child, n = n, parent.get(n)
+    return False
+
+
+def _returns_429(node):
+    for r in ast.walk(node):
+        if isinstance(r, ast.Return) and r.value is not None:
+            for x in ast.walk(r.value):
+                if isinstance(x, ast.Constant) and x.value == 429:
+                    return True
+                if isinstance(x, (ast.Name, ast.Attribute)) and "429" in (x.id if isinstance(x, ast.Name) else x.attr):
+                    return True
     return False
 
 
@@ -350,7 +428,7 @@ composed = any(_composed(c) for c in phrase_consts)
 # A conditional EXPRESSION counts only through (a), when it holds the phrase: one elsewhere in the handler
 # says nothing about the text.
 branched = any(isinstance(n, ast.If) and (_names(n.test) & ctx)
-               and any(isinstance(r, ast.Return) for b in n.body + n.orelse for r in ast.walk(b))
+               and any(_returns_429(b) for b in n.body + n.orelse)
                for n in ast.walk(fn))
 uses_context = composed or branched
 names = sorted(ctx & set().union(*[_names(n) for n in ast.walk(fn)]))
