@@ -947,8 +947,22 @@ function App() {
                             </button>
                         </div>
 
+                        {/* Privacy line under the search box (ruling f149556b8e9b1148) */}
+                        <div className="text-center mt-2">
+                            <span className="text-[11px] text-[#8D6E63] font-ui tracking-wide">
+                                Questions are logged to improve the site.{' '}
+                                <button
+                                    type="button"
+                                    onClick={() => setView('privacy')}
+                                    className="pointer-events-auto underline hover:text-[#3E2723] bg-transparent border-0 p-0 cursor-pointer"
+                                >
+                                    Privacy
+                                </button>.
+                            </span>
+                        </div>
+
                         {/* Available Books - Discreet Bottom Label */}
-                        <div className="text-center mt-3">
+                        <div className="text-center mt-1">
                             <span className="text-[10px] text-[#A1887F] font-ui tracking-wide">
                                 {availableBooks.length > 0 ? `Library Index: ${availableBooks.join(", ")}` : "Indexing Library..."}
                             </span>
