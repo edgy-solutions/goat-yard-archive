@@ -1,0 +1,155 @@
+// FAULT REGISTER, page half: faults found in a read-through of the answer path.
+//   node --test test/answerPathFaults.test.mjs   (from frontend/; Node 22.18+ strips the TypeScript types)
+//
+// Ruling 20261222b: "Each finding gets a failing offline test and a note of what a visitor would see.
+// No fixes outside 0.4.0 drafts."
+//
+// Every F test asserts the CORRECT behaviour, so it FAILS on a tree that still has the fault. It fails
+// until the fix lands, and it is NOT part of the green suite count. Backend half (F2 answer text, F4-F8):
+// backend/test_answer_path_faults.py.
+//
+// Tests named "PRECONDITION ..." must pass: they show the source lines this file reads still exist, so an
+// F test cannot pass (or fail) on nothing.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { stripSentenceIds } from '../src/visibleText.ts';
+
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
+const APP_PATH = here('../src/App.tsx');
+const APP = readFileSync(APP_PATH, 'utf8');
+const MAIN_PY = readFileSync(here('../../backend/main.py'), 'utf8');
+const BOT_PY = readFileSync(here('../../backend/bot.py'), 'utf8');
+
+function regexFromLiteral(lit) {
+    const m = lit.match(/^\/(.*)\/([a-z]*)$/s);
+    return m ? new RegExp(m[1], m[2]) : null;
+}
+// The answer renderer's two regexes, read from App.tsx (~740 and ~744).
+const splitLit = APP.match(/line\.split\((\/\(.*?\)\/g)\)/)?.[1];
+const afterSplit = splitLit ? APP.slice(APP.indexOf(splitLit)) : '';
+const matchLit = afterSplit.match(/part\.match\((\/\^\\\[.*?\$\/)\)/)?.[1];
+const SPLIT_RE = splitLit && regexFromLiteral(splitLit);
+const MATCH_RE = matchLit && regexFromLiteral(matchLit);
+
+// COPY: App.tsx ~740-797 is inline JSX and cannot be imported, so this mirrors it. It omits the
+// expandSentenceIdRange step (App.tsx ~750), which only matters for range labels like _S02-S04; no input here
+// uses one. For a part that matches,
+// ids are the comma-separated contents; if none resolves to evidence the render returns null (here ''),
+// else a citation pill. Other parts go through the REAL stripSentenceIds. If a fix moves this render into a
+// module, this test should import that module instead of mirroring.
+function visibleText(answer, evidence) {
+    return answer.split('\n').map((line) => line.split(SPLIT_RE).map((part) => {
+        if (part.match(MATCH_RE)) {
+            const ids = part.replace(/^\[+|\]+$/g, '').split(',').map((s) => s.trim()).filter(Boolean);
+            const hit = ids.some((id) => evidence.find((ev) => ev.sentence_data?.some((s) => s.sentence_id === id)));
+            return hit ? '<PILL>' : '';          // App.tsx returns null when nothing matches
+        }
+        return stripSentenceIds(part);
+    }).join('')).join('\n');
+}
+
+// ---------------------------------------------------------------------------------------------
+test('PRECONDITION: App.tsx has the answer split and match regexes', () => {
+    assert.ok(SPLIT_RE, 'split regex not found in App.tsx');
+    assert.ok(MATCH_RE, 'match regex not found in App.tsx');
+    assert.ok(APP.includes('hasMatch'), 'the hasMatch branch is gone');
+});
+test('PRECONDITION: App.tsx has the reasoning-panel regex (~838) and the three badges (~707-722)', () => {
+    assert.ok(APP.includes(String.raw`response.reasoning.split(/(\[[A-Z0-9_]+_S\d+\])/g)`));
+    // The badge COPY below is valid only while App.tsx has these pieces in this order. A page-side fix to the
+    // badge changes them, this precondition fails, and the COPY must be updated with the fix.
+    const order = ['{response.verified ? (', '✓ Verified Source',
+        ') : response.refused && (response.partial_match_sids?.length ?? 0) > 0 ? (', 'Partial Coverage',
+        ') : (', '⚠️ Unverified'];
+    let at = APP.indexOf(order[0]);
+    assert.ok(at > 0, 'badge branch start not found');
+    for (const piece of order.slice(1)) {
+        const next = APP.indexOf(piece, at);
+        assert.ok(next > at && next - at < 1500, `badge branch piece out of order or missing: ${piece}`);
+        at = next;
+    }
+});
+// The empty-commentary return in main.py (~893-905), read from source because main.py cannot run here.
+const NO_COMMENTARY_AT = MAIN_PY.indexOf('answer=("No relevant commentary found."');
+const NO_COMMENTARY_TAIL = NO_COMMENTARY_AT > 0 ? MAIN_PY.slice(NO_COMMENTARY_AT, NO_COMMENTARY_AT + 700) : '';
+test('PRECONDITION: main.py has the "No relevant commentary found." return, with evidence=[] and a verified= value', () => {
+    assert.ok(NO_COMMENTARY_AT > 0, 'literal not found');
+    assert.ok(/evidence=\[\]/.test(NO_COMMENTARY_TAIL) && /verified=(True|False)/.test(NO_COMMENTARY_TAIL), NO_COMMENTARY_TAIL);
+});
+
+// ---------------------------------------------------------------------------------------------
+// F1
+// VISITOR SEES: bracketed words inside a quoted Gill passage vanish under "✓ Verified Source":
+//   "... without the deeds of ; for the  is done".
+// Source: App.tsx ~740 (split) and ~744 (match): any [letters] part that resolves to no evidence renders
+// as null. The verifier accepts model-inserted brackets such as "[work]" in a Gill quote.
+// COPY: visibleText() above mirrors the branch that returns null.
+test('F1: bracketed words in a quoted Gill passage stay visible', () => {
+    assert.ok(SPLIT_RE && MATCH_RE);
+    const evidence = [{ sentence_data: [{ sentence_id: 'ROMANS_3_28_S01' }] }];
+    const line = 'Gill writes: "a man is justified by faith, without the deeds of [the law]; for the [work] is done" [ROMANS_3_28_S01]';
+    const out = visibleText(line, evidence);
+    for (const w of ['[the law]', '[work]']) assert.ok(out.includes(w), `${w} vanished; visitor reads: ${JSON.stringify(out)}`);
+});
+
+// F2 (page half)
+// VISITOR SEES: the answer card reads "Verification Failed: Cited sources not found in context.
+//   Missing: ['']" under "⚠️ Unverified".
+// Source: bot.py ~1323 text; App.tsx ~740-797 drops the bracketed label and leaves "['']".
+// COPY: visibleText() mirrors the render; input is exactly the bot answer.
+test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\']"', () => {
+    assert.ok(SPLIT_RE && MATCH_RE);
+    const evidence = [{ sentence_data: [{ sentence_id: 'NUMBERS_10_5_S01' }] }];
+    const answer = "Verification Failed: Cited sources not found in context. Missing: ['[NUMBERS_11_5_S01]']";
+    // ONE FAULT, EITHER SIDE: if bot no longer writes the sentence, or main.py's "Verification Failed:" block
+    // replaces `answer` (read from source; same rule as the backend half), the page never receives it.
+    if (!BOT_PY.includes('Verification Failed: Cited sources not found in context')) return;
+    const vf = MAIN_PY.split('\n');
+    const i = vf.findIndex((l) => /^\s*if "Verification Failed:" in answer:/.test(l));
+    if (i >= 0) {
+        const ind = vf[i].match(/^\s*/)[0].length;
+        for (let j = i + 1; j < vf.length; j++) {
+            if (vf[j].trim() === '') continue;
+            if (vf[j].match(/^\s*/)[0].length <= ind) break;
+            if (/^\s*answer\s*=/.test(vf[j])) return;
+        }
+    }
+    const shown = visibleText(answer, evidence);
+    assert.ok(!/Verification Failed/.test(shown), JSON.stringify(shown));
+    assert.ok(!/Missing:/.test(shown), JSON.stringify(shown));
+    assert.ok(!shown.includes("['']"), JSON.stringify(shown));
+});
+
+// F3
+// VISITOR SEES: "No relevant commentary found." (or "Gill's commentary has no entry for X.") under a green
+// "✓ Verified Source" badge. A range with verses lacking commentary looks complete, and refusals and
+// failed-answer sentences wear "⚠️ Unverified".
+// Source: main.py ~893-905 (verified=True, evidence=[]); SearchResponse fields answer_unavailable,
+// unsupported_query, range_verses_without_commentary; badge at App.tsx ~707-722.
+function srcFiles(dir) {
+    return readdirSync(dir).flatMap((n) => {
+        const p = join(dir, n);
+        return statSync(p).isDirectory() ? srcFiles(p) : /\.(ts|tsx)$/.test(n) ? [p] : [];
+    });
+}
+// Comments are stripped, and only a property READ counts (`.field` or `?.field`): a type declaration
+// (`field?: boolean`) or a mention in a comment is not a read.
+const ALL_SRC = srcFiles(here('../src')).map((f) => readFileSync(f, 'utf8')).join('\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+for (const f of ['answer_unavailable', 'unsupported_query', 'range_verses_without_commentary']) {
+    test(`F3: frontend/src reads ${f}`, () => {
+        assert.ok(new RegExp(`\\.${f}\\b`).test(ALL_SRC), `${f} is set by the backend and never read by the page`);
+    });
+}
+// COPY: the badge rule of App.tsx ~707-722: verified, then refused with partial_match_sids, then Unverified.
+const badge = (r) => r.verified ? 'Verified Source'
+    : (r.refused && (r.partial_match_sids || []).length > 0) ? 'Partial Coverage' : 'Unverified';
+test('F3: the "No relevant commentary found." response does not get "Verified Source"', () => {
+    // verified is read from main.py's return, so a fix on either side (main.py or the badge rule) moves this test.
+    const verified = /verified=True/.test(NO_COMMENTARY_TAIL.match(/verified=(True|False)/)?.[0] ?? '');
+    const response = { answer: 'No relevant commentary found.', verified, evidence: [], citations: [] };
+    assert.notEqual(badge(response), 'Verified Source', 'verified=True and evidence=[] wears the green badge');
+});

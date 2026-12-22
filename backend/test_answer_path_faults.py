@@ -1,0 +1,281 @@
+"""FAULT REGISTER, backend half: faults found in a read-through of the answer path.
+
+Run: python test_answer_path_faults.py   (from backend/; offline, no model call)
+
+Ruling 20261222b: "Each finding gets a failing offline test and a note of what a
+visitor would see. No fixes outside 0.4.0 drafts."
+
+Every check below asserts the CORRECT behaviour, so on a tree that still has the
+fault it FAILS. It fails until the fault is fixed, and it is NOT part of the green
+suite count. The page-side findings (F1, F2 page half, F3) are in
+frontend/test/answerPathFaults.test.mjs.
+
+PRECONDITIONS run first. If one fails the file exits 2: a check must never pass
+(or fail) on a source line that is no longer there.
+
+Exit: 0 = every fault fixed, 1 = at least one check fails, 2 = a precondition failed.
+"""
+import ast
+import os
+import re
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+os.environ.pop("GILL_STRUCTURED_ANSWER", None)
+
+import dspy  # noqa: E402
+import bot  # noqa: E402
+import baml_client  # noqa: E402,F401
+import structured_answer as sa  # noqa: E402
+
+ROOT = Path(HERE).parent
+MAIN_SRC = (Path(HERE) / "main.py").read_text(encoding="utf-8")
+APP_SRC = (ROOT / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+
+checks, failures = 0, []
+pre_failures = []
+
+
+def pre(name, ok, detail=""):
+    print(("   PRE-PASS  " if ok else "   PRE-FAIL  ") + name + ("" if ok else " -- " + str(detail)[:300]))
+    if not ok:
+        pre_failures.append(name)
+
+
+def check(name, ok, detail=""):
+    global checks
+    checks += 1
+    print(("   PASS  " if ok else "   FAIL  ") + name + ("" if ok else " -- " + str(detail)[:300]))
+    if not ok:
+        failures.append(name)
+
+
+def _no_llm(quote, source):
+    return None
+
+
+bot._try_repair_quote_llm = _no_llm
+
+
+def flat(answer, cited, chunks):
+    bot.answer_deadline.run_bounded = lambda f, label: dspy.Prediction(answer=answer, citations=cited, reasoning="")
+    return bot.GroundedGillBot().forward(question="q", context_chunks=chunks, available_books="Numbers")
+
+
+def structured(phrases, chunks):
+    ans = NS(phrases=phrases, refusal=None, zone1_interpretation="", zone3_notes="", reasoning="")
+    rg, rp = sa.generate, sa.to_payload
+    os.environ["GILL_STRUCTURED_ANSWER"] = "1"
+    sa.generate = lambda **kw: ans
+    sa.to_payload = lambda a: {"phrases": [1]}
+    try:
+        return bot.GroundedGillBot().forward(question="q", context_chunks=chunks, available_books="Numbers")
+    finally:
+        sa.generate, sa.to_payload = rg, rp
+        os.environ.pop("GILL_STRUCTURED_ANSWER", None)
+
+
+def chunk(ref, sids_texts, cit="[Vol 1, p. 9]"):
+    return {"verse_ref": ref, "citation": cit, "content": "x",
+            "sentence_data": [{"sentence_id": s, "text": t} for s, t in sids_texts]}
+
+
+# --- data -----------------------------------------------------------------------------------
+T5 = "The camps on the east side went forward."
+C5 = chunk("NUMBERS 10 5", [("NUMBERS_10_5_S01", T5)])
+G_END = "The glory of the latter day is here spoken of."
+C_END = chunk("NUMBERS 10 End", [("NUMBERS_10_End_S00", "And so ends the chapter."),
+                                 ("NUMBERS_10_End_S01", G_END)])
+F2_CITED = "[NUMBERS_11_5_S01]"
+
+# --- real runs, made once (before any check) -------------------------------------------------
+p_f2 = flat('Gill writes: "%s" %s' % (T5, F2_CITED), [F2_CITED], [C5])
+p_f4_ctl = flat('Gill writes: "%s" [NUMBERS_10_5_S01]' % T5, ["[NUMBERS_10_5_S01]"], [C5])
+p_f4 = {c: flat('Gill writes: "%s" %s' % (T5, c), [c], [C5]) for c in ["[NUMBERS_10_5_S1]", "[NUMBERS_10_05_S01]"]}
+p_f5 = structured([NS(framing="Gill writes:", gill_quote=G_END, scripture_quote=None,
+                      sentence_id="NUMBERS_10_End_S01")], [C_END])
+
+GEN_LABEL = "GENESIS_1_?_S00"     # ingest.py's label rule applied to align_verses' "?" verse (copy, below)
+G6 = "In the beginning God created."
+C6 = chunk("GENESIS 1:?", [(GEN_LABEL, G6)])
+p_f6 = structured([NS(framing="Gill writes:", gill_quote=G6, scripture_quote=None, sentence_id=GEN_LABEL)], [C6])
+
+G7 = "He was bruised for our iniquities, as the apostle observes."
+K7 = "the chastisement of our peace was upon him"
+C7 = chunk("ISAIAH 53 5", [("ISAIAH_53_5_S00", G7), ("ISAIAH_53_5_S01", "Gill adds a second remark here.")])
+C7b = chunk("ISAIAH 53 6", [("ISAIAH_53_6_S00", "All we like sheep have gone astray.")])
+_kjv_saved = getattr(bot, "KJV_DATA", None)
+bot.KJV_DATA = {"ISAIAH 53 5": "But he was wounded for our transgressions, " + K7 + "; and with his stripes we are healed."}
+try:
+    ph7 = [NS(framing="Gill writes:", gill_quote=G7, scripture_quote=None, sentence_id="ISAIAH_53_5_S00"),
+           NS(framing="The text reads:", gill_quote=None, scripture_quote=K7, sentence_id="ISAIAH_53_5_S01")]
+    p_f7 = structured(ph7, [C7, C7b])
+    p_f7_ctl = structured(ph7[:1], [C7, C7b])
+finally:
+    bot.KJV_DATA = _kjv_saved
+
+# --- PRECONDITIONS ---------------------------------------------------------------------------
+print("PRECONDITIONS")
+sid_line = [l for l in MAIN_SRC.splitlines() if l.startswith("_SID_IN_ANSWER_RE")]
+pre("main.py has the _SID_IN_ANSWER_RE line", len(sid_line) == 1, sid_line)
+pre("main.py has `refused = len(answer_sids) == 0`", "refused = len(answer_sids) == 0" in MAIN_SRC)
+handler = [n for n in ast.walk(ast.parse(MAIN_SRC))
+           if isinstance(n, ast.AsyncFunctionDef) and n.name == "custom_rate_limit_handler"]
+pre("main.py has custom_rate_limit_handler", len(handler) == 1)
+handler_text = " ".join(c.value for c in ast.walk(handler[0])
+                        if isinstance(c, ast.Constant) and isinstance(c.value, str)) if handler else ""
+pre("the handler's text contains 'ten inquiries'", "ten inquiries" in handler_text)
+pre("the handler's text contains 'signing in'", "signing in" in handler_text)
+pre("App.tsx has the reasoning-panel regex (same as main.py's, ~838)",
+    r"/(\[[A-Z0-9_]+_S\d+\])/g" in APP_SRC and r"/^\[([A-Z0-9_]+_S\d+)\]$/" in APP_SRC)
+pre("bot.py writes 'Verification Failed: Cited sources not found in context'",
+    "Verification Failed: Cited sources not found in context" in (Path(HERE) / "bot.py").read_text(encoding="utf-8"))
+# F2: bot's real answer, label absent, is the replacement text
+pre("F2: bot's real answer for an absent label is the Verification Failed text",
+    p_f2.answer.startswith("Verification Failed") and "Missing:" in p_f2.answer, p_f2.answer)
+# F4: control, the stored spelling verifies
+pre("F4: control, the stored label [NUMBERS_10_5_S01] verifies a verbatim quote",
+    p_f4_ctl.quote_failures == [] and "[NUMBERS_10_5_S01]" in p_f4_ctl.answer, p_f4_ctl.quote_failures)
+# F5: the real answer carries the stored chapter-end label
+pre("F5: bot's real answer carries [NUMBERS_10_End_S01]", "[NUMBERS_10_End_S01]" in (p_f5.answer or ""), p_f5.answer)
+# F6: control, an ordinary label yields citations
+_pc = structured([NS(framing="Gill writes:", gill_quote=T5, scripture_quote=None, sentence_id="NUMBERS_10_5_S01")], [C5])
+pre("F6: control, an ordinary label yields a cited answer", bool(_pc.citations), _pc.answer)
+def make_label(ref, i=0):  # COPY of ingest.py:342 + :394 label rule (not called from ingest)
+    return "%s_S%02d" % (ref.replace(" ", "_").replace(":", "_"), i)
+
+
+INGEST_SRC = (ROOT / "pipeline" / "scripts" / "ingest.py").read_text(encoding="utf-8")
+pre("F6: ingest.py still builds the label as the COPY does (lines 342 and 394)",
+    'safe_ref = verse_ref.replace(" ", "_").replace(":", "_")' in INGEST_SRC
+    and '"sentence_id": f"{safe_ref}_S{i:02d}"' in INGEST_SRC
+    and make_label("GENESIS 1:?") == GEN_LABEL)
+# F7: control, a Gill quote alone verifies
+pre("F7: control, a Gill quote alone verifies", p_f7_ctl.quote_failures == [], p_f7_ctl.quote_failures)
+if pre_failures:
+    print("PRECONDITION FAILED: %s. Exit 2; no fault check can be read." % ", ".join(pre_failures))
+    sys.exit(2)
+print("preconditions: all passed\n")
+
+# main.py:1260 is the one place the API touches the failure sentence. If a fix makes that block
+# replace `answer`, the visitor no longer gets bot's sentence, whatever bot returns.
+def _main_replaces_failure_answer():
+    for n in ast.walk(ast.parse(MAIN_SRC)):
+        if isinstance(n, ast.If) and any(isinstance(c, ast.Constant) and isinstance(c.value, str)
+                                         and "Verification Failed" in c.value for c in ast.walk(n.test)):
+            for b in n.body:
+                for t in ast.walk(b):
+                    if isinstance(t, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                        tg = t.targets if isinstance(t, ast.Assign) else [t.target]
+                        if any(isinstance(x, ast.Name) and x.id == "answer" for x in tg):
+                            return True
+    return False
+
+
+MAIN_REPLACES = _main_replaces_failure_answer()
+
+# ==============================================================================================
+# F2 (backend half)
+# VISITOR SEES: the answer card reads "Verification Failed: Cited sources not found in context.
+#   Missing: ['']" under "⚠️ Unverified".
+# Source: bot.py ~1323 (the replacement answer); main.py ~1260 only sets verified=False and sends
+# the text on. Page half: frontend/test/answerPathFaults.test.mjs F2.
+# ONE FAULT, EITHER SIDE: these pass if bot stops writing the sentence OR main.py's block replaces
+# `answer` (read by ast; main.py cannot run here). The page half accepts the same two fixes.
+# ==============================================================================================
+check("F2: the answer sent to a visitor carries no 'Verification Failed'",
+      MAIN_REPLACES or "Verification Failed" not in p_f2.answer, p_f2.answer)
+check("F2: the answer sent to a visitor carries no 'Missing:'",
+      MAIN_REPLACES or "Missing:" not in p_f2.answer, p_f2.answer)
+
+# ==============================================================================================
+# F4
+# VISITOR SEES: a correct verbatim quote shows "⚠️ Unverified", and its citation marker renders
+# as nothing.
+# Source: bot.py citation-matching rule 2 (zero-padding tolerance) accepts the label, but the quote
+# check cannot find it. NOTE: test_chapter_end_labels.py's ZERO-PAD arm pins today's behaviour as
+# unchanged; a fix will have to revisit that arm.
+# ==============================================================================================
+for cited, p in p_f4.items():
+    check("F4: padded label %s: Gill's verbatim quote verifies (quote_failures == [])" % cited,
+          p.quote_failures == [], p.quote_failures)
+    check("F4: padded label %s: the answer carries the stored label [NUMBERS_10_5_S01]" % cited,
+          "[NUMBERS_10_5_S01]" in p.answer, p.answer)
+
+# ==============================================================================================
+# F5
+# VISITOR SEES: a verified answer citing only a chapter-end label is marked refused. The "What the
+# system reviewed" panel can appear under a good answer, and the trace records retrieval_success=0.
+# Source: main.py:15 _SID_IN_ANSWER_RE (upper-case only), main.py ~1081-1082 (refused), ~1097
+# (partial_match_sids from the reasoning); the same regex is on the page at App.tsx ~838.
+# COPY: main.py cannot be imported here (fastapi is not in this venv), so the regex is read from
+# the source line and exec'd; `refused = len(answer_sids) == 0` is mirrored from main.py ~1082.
+# ==============================================================================================
+_ns = {"re": re}
+exec(sid_line[0], _ns)
+SID_RE = _ns["_SID_IN_ANSWER_RE"]
+answer_sids = SID_RE.findall(p_f5.answer or "")
+refused = len(answer_sids) == 0
+check("F5: answer_sids found in the real chapter-end answer is non-empty (not flagged refused)",
+      bool(answer_sids), "answer_sids=%r refused=%r answer=%r" % (answer_sids, refused, p_f5.answer))
+valid = {"NUMBERS_10_End_S01"}
+reasoning = "The model considered [NUMBERS_10_End_S01] and [NUMBERS_10_End_S00]."
+found = {s for s in SID_RE.findall(reasoning) if s in valid}
+check("F5: the reasoning partial match finds the stored-spelling label", bool(found), found)
+
+# ==============================================================================================
+# F6
+# VISITOR SEES: if any stored label holds "?", the quote shows with the raw label text
+# (e.g. GENESIS_1_?_S00) and no citation.
+# REACH UNCONFIRMED: no count exists of stored labels with characters outside [A-Z0-9_].
+# Source: align_verses.py ~186-196 sets the verse to "?"; ingest.py ~342 swaps only space and colon.
+# COPY: make_label below mirrors ingest's label rule; it does not call ingest.
+# ONE FIX ASSUMED: these checks assert the reader side accepts the label. If the fix is instead at the
+# source (align_verses never stores '?', or ingest refuses such a label), replace these two checks with
+# one on that rule.
+# ==============================================================================================
+check("F6: structured_answer._norm_sid accepts the label ingest's rule makes",
+      sa._norm_sid(GEN_LABEL) == "[%s]" % GEN_LABEL.upper(), sa._norm_sid(GEN_LABEL))
+check("F6: a verbatim quote under that label yields citations",
+      bool(p_f6.citations) and not p_f6.answer.startswith("I regret"), (p_f6.citations, p_f6.answer))
+
+# ==============================================================================================
+# F7
+# RULING NEEDED: may be intended by ADR-0009. The check asserts the behaviour as proposed.
+# VISITOR SEES: a Gill quote beside a KJV phrase shows "⚠️ Unverified" and an amber pill on the
+# KJV phrase's citation.
+# Source: structured path; a scripture_quote phrase carries its own sentence id, which is not in
+# the citation list, and the faithfulness pass flags every id it finds in the rendered text.
+# ==============================================================================================
+check("F7: a Gill quote plus a KJV scripture_quote phrase verifies (quote_failures == [])",
+      p_f7.quote_failures == [], p_f7.quote_failures)
+
+# ==============================================================================================
+# F8
+# VISITOR SEES: a signed-in visitor at the 100/day limit is told the limit is ten a day and asked
+# to sign in.
+# Source: main.py custom_rate_limit_handler (~112): one text for the authenticated 100/day limit
+# and the anonymous RATE_LIMIT. Same text at frontend/src/visibleText.ts SEARCH_ERROR_SENTENCE.rate_limit,
+# shown for every 429. Read by ast because main.py cannot be imported (no fastapi).
+# ==============================================================================================
+fn = handler[0]
+names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
+uses_context = bool(names & {"user_id", "state", "limit", "getenv", "environ", "detail"})
+check("F8: the 429 text varies with who was limited or the configured limit, or does not say "
+      "'signing in' and 'ten inquiries' to everyone",
+      uses_context or not ("signing in" in handler_text and "ten inquiries" in handler_text),
+      "handler names: %s" % sorted(names))
+
+# ----------------------------------------------------------------------------------------------
+EXPECTED_CHECKS = 12
+print("\nFAULT REGISTER: %d checks, %d fail (each expected to fail until its fault is fixed)" % (checks, len(failures)))
+if checks != EXPECTED_CHECKS:
+    print("CHECK COUNT MOVED: expected %d, ran %d. A suite that silently stops running checks "
+          "reports zero failures." % (EXPECTED_CHECKS, checks))
+    sys.exit(2)
+if failures:
+    print("failing: %s" % "; ".join(failures))
+sys.exit(1 if failures else 0)
