@@ -1652,6 +1652,10 @@ def _text_of(e, top=False):
         return None
     if isinstance(e, (ast.Name, ast.Attribute)):
         return "" if _names(e) & ctx else None
+    if isinstance(e, ast.Await):
+        # Round 17 (cold review of cab760f, AN-3): `await _limit_text(request)` reads the helper, which must be async;
+        # an Await of anything else is unreadable, as before
+        return _helper_text(e.value, awaited=True) if _is_helper_call(e.value, top) else None
     parts = None
     if isinstance(e, ast.JoinedStr):
         parts = e.values
@@ -1669,8 +1673,7 @@ def _text_of(e, top=False):
         parts = [e.body, e.orelse]
     elif isinstance(e, ast.Call):
         args = list(e.args) + [k.value for k in e.keywords]
-        if (isinstance(e.func, ast.Name) and e.func.id in _TOP_FNS and not top
-                and e.func.id not in ("dict", "str")):
+        if _is_helper_call(e, top):
             return _helper_text(e)  # a main.py function called inside the text: read one step (I-4)
         if ((isinstance(e.func, ast.Name) and e.func.id in ("dict", "str") and e.func.id not in _MAIN_LITERALS)
                 or (isinstance(e.func, ast.Attribute) and e.func.attr in ("dumps", "loads")
@@ -1692,6 +1695,19 @@ def _text_of(e, top=False):
 
 
 _HELPERS_OPEN = []
+# Round 17 (cold review of cab760f, AN-2): each main.py helper this file declined to read, and why, for the F8 reason
+_REFUSED = set()
+
+
+def _is_helper_call(c, top=False):
+    """A call, by bare name, to a function defined at the top of main.py, read as a helper inside the text."""
+    return (isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id in _TOP_FNS and not top
+            and c.func.id not in ("dict", "str"))
+
+
+def _refuse(name, why):
+    _REFUSED.add((name, why))
+    return None
 
 
 def _binds_name(fn, name):
@@ -1713,22 +1729,37 @@ def _binds_name(fn, name):
     return False
 
 
-def _helper_text(call):
+def _helper_text(call, awaited=False):
     """The text a call to a main.py function puts in the response: the texts of its returns, its parameters bound by
     this call as for a delegate (a literal is the text, context is context, anything else is unreadable). None when
-    it cannot be read, or the helper calls itself or another past a few steps. (cold review of d27c29c, I-4)"""
+    it cannot be read, or the helper calls itself or another past a few steps. (cold review of d27c29c, I-4)
+    `awaited`: the call is the operand of an `await` (round 17, AN-3). Each refusal is recorded in _REFUSED (AN-2)."""
     global SUBST, UNREAD, ctx
     f = _TOP_FNS[call.func.id]
     if f.name in _HELPERS_OPEN or len(_HELPERS_OPEN) >= 4:
-        return None
+        return _refuse(f.name, "it calls itself, or helpers nest past four")
     # Read the def only when it IS what the name is at run time (cold review of 94a4783, I-3): the name is bound once,
     # by its own def (not in `_rebound`), the def has no decorator, and the name is bound nowhere inside the handler
     # or the delegate being read (a local def, lambda, assignment, import, loop or with target, walrus, parameter).
     # Round 16 (cold review of b530b70, AM-2): nor when main.py stores an attribute named like it anywhere
     # (`_holder.m._limit_text = old`), as for the handler and a delegate.
-    if (f.name in _MAIN_REBOUND or f.decorator_list or any(_binds_name(x, f.name) for x in FNS)
-            or f.name in _TOUCHED):
-        return None
+    # Round 17 (cold review of cab760f, AN-1): nor when the name is bound inside a helper already open on this read
+    # (a parameter, local def, lambda, assignment or loop target of `_limit_text` named `_msg`): the call there is
+    # to that binding, not to the top-level def. AN-3: an async helper is read only when awaited, a sync one only
+    # when not (the other two would not give text at run time).
+    # Every open helper is checked, not only the one whose body holds the call: an outer one's local binding cannot
+    # reach a top-level def's lookup, so this overmatches (exit 2), and it costs nothing to keep it simple.
+    in_open = [h for h in _HELPERS_OPEN if _binds_name(_TOP_FNS[h], f.name)]
+    why = ("its name is rebound in main.py" if f.name in _MAIN_REBOUND
+           else "it is decorated" if f.decorator_list
+           else "its name is bound inside the handler or a delegate" if any(_binds_name(x, f.name) for x in FNS)
+           else "its name is bound inside the helper %s" % in_open[0] if in_open
+           else "main.py stores an attribute named like it" if f.name in _TOUCHED
+           else "it is async and not awaited" if isinstance(f, ast.AsyncFunctionDef) and not awaited
+           else "it is awaited and not async" if awaited and not isinstance(f, ast.AsyncFunctionDef)
+           else None)
+    if why:
+        return _refuse(f.name, why)
     ps = _params(f)
     bind = {nm: d for nm, d in ps}
     for (nm, _d), v in zip(ps, call.args):
@@ -1754,7 +1785,9 @@ def _helper_text(call):
     try:
         texts = []
         for r in (n for n in _own_nodes(f) if isinstance(n, ast.Return)):
-            v = r.value.value if isinstance(r.value, ast.Await) else r.value
+            # `return await _other(x)` keeps its Await for a main.py helper (AN-3); any other Await is read through
+            v = (r.value.value if isinstance(r.value, ast.Await) and not _is_helper_call(r.value.value)
+                 else r.value)
             texts.append(_text_of(v))
     finally:
         _HELPERS_OPEN.pop()
@@ -1829,7 +1862,8 @@ check("F8: the 429 text varies with who was limited or the configured limit, or 
        % ("; main.py uses %s (this file reads names, not what they are bound to; a leading dot is an attribute), so "
           "a fix that uses one exits 2" % "/".join(sorted(set(_DYN))) if _DYN else "",
           ", ".join(_DEFS_UNSURE)) if _DEFS_UNSURE else "")
-      + ("" if text_read or _F8_OK else "the 429 text could not be read here; ")
+      + ("" if text_read or _F8_OK else "the 429 text could not be read here%s; " % (
+          " (main.py helper not read: %s)" % "; ".join("%s, %s" % x for x in sorted(_REFUSED)) if _REFUSED else ""))
       + "composed=%s branched=%s 429 text read=%s (returns: %d) context names in handler: %s"
       % (composed, branched, text_read, len(rets_429), names),
       could_not=not _F8_OK and (not text_read or bool(_DEFS_UNSURE)))
