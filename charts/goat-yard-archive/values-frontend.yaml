@@ -263,7 +263,9 @@ ingress:
 cloudflared:
   enabled: true
   replicaCount: 2
-  token: "" # Override via command line
+  # The token lives in this Secret, created by the operator (see the 0.4.0 runbook).
+  tunnelToken:
+    existingSecret: gya-cloudflared-tunnel
   
   # Apply DMZ Isolation
   nodeSelector: *dmzNode
