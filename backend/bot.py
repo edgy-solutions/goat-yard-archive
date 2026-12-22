@@ -129,6 +129,22 @@ def _normalize_for_quote_match(text: str) -> str:
     return s
 
 
+def _write_back_labels(answer: str, rewrites: Dict[str, str]) -> str:
+    """Replace each label in `rewrites` by its target spelling, as a whole label.
+
+    `rewrites` maps one label to another, both in brackets, e.g.
+    "[NUMBERS_10_End_S01]" -> "[NUMBERS_10_END_S01]". The bare label is replaced
+    wherever it stands as a whole label, alone in brackets or inside a group such
+    as "[A_S01, NUMBERS_10_END_S01]"; a longer label that merely contains it is
+    left alone. The match is case-sensitive. Nothing else in the text changes.
+    """
+    for cited, stored in rewrites.items():
+        bare_cited, bare_stored = cited.strip().strip("[]"), stored.strip().strip("[]")
+        answer = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(bare_cited) + r"(?![A-Za-z0-9_])",
+                        lambda _m: bare_stored, answer)
+    return answer
+
+
 def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, str]]:
     """Build {sentence_id_in_brackets: {"gill": ..., "kjv": ...}} from chunks.
 
@@ -1250,6 +1266,25 @@ class GroundedGillBot(dspy.Module):
         # Pre-compute valid normalized set
         valid_norm = {normalize_id_for_cmp(v) for v in valid_citations}
         
+        # 3. Case. Chapter-end labels are stored in mixed case: align_verses names a
+        # chapter's tail "<BOOK> <c> End", so ingest stores NUMBERS_10_End_S01. The
+        # structured renderer upper-cases every label (_norm_sid) and the model may
+        # too, so the two rules above can never find it (ruling 20261221h). A label
+        # that fails them but matches exactly one stored label without regard to case
+        # is accepted. The quote checks below find labels with upper-case-only patterns
+        # (QUOTE_WITH_CITE_RE, _ANY_CITE_RE, _LAST_SID_RE), so for them the label is
+        # spelled in upper case and the context map gets that spelling as an alias;
+        # a mixed-case label there would escape quote verification entirely. After
+        # the checks, the label is WRITTEN BACK in its stored spelling in the answer
+        # text, the citation list and the quote records, because the page links a
+        # label to its evidence by exact equality. A key two stored labels share is
+        # not guessed between; it stays missing. Rules 1 and 2 are unchanged, so every
+        # answer they passed is passed exactly as before.
+        stored_by_case_key = {}
+        for v in valid_citations:
+            stored_by_case_key.setdefault(normalize_id_for_cmp(v).upper(), []).append(v)
+        case_rewrites = {}
+
         for cit in citations_list:
             clean_cit = cit.strip()
             # 1. Exact Match
@@ -1260,10 +1295,29 @@ class GroundedGillBot(dspy.Module):
             if normalize_id_for_cmp(clean_cit) in valid_norm:
                 continue
                 
+            # 3. Case-insensitive match to exactly one stored label
+            stored = stored_by_case_key.get(normalize_id_for_cmp(clean_cit).upper(), [])
+            if len(stored) == 1:
+                case_rewrites[clean_cit] = stored[0]
+                continue
+
             # If neither, it's missing
             citation_found = False
             missing_cits.append(clean_cit)
         
+        checked_answer = pred.answer
+        # upper-case spelling used by the quote checks -> stored spelling, bracketed
+        label_write_back: Dict[str, str] = {}
+        if citation_found and case_rewrites:
+            for cited, stored in case_rewrites.items():
+                label_write_back["[" + stored.strip().strip("[]").upper() + "]"] = stored
+            checked_answer = _write_back_labels(
+                checked_answer,
+                {cited: "[" + stored.strip().strip("[]").upper() + "]"
+                 for cited, stored in case_rewrites.items()},
+            )
+            print(f"DEBUG: labels matched without regard to case: {case_rewrites}")
+
         if not citation_found:
              return dspy.Prediction(
                  answer=f"Verification Failed: Cited sources not found in context. Missing: {missing_cits}",
@@ -1294,7 +1348,10 @@ class GroundedGillBot(dspy.Module):
         # spans for any successfully-repaired quotes — the user sees Gill's
         # actual words rather than the model's drift.
         chunks_by_sid = _build_chunks_by_sid(context_chunks)
-        repaired_answer, quote_repairs, quote_failures = _repair_quotes_in_answer(pred.answer, chunks_by_sid)
+        for verify_label, stored in label_write_back.items():
+            if stored in chunks_by_sid:
+                chunks_by_sid[verify_label] = chunks_by_sid[stored]
+        repaired_answer, quote_repairs, quote_failures = _repair_quotes_in_answer(checked_answer, chunks_by_sid)
 
         if quote_repairs:
             n_difflib = sum(1 for r in quote_repairs if r["source"] == "difflib")
@@ -1327,6 +1384,16 @@ class GroundedGillBot(dspy.Module):
             for rec in zone3_excisions:
                 print(f"  action={rec['action']} pattern={rec['pattern']} "
                       f"matched={rec['matched']!r}")
+
+        if label_write_back:
+            # Back to the stored spelling, everywhere the page or a trace reads a label.
+            repaired_answer = _write_back_labels(repaired_answer, label_write_back)
+            pre_sweep_answer = _write_back_labels(pre_sweep_answer, label_write_back)
+            citations_list = [case_rewrites.get(c.strip(), c) for c in citations_list]
+            for rec in list(quote_failures) + list(quote_repairs):
+                if rec.get("sentence_id") in label_write_back:
+                    rec["sentence_id"] = label_write_back[rec["sentence_id"]]
+            print(f"DEBUG: labels written back in stored spelling: {sorted(label_write_back.values())}")
 
         return dspy.Prediction(
             answer=repaired_answer,

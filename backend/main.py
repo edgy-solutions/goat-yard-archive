@@ -42,6 +42,7 @@ from . import answer_deadline
 from . import debug_gate
 from . import search_check
 from . import answer_status
+from . import trace_identity
 
 # Rate Limiting
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -218,6 +219,7 @@ async def lifespan(app: FastAPI):
     try:
         if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
             print("Initializing Langfuse integration for TitleLLM/DSPy...")
+            print("Langfuse: anonymous visitors are traced as 'anon', with no address; they are not told apart until the 0.4.0 keyed hash.")
             # Disable auto-callbacks as they cause AttributeError with current versions
             litellm.success_callback = [] 
             litellm.failure_callback = []
@@ -941,7 +943,9 @@ async def search(request: Request, req: SearchRequest):
             target_lm = lm_auth if (hasattr(request.state, "user_id") and request.state.user_id) else lm_anon
             
             with dspy.context(lm=target_lm):
-                user_id = request.state.user_id if request.state.user_id else f"anon-{get_real_remote_address(request)}"
+                # No visitor address goes to Langfuse (ruling 20261221h): an anonymous
+                # visitor is "anon" until the 0.4.0 keyed hash. See trace_identity.py.
+                user_id = trace_identity.langfuse_user_id(request.state.user_id)
                 
                 lf_client = None
                 if os.getenv("LANGFUSE_PUBLIC_KEY"):
