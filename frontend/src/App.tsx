@@ -544,7 +544,7 @@ function App() {
                 />
 
                 {/* Main Content Area - 50/50 split, with padding for search bar */}
-                <div className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 pb-24 flex flex-col">
+                <div className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 pb-28 flex flex-col">
 
                     {/* Empty State */}
                     {!response && !loading && !error && (
@@ -949,12 +949,12 @@ function App() {
 
                         {/* Privacy line under the search box (ruling f149556b8e9b1148) */}
                         <div className="text-center mt-2">
-                            <span className="text-[11px] text-[#8D6E63] font-ui tracking-wide">
+                            <span className="text-xs text-[#6D4C41] font-ui tracking-wide">
                                 Questions are logged to improve the site.{' '}
                                 <button
                                     type="button"
                                     onClick={() => setView('privacy')}
-                                    className="pointer-events-auto underline hover:text-[#3E2723] bg-transparent border-0 p-0 cursor-pointer"
+                                    className="pointer-events-auto underline hover:text-[#3E2723] bg-transparent border-0 px-1 py-2 -my-2 cursor-pointer"
                                 >
                                     Privacy
                                 </button>.
