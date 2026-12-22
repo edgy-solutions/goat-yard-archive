@@ -51,6 +51,28 @@ function visibleText(answer, evidence) {
     }).join('')).join('\n');
 }
 
+// The badge pieces, in order, for the two shapes App.tsx has had. #30 (d8605be) tests evidence length first.
+const BADGE_ORDER_OLD = ['{response.verified ? (', '✓ Verified Source',
+    ') : response.refused && (response.partial_match_sids?.length ?? 0) > 0 ? (', 'Partial Coverage',
+    ') : (', '⚠️ Unverified'];
+const BADGE_ORDER_NEW = ['{(response.evidence?.length ?? 0) === 0 ? (', 'No Passage Quoted',
+    ') : response.verified ? (', '✓ Verified Source',
+    ') : response.refused && (response.partial_match_sids?.length ?? 0) > 0 ? (', 'Partial Coverage',
+    ') : (', '⚠️ Unverified'];
+function orderFound(order) {
+    let at = APP.indexOf(order[0]);
+    if (at < 0) return false;
+    for (const piece of order.slice(1)) {
+        const next = APP.indexOf(piece, at);
+        if (!(next > at && next - at < 1500)) return false;
+        at = next;
+    }
+    return true;
+}
+const OLD_FOUND = orderFound(BADGE_ORDER_OLD);
+const NEW_FOUND = orderFound(BADGE_ORDER_NEW);
+const BADGE_SHAPE = OLD_FOUND && !NEW_FOUND ? 'pre-#30' : NEW_FOUND && !OLD_FOUND ? '#30' : null;
+
 // ---------------------------------------------------------------------------------------------
 test('PRECONDITION: App.tsx has the answer split and match regexes', () => {
     assert.ok(SPLIT_RE, 'split regex not found in App.tsx');
@@ -59,22 +81,17 @@ test('PRECONDITION: App.tsx has the answer split and match regexes', () => {
 });
 test('PRECONDITION: App.tsx has the reasoning-panel regex (~838) and the three badges (~707-722)', () => {
     assert.ok(APP.includes(String.raw`response.reasoning.split(/(\[[A-Z0-9_]+_S\d+\])/g)`));
-    // The badge COPY below is valid only while App.tsx has these pieces in this order. A page-side fix to the
-    // badge changes them, this precondition fails, and the COPY must be updated with the fix.
-    const order = ['{response.verified ? (', '✓ Verified Source',
-        ') : response.refused && (response.partial_match_sids?.length ?? 0) > 0 ? (', 'Partial Coverage',
-        ') : (', '⚠️ Unverified'];
-    let at = APP.indexOf(order[0]);
-    assert.ok(at > 0, 'badge branch start not found');
-    for (const piece of order.slice(1)) {
-        const next = APP.indexOf(piece, at);
-        assert.ok(next > at && next - at < 1500, `badge branch piece out of order or missing: ${piece}`);
-        at = next;
-    }
+    // The badge COPY below is valid only while App.tsx has exactly one of the two known orders. Any other
+    // change to the badge makes this precondition fail, and the COPY must be updated with it.
+    assert.ok(BADGE_SHAPE, `badge order: pre-#30 found=${OLD_FOUND}, #30 found=${NEW_FOUND}; exactly one must be`);
 });
 // The empty-commentary return in main.py (~893-905), read from source because main.py cannot run here.
 const NO_COMMENTARY_AT = MAIN_PY.indexOf('answer=("No relevant commentary found."');
-const NO_COMMENTARY_TAIL = NO_COMMENTARY_AT > 0 ? MAIN_PY.slice(NO_COMMENTARY_AT, NO_COMMENTARY_AT + 700) : '';
+// Python comments are stripped first: #30's comment there says "this exit returned verified=True", and an
+// unstripped read takes the comment for the code. (A '#' inside a string literal in this span would be cut too.)
+const NO_COMMENTARY_TAIL = NO_COMMENTARY_AT > 0
+    ? MAIN_PY.slice(NO_COMMENTARY_AT, NO_COMMENTARY_AT + 700).split('\n').map((l) => l.replace(/#.*$/, '')).join('\n')
+    : '';
 test('PRECONDITION: main.py has the "No relevant commentary found." return, with evidence=[] and a verified= value', () => {
     assert.ok(NO_COMMENTARY_AT > 0, 'literal not found');
     assert.ok(/evidence=\[\]/.test(NO_COMMENTARY_TAIL) && /verified=(True|False)/.test(NO_COMMENTARY_TAIL), NO_COMMENTARY_TAIL);
@@ -100,13 +117,16 @@ test('F1: bracketed words in a quoted Gill passage stay visible', () => {
 //   Missing: ['']" under "⚠️ Unverified".
 // Source: bot.py ~1323 text; App.tsx ~740-797 drops the bracketed label and leaves "['']".
 // COPY: visibleText() mirrors the render; input is exactly the bot answer.
-test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\']"', () => {
+test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\']"', (t) => {
     assert.ok(SPLIT_RE && MATCH_RE);
     const evidence = [{ sentence_data: [{ sentence_id: 'NUMBERS_10_5_S01' }] }];
     const answer = "Verification Failed: Cited sources not found in context. Missing: ['[NUMBERS_11_5_S01]']";
     // ONE FAULT, EITHER SIDE: if bot no longer writes the sentence, or main.py's "Verification Failed:" block
     // replaces `answer` (read from source; same rule as the backend half), the page never receives it.
-    if (!BOT_PY.includes('Verification Failed: Cited sources not found in context')) return;
+    const botOld = BOT_PY.includes('Verification Failed: Cited sources not found in context');
+    const botNew = BOT_PY.includes('CITATION_CHECK_FAILED');
+    if (!botOld && !botNew) assert.fail('bot.py has neither citation-failure shape');
+    if (!botOld) { t.diagnostic('fixed on this tree by #30 (62a0b5e)'); return; }
     const vf = MAIN_PY.split('\n');
     const i = vf.findIndex((l) => /^\s*if "Verification Failed:" in answer:/.test(l));
     if (i >= 0) {
@@ -129,6 +149,7 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
 // failed-answer sentences wear "⚠️ Unverified".
 // Source: main.py ~893-905 (verified=True, evidence=[]); SearchResponse fields answer_unavailable,
 // unsupported_query, range_verses_without_commentary; badge at App.tsx ~707-722.
+// On the 0.4.0 stack: badge fixed by #30 (d8605be); the three fields are still unread.
 function srcFiles(dir) {
     return readdirSync(dir).flatMap((n) => {
         const p = join(dir, n);
@@ -145,11 +166,16 @@ for (const f of ['answer_unavailable', 'unsupported_query', 'range_verses_withou
     });
 }
 // COPY: the badge rule of App.tsx ~707-722: verified, then refused with partial_match_sids, then Unverified.
-const badge = (r) => r.verified ? 'Verified Source'
+// The COPY follows whichever shape the precondition found: '#30' puts "No Passage Quoted" (no evidence) first.
+const badgeOld = (r) => r.verified ? 'Verified Source'
     : (r.refused && (r.partial_match_sids || []).length > 0) ? 'Partial Coverage' : 'Unverified';
-test('F3: the "No relevant commentary found." response does not get "Verified Source"', () => {
+const badge = BADGE_SHAPE === '#30'
+    ? (r) => (r.evidence?.length ?? 0) === 0 ? 'No Passage Quoted' : badgeOld(r)
+    : badgeOld;
+test('F3: the "No relevant commentary found." response does not get "Verified Source"', (t) => {
     // verified is read from main.py's return, so a fix on either side (main.py or the badge rule) moves this test.
     const verified = /verified=True/.test(NO_COMMENTARY_TAIL.match(/verified=(True|False)/)?.[0] ?? '');
     const response = { answer: 'No relevant commentary found.', verified, evidence: [], citations: [] };
     assert.notEqual(badge(response), 'Verified Source', 'verified=True and evidence=[] wears the green badge');
+    if (BADGE_SHAPE === '#30') t.diagnostic(`fixed on this tree by #30 (d8605be): evidence-first badge; main.py's return has verified=${verified ? 'True' : 'False'}`);
 });
