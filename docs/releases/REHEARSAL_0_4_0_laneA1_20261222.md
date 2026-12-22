@@ -25,8 +25,8 @@ commits and no rebase:
 | #32 Weaviate option 1 | 4aa0eb9 | clean |
 | #33 KJV Scripture marks | a450916 | clean |
 | #37 chart version 0.4.0 (carries #35, #36) | f267bde | clean |
-| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c | clean |
-| #41 P0-4 read-only parity check against live | 077869c, then 6ebfe84, 0e77ac3 | clean |
+| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783, e83469d | clean |
+| #41 P0-4 read-only parity check against live | 077869c, then 6ebfe84, 0e77ac3, 6e1fac5 | clean |
 
 #15 and #4 were merged after the others, so their conflicts are resolved
 against the whole stack.
@@ -58,6 +58,7 @@ against the whole stack.
 | R7 | #15 + #31 | #15's placement test turns the tunnel on from values.yaml, and #31 refuses it without the token Secret name | that one render passes the name | #15 |
 | R8 | #30 + #40 | #30 already fixes F2 (62a0b5e) and the F3 badge (d8605be). #40's preconditions looked for the pre-#30 code, so the register refused (exit 2). | the register reads either shape of code (exactly one must be found) and names the #30 commit; F2 and the F3 badge pass on the stack | #40 (done, 1a921d4 and 7a28918) |
 | R9 | #41 + #7, #31 | detector A takes a Secret reference (the existingSecret name, the secretKey) for a credential, so on the stack the api, minio and postgres Deployments go unread; the tunnel probe expects a --token the stack no longer renders. 10/20 tests pass. The plan also comes from this commit's render, while live still runs the pre-#7 chart. | A ignores Secret reference fields; the tunnel is never read, by name; the script reads only names in both the plan and the role, and the role stays the list that is safe on both shapes | #41 (done, 6ebfe84: tools/test_parity_test_live.py 31/31 on this tree at 704acac) |
+| R10 | #41 + #7 | #41's round 7 (6e1fac5, a cold-review fix) makes detector A count every leaf under a map whose name says auth. #7 builds the api's DATABASE_URL in plain view from postgres.auth.user and postgres.auth.database, with the password as a `$(VAR)` reference. So detector A marks the api Deployment, and the script never reads it. This fails closed: nothing is exposed, but parity cannot check the api. tools/test_parity_test_live.py: 41/52 at ecbfd77; the 11 failures are tests that expect to read the api. | **open**, a question for Chris: exempt exactly those two leaf paths by full path, or keep the api unread on 0.4.0. Exempting by key name (user, database) would let a password stored under `secrets.database` through. | #41 |
 
 Also found during the rehearsal, in #35 alone: the half-promoted arm removed
 every entry on the api Deployment, so once R2 moves DATABASE_URL there, the arm
@@ -90,10 +91,10 @@ docs/reviews/COLD_REVIEW_REHEARSAL_AND_PORTS_20261222.md records the review and 
 
 ## The fault register (#40), listed apart from the green suites
 
-Each check asserts the correct behaviour, so it fails while its fault is present. On this tree, at 0ed80df (#40 at d27c29c, #41 at 0e77ac3):
+Each check asserts the correct behaviour, so it fails while its fault is present. On this tree, at ecbfd77 (#40 at e83469d, #41 at 6e1fac5), the same as at 0ed80df:
 - `backend/test_answer_path_faults.py`: rc 1, 12 preconditions pass, 12 checks. F2 ×2 pass (fixed by #30), and 10 fail: F4 ×4, F5 ×2, F6 ×2, F7 and F8.
 - `frontend/test/answerPathFaults.test.mjs`: 5 pass (3 preconditions, F2, the F3 badge) and 5 fail (F1, F5 on the page, and the three F3 field reads). Page F5 is new in a2ff9a1.
-- The a2ff9a1, 7a671bf, a81dc2e, 3803d8e and d27c29c merges change only #40's two test files and its review documents. The 6ebfe84 and 0e77ac3 merges change only tools/ (the tool, its test, and the parity role) and review documents. The green suites and the helm render are not rerun for these merges. For them, charts/test_gyatest_parity is 20/20 and tools/test_parity_test_live 44/44, both offline at 0ed80df.
+- The a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783 and e83469d merges change only #40's two test files and its review documents. The 6ebfe84, 0e77ac3 and 6e1fac5 merges change only tools/ (the tool, its test, and the parity role) and review documents. The green suites and the helm render are not rerun for these merges. For them, charts/test_gyatest_parity is 20/20 and tools/test_parity_test_live 44/44, both offline at 0ed80df. At ecbfd77, charts/test_gyatest_parity is 20/20 and tools/test_parity_test_live is 41/52 (R10).
 
 Still open on the stack: F1, F4, F5, F6, F7, F8 and the three F3 reads.
 
