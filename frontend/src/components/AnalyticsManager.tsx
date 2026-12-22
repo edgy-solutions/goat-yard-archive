@@ -54,7 +54,7 @@ export default function AnalyticsManager() {
             // left from an earlier signed-in visit, too.
             if (posthog.has_opted_in_capturing() || posthog.get_property('$user_state') === 'identified') {
                 posthog.opt_out_capturing();
-                posthog.reset(); // Clear any old data
+                posthog.reset(true); // Clear any old data, the device id included
             }
         }
     }, [isLoaded, isSignedIn, user, posthog]);

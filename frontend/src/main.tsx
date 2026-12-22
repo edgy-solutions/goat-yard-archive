@@ -39,10 +39,11 @@ if (POSTHOG_KEY) {
         // event is sent.
         // An identity left from an earlier sign-in (distinct_id, and the email in person_properties) is cleared
         // here too: posthog-js sends /flags right after `loaded`, and its body carries the stored identity.
+        // reset(true) also replaces $device_id: plain reset() keeps the device id the earlier sign-in used.
         // A signed-in visitor is identified again by AnalyticsManager on every visit.
         loaded: (ph) => {
             if (ph.has_opted_in_capturing()) ph.opt_out_capturing()
-            if (ph.get_property('$user_state') === 'identified') ph.reset()
+            if (ph.get_property('$user_state') === 'identified') ph.reset(true)
         }
     })
 }
