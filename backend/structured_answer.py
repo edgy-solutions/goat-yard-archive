@@ -32,7 +32,12 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from baml_client.sync_client import b as baml
+from baml_client.async_client import b as baml_async
+
+try:
+    from . import answer_deadline
+except ImportError:
+    import answer_deadline  # type: ignore
 from baml_client.types import GillAnswer, GillRefusal, Zone2Phrase
 from baml_py import ClientRegistry
 
@@ -95,13 +100,26 @@ def answer_client(signed_in: bool) -> ClientRegistry:
 
 
 def generate(context: str, question: str, available_books: str, *,
-             signed_in: bool) -> GillAnswer:
-    """`signed_in` has no default: a caller that does not say which visitor
-    this is fails here rather than spending a key it did not choose."""
-    return baml.GenerateGillAnswer(
-        context=context, question=question, available_books=available_books,
-        baml_options={"client_registry": answer_client(signed_in)},
-    )
+             signed_in: bool,
+             baml_options: Optional[Dict[str, Any]] = None) -> GillAnswer:
+    """The OpenRouter call, with the visitor's own key (RULING_20261220y item 2).
+    Run async and cancelled at the search's deadline (answer_deadline, ruling
+    20261220r).
+
+    `signed_in` has no default: a caller that does not say which visitor this is
+    fails here rather than spending a key it did not choose. `baml_options` is
+    for tests that point the client at a stand-in server; it must carry its own
+    client_registry, because without one the call would fall back to
+    GillAnswerLM, which spends the signed-in key."""
+    if baml_options is None:
+        baml_options = {"client_registry": answer_client(signed_in)}
+    elif "client_registry" not in baml_options:
+        raise ValueError("baml_options without a client_registry would spend the signed-in key")
+    return answer_deadline.run_bounded(
+        lambda: baml_async.GenerateGillAnswer(
+            context=context, question=question, available_books=available_books,
+            baml_options=baml_options),
+        "OpenRouter structured answer (BAML)")
 
 
 # --------------------------------------------------------------------------

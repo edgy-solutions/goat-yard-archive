@@ -38,7 +38,7 @@ sys.path.insert(0, _ROOT)
 from backend import bot as bot_module  # noqa: E402
 from backend import structured_answer as sa  # noqa: E402
 
-EXPECTED_TEST_COUNT = 8
+EXPECTED_TEST_COUNT = 9
 
 SIGNED_IN_KEY = "TESTONLY-signed-in-key"
 ANON_KEY = "TESTONLY-anon-key"
@@ -77,7 +77,7 @@ def _answer_as(signed_in, env):
     """Run GroundedGillBot.forward with the flag ON under `env`; return the
     (provider, options) of the client the BAML call was given."""
     saved = {k: os.environ.get(k) for k in _ENV}
-    saved_reg, saved_baml = sa.ClientRegistry, sa.baml
+    saved_reg, saved_baml = sa.ClientRegistry, sa.baml_async
     stand_in = _StandInBaml()
     _RecordingRegistry.made = []
     try:
@@ -85,7 +85,7 @@ def _answer_as(signed_in, env):
             os.environ.pop(k, None)
         os.environ.update(env)
         os.environ["GILL_STRUCTURED_ANSWER"] = "1"
-        sa.ClientRegistry, sa.baml = _RecordingRegistry, stand_in
+        sa.ClientRegistry, sa.baml_async = _RecordingRegistry, stand_in
         bot = bot_module.GroundedGillBot()
         chunk = {"citation": "[Vol 7, p. 1]", "verse_ref": "", "text": "x"}
         try:
@@ -96,7 +96,7 @@ def _answer_as(signed_in, env):
         else:
             raise AssertionError("the structured path was not taken with the flag on")
     finally:
-        sa.ClientRegistry, sa.baml = saved_reg, saved_baml
+        sa.ClientRegistry, sa.baml_async = saved_reg, saved_baml
         for k, v in saved.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -138,8 +138,8 @@ def test_a_caller_that_names_no_visitor_gets_the_anonymous_key():
         sa.answer_key = lambda signed_in: seen.append(signed_in) or ANON_KEY
         _RecordingRegistry.made = []
         os.environ["GILL_STRUCTURED_ANSWER"] = "1"
-        sa_reg, sa_baml = sa.ClientRegistry, sa.baml
-        sa.ClientRegistry, sa.baml = _RecordingRegistry, _StandInBaml()
+        sa_reg, sa_baml = sa.ClientRegistry, sa.baml_async
+        sa.ClientRegistry, sa.baml_async = _RecordingRegistry, _StandInBaml()
         try:
             bot_module.GroundedGillBot().forward(
                 question="q", context_chunks=[{"citation": "c", "verse_ref": "", "text": "x"}],
@@ -147,7 +147,7 @@ def test_a_caller_that_names_no_visitor_gets_the_anonymous_key():
         except _Stop:
             pass
         finally:
-            sa.ClientRegistry, sa.baml = sa_reg, sa_baml
+            sa.ClientRegistry, sa.baml_async = sa_reg, sa_baml
             os.environ.pop("GILL_STRUCTURED_ANSWER", None)
     finally:
         sa.answer_key = saved
@@ -214,6 +214,18 @@ def test_generate_refuses_a_call_that_does_not_say_which_visitor():
         return
     raise AssertionError("generate() accepted a call without signed_in")
 
+
+
+def test_test_options_without_a_registry_are_refused():
+    """baml_options is for tests. Without a client_registry the call would fall
+    back to GillAnswerLM, which spends the signed-in key, so it is refused before
+    any call is made."""
+    try:
+        sa.generate(context="c", question="q", available_books="b", signed_in=False,
+                    baml_options={})
+    except ValueError:
+        return
+    raise AssertionError("generate() accepted baml_options without a client_registry")
 
 # ---- main.py's wiring, read as comment-stripped source ----------------------------
 

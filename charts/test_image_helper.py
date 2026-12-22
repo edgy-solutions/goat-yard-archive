@@ -389,6 +389,66 @@ def test_values_frontend_renders_the_expected_object_set():
         % (sorted(set(got) - set(expected)), sorted(set(expected) - set(got))))
 
 
+# --- LiteLLM image pin and master-key permit (ruling 20261220a) ---------------
+#
+# 18-20 Dec 2026: on restart the floating `main-latest` tag pulled a LiteLLM
+# build that refuses to start without a master key, and search was down. Live
+# and gya-test were fixed by hand to the digest below plus the permit variable.
+# A `helm upgrade` from a chart without both would bring the crash loop back,
+# so both are checked in every values file that renders LiteLLM.
+
+LITELLM_REPO = "ghcr.io/berriai/litellm"
+LITELLM_DIGEST = "sha256:1a9625b107f09f80f312ffaa3c7f7f3c0b2bf59a49ed0d5b8c3e90edcc30bb90"
+LITELLM_PERMIT = "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY"
+# The population, stated: which shipped values files render LiteLLM.
+# values-backend.yaml sets litellm.enabled: false.
+LITELLM_VALUES = ["values.yaml", "values-test.yaml", "values-frontend.yaml"]
+LITELLM_ABSENT = ["values-backend.yaml"]
+
+
+def _litellm_container(docs):
+    dep = _by_name(docs, "Deployment/litellm")
+    cs = [c for c in dep["spec"]["template"]["spec"]["containers"]
+          if c.get("name") == "litellm"]
+    assert len(cs) == 1, "expected one litellm container, found %d" % len(cs)
+    return cs[0]
+
+
+def test_litellm_is_pinned_by_digest_wherever_it_renders():
+    """Live (values-frontend), test (values-frontend + values-test), and the
+    base file all render LiteLLM as repository@digest, never on a tag. The
+    backend file must not render it at all: if it ever did, this check would
+    not cover it, so it fails instead."""
+    scored = 0
+    for v in LITELLM_VALUES:
+        _, out, _ = _render(values=v)
+        img = _litellm_container(_docs(out))["image"]
+        assert img == "%s@%s" % (LITELLM_REPO, LITELLM_DIGEST), (v, img)
+        scored += 1
+    for v in LITELLM_ABSENT:
+        _, out, _ = _render(values=v)
+        assert "Deployment/litellm" not in _kinds(_docs(out)), (
+            "%s now renders LiteLLM; add it to LITELLM_VALUES" % v)
+    assert scored == len(LITELLM_VALUES) == 3, scored
+
+
+def test_litellm_permit_variable_is_set_and_can_be_removed():
+    """The permit variable renders as "true" wherever LiteLLM renders, and
+    switching the value off removes it. The off branch is rendered here so that
+    this check can see a template that ignores the value."""
+    for v in LITELLM_VALUES:
+        _, out, _ = _render(values=v)
+        env = {e["name"]: e.get("value")
+               for e in _litellm_container(_docs(out)).get("env", [])}
+        assert env.get(LITELLM_PERMIT) == "true", (v, env.get(LITELLM_PERMIT))
+    _, out, _ = _render(values="values-frontend.yaml",
+                        sets=["litellm.permitWeakOrUnsetMasterKey=false"])
+    names = [e["name"] for e in _litellm_container(_docs(out)).get("env", [])]
+    assert LITELLM_PERMIT not in names, names
+    assert "LANGFUSE_HOST" in names, (
+        "the off render lost the rest of the env block too: %s" % names)
+
+
 # --- D-007: a config-only upgrade must restart the pods that read the config --
 #
 # `envFrom` is resolved once, at container start. Before this fix the api and
@@ -672,7 +732,7 @@ if __name__ == "__main__":
         print("UNRUN  PyYAML absent -- the minio shape checks parse the render and did not run")
         sys.exit(2)
 
-    EXPECTED_TEST_COUNT = 31
+    EXPECTED_TEST_COUNT = 33
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
