@@ -21,14 +21,31 @@ Lane A1 / session 7370ee3e-3254-41ce-beea-77c8cd6edf54. Written 2026-12-22T14:48
 - Lane A1 reran every repro on a852944. Each failed on its asserted line, not on an error. F2, F4, F5 and F7 were rerun through the real `GroundedGillBot.forward`, with the model call stubbed.
 - The tests run offline with no network: Python under `unshare -rn`, and `node --test`.
 
+## Correction: on the 0.4.0 stack, #30 already fixes F2 and the F3 badge
+
+Added 2026-12-22T15:12Z (Tue Dec 22 09:12:04 CST 2026), after the release rehearsal (#38) merged this branch into the 0.4.0 stack.
+
+- **What was wrong with this read-through:** it read #28's branch (a852944), not the 0.4.0 stack. #30 was already open when it was written, and two of its fixes overlap these findings. The read-through missed that.
+- **F2 is fixed by #30, commit 62a0b5e.** bot.py no longer writes "Verification Failed: ... Missing: ...". It answers with `bot.CITATION_CHECK_FAILED`, and main.py marks the answer unverified from `Prediction.verification_failed`. On the stack, a visitor sees that plain sentence under "⚠️ Unverified".
+- **The F3 badge is fixed by #30, commit d8605be.** main.py's "No relevant commentary found." return now has `verified=False, refused=True`. App.tsx checks the evidence count first and shows "No Passage Quoted". The three F3 "reads" tests still fail on the stack: nothing in frontend/src reads `answer_unavailable`, `unsupported_query` or `range_verses_without_commentary`.
+- **Still failing on the stack (rehearsal 6f73875):** F1, F4, F5, F6, F7, F8 and the three F3 reads.
+  - #33 (a450916) changes how bot.py marks Scripture sentences. F7 still fails on the stack, with the same reason (`no_gill_quote_for_citation`).
+- **The register now accepts either shape of code.**
+  - A precondition detects the shape: the pre-#30 sentence, or `CITATION_CHECK_FAILED`; the old badge order, or the evidence-first order. Exactly one shape must be found.
+  - The bot shape is read from code, not comments: by ast in the backend, and with bot.py's full-line comments removed on the page. #30's own comment quotes the old sentence; the cold review of 1a921d4 showed that a raw-text read refuses #30 once that comment is on one line.
+  - On #30's shape, page F2 renders the text of `CITATION_CHECK_FAILED` read from bot.py, so it passes on the real text.
+  - On this branch alone, F2 and the badge test still fail, because the faults are present. On the stack they pass, and the run says "fixed on this tree by #30".
+- **A bug in the F3 badge test, found while making this change:** the test read `verified=` from the first match in 700 characters of main.py, comments included. On the stack, #30's comment in that span says "this exit returned verified=True", so the test read True while the code says False. It passed there only because of the evidence-first badge. Python comments are now stripped before the read. With the stack's main.py and the old badge order, the test now passes on the real `verified=False`.
+- **Not changed:** when any precondition fails, the backend file still exits 2 before any check runs. One finding's broken precondition therefore hides the other findings' results. That stops a check from reading code that has moved, but it costs visibility.
+
 ## Tests
 
 - `backend/test_answer_path_faults.py` (standalone; run it from `backend/`).
   - 13 preconditions must pass, or the file exits 2.
-  - 12 checks, 12 fail. Exit 1 means "at least one fault is still there"; exit 2 means a precondition failed or the check count moved.
+  - 12 checks. On this branch, 12 fail. On the 0.4.0 stack, 10 fail and F2's two pass. Exit 1 means "at least one fault is still there"; exit 2 means a precondition failed or the check count moved.
 - `frontend/test/answerPathFaults.test.mjs` (`node --test`, Node 22.18 or later).
   - 3 PRECONDITION tests pass.
-  - 6 F tests fail.
+  - On this branch, 6 F tests fail. On the 0.4.0 stack, F2 and the F3 badge pass and 4 fail (F1 and the three F3 reads).
 
 **Shown to be able to pass** (each proof run on a scratch copy, never on the branch):
 - F5: a case-insensitive `_SID_IN_ANSWER_RE` in main.py makes both F5 checks pass.

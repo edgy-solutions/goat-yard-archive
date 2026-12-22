@@ -131,11 +131,27 @@ pre("the handler's text contains 'ten inquiries'", "ten inquiries" in handler_te
 pre("the handler's text contains 'signing in'", "signing in" in handler_text)
 pre("App.tsx has the reasoning-panel regex (same as main.py's, ~838)",
     r"/(\[[A-Z0-9_]+_S\d+\])/g" in APP_SRC and r"/^\[([A-Z0-9_]+_S\d+)\]$/" in APP_SRC)
-pre("bot.py writes 'Verification Failed: Cited sources not found in context'",
-    "Verification Failed: Cited sources not found in context" in (Path(HERE) / "bot.py").read_text(encoding="utf-8"))
+# Read from bot.py's string constants (ast), never from raw text: a comment or docstring that quotes the old
+# sentence is not code. (#30's own comment quotes it; a cold review showed a raw-text read refuses #30 once
+# that comment is reflowed onto one line.)
+def _bot_code_strings():
+    tree = ast.parse((Path(HERE) / "bot.py").read_text(encoding="utf-8"))
+    doc = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    return [n.value for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in doc]
+_BOT_OLD = any("Verification Failed: Cited sources not found in context" in s for s in _bot_code_strings())
+_BOT_NEW = hasattr(bot, "CITATION_CHECK_FAILED")
+BOT_SHAPE = "pre-#30" if (_BOT_OLD and not _BOT_NEW) else "#30" if (_BOT_NEW and not _BOT_OLD) else None
+pre("bot.py has exactly one failure shape: the 'Verification Failed: Cited sources not found in context' literal (pre-#30) "
+    "or bot.CITATION_CHECK_FAILED (#30)",
+    BOT_SHAPE is not None, "old literal in source=%s, bot.CITATION_CHECK_FAILED present=%s" % (_BOT_OLD, _BOT_NEW))
 # F2: bot's real answer, label absent, is the replacement text
-pre("F2: bot's real answer for an absent label is the Verification Failed text",
-    p_f2.answer.startswith("Verification Failed") and "Missing:" in p_f2.answer, p_f2.answer)
+if BOT_SHAPE == "#30":
+    _f2_ok = p_f2.answer == bot.CITATION_CHECK_FAILED
+else:
+    _f2_ok = p_f2.answer.startswith("Verification Failed") and "Missing:" in p_f2.answer
+pre("F2: bot's real answer for an absent label is the failure text (pre-#30: 'Verification Failed' + 'Missing:'; "
+    "#30: bot.CITATION_CHECK_FAILED)", _f2_ok, p_f2.answer)
 # F4: control, the stored spelling verifies
 pre("F4: control, the stored label [NUMBERS_10_5_S01] verifies a verbatim quote",
     p_f4_ctl.quote_failures == [] and "[NUMBERS_10_5_S01]" in p_f4_ctl.answer, p_f4_ctl.quote_failures)
@@ -185,11 +201,14 @@ MAIN_REPLACES = _main_replaces_failure_answer()
 # the text on. Page half: frontend/test/answerPathFaults.test.mjs F2.
 # ONE FAULT, EITHER SIDE: these pass if bot stops writing the sentence OR main.py's block replaces
 # `answer` (read by ast; main.py cannot run here). The page half accepts the same two fixes.
+# On the 0.4.0 stack: fixed by #30 (62a0b5e); the visitor sees CITATION_CHECK_FAILED's text under '⚠️ Unverified'.
 # ==============================================================================================
 check("F2: the answer sent to a visitor carries no 'Verification Failed'",
       MAIN_REPLACES or "Verification Failed" not in p_f2.answer, p_f2.answer)
 check("F2: the answer sent to a visitor carries no 'Missing:'",
       MAIN_REPLACES or "Missing:" not in p_f2.answer, p_f2.answer)
+if BOT_SHAPE == "#30":
+    print("   NOTE  F2 is fixed on this tree by #30 (62a0b5e): bot answers CITATION_CHECK_FAILED")
 
 # ==============================================================================================
 # F4
