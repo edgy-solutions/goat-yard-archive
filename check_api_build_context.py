@@ -87,8 +87,17 @@ def refuse(msg):
 
 
 def docker_server_version():
-    p = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"],
-                       capture_output=True, text=True)
+    # No docker PROGRAM at all is the same answer as no daemon: the context
+    # cannot be read. Before 2026-12-22 this raised FileNotFoundError and the
+    # script died with exit 1 -- which reads as "an assertion failed", a
+    # verdict this script never reached. It must REFUSE (3) instead.
+    try:
+        p = subprocess.run(["docker", "version", "--format",
+                            "{{.Server.Version}}"],
+                           capture_output=True, text=True)
+    except OSError as e:
+        return None, "no docker program could be started (%s: %s)" % (
+            type(e).__name__, e)
     if p.returncode != 0:
         return None, (p.stderr or p.stdout or "").strip()
     return p.stdout.strip(), ""
