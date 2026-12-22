@@ -32,8 +32,8 @@ api:
     GILL_STRUCTURED_ANSWER: "1"
 
   image:
-    # The 0.3.5-rc1 backend artefact: CI run 50726844265 from
-    # release-0.3.5 @ a950734 (tag 0.3.5-rc1, 2026-12-20). Manifest-list digest, read from the
+    # The 0.3.5-rc2 backend artefact: CI run 50940593468 from
+    # release-0.3.5 @ 1569993 (tag 0.3.5-rc2, 2026-12-22). Manifest-list digest, read from the
     # build log. Prod and gya-test pin the SAME pair (test_image_helper:
     # test_prod_ships_the_pairing_the_gate_actually_scored): prod receives it
     # only after the gya-test gate passes on this pair and Chris approves the
@@ -43,13 +43,13 @@ api:
     # digest WINS over tag, so the tag below is inert while this is set; it is
     # kept only as the fallback for a deliberate un-pin. `:latest` is never a
     # deploy target (ruling, Chris 2026-10-18).
-    digest: "sha256:4784b5ed1e0f5e98c398a10f0f2176b0bbfe02076c405ead1e89f3ada1c34db8"
+    digest: "sha256:9699928b94cfd74c05567ed5cabb6b6a01df3e09bb0c1474f6b4d4b0d1adac94"
     tag: "latest"
     
 ui:
   image:
-    # The 0.3.5-rc1 frontend artefact: CI run 50726844265 from
-    # release-0.3.5 @ a950734 (tag 0.3.5-rc1, 2026-12-20). Manifest-list digest, read from the
+    # The 0.3.5-rc2 frontend artefact: CI run 50940593468 from
+    # release-0.3.5 @ 1569993 (tag 0.3.5-rc2, 2026-12-22). Manifest-list digest, read from the
     # build log. Prod and gya-test pin the SAME pair (test_image_helper:
     # test_prod_ships_the_pairing_the_gate_actually_scored): prod receives it
     # only after the gya-test gate passes on this pair and Chris approves the
@@ -59,7 +59,7 @@ ui:
     # digest WINS over tag, so the tag below is inert while this is set; it is
     # kept only as the fallback for a deliberate un-pin. `:latest` is never a
     # deploy target (ruling, Chris 2026-10-18).
-    digest: "sha256:1f9eaebd620e65dff24d7f1d7c034089dba93f1f81e615dc3cf8712c65fa8845"
+    digest: "sha256:b772a7feb6758e6a38b0064adb07e0eb017ad5d4f1147a86111074d59de4d38a"
     tag: "latest"
 
 # 2. Postgres Configuration

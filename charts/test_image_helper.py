@@ -37,11 +37,12 @@ _CHART = os.path.join(_HERE, "goat-yard-archive")
 API_REPO = "ghcr.io/edgy-solutions/goat-yard-archive/backend"
 UI_REPO = "ghcr.io/edgy-solutions/goat-yard-archive/frontend"
 DIGEST = "sha256:ac37c84fed147f96fb14c276a8fb51869d6b6d765257959e578bc6366d0c7d8e"
-# The pair gya-test and prod are pinned to as committed: the 0.3.5-rc1 artefacts,
-# CI run 50726844265. Updated together with both values files (3bb6313 had moved
-# values-test.yaml to 0.3.4 and left these behind, so three checks failed).
-PINNED_TEST_DIGEST = "sha256:4784b5ed1e0f5e98c398a10f0f2176b0bbfe02076c405ead1e89f3ada1c34db8"
-PINNED_TEST_UI_DIGEST = "sha256:1f9eaebd620e65dff24d7f1d7c034089dba93f1f81e615dc3cf8712c65fa8845"
+# The pair gya-test and prod are pinned to as committed: the 0.3.5-rc2 artefacts,
+# CI run 50940593468 (rc1's pair, never deployed, is superseded). Updated
+# together with both values files (3bb6313 had moved values-test.yaml to 0.3.4
+# and left these behind, so three checks failed).
+PINNED_TEST_DIGEST = "sha256:9699928b94cfd74c05567ed5cabb6b6a01df3e09bb0c1474f6b4d4b0d1adac94"
+PINNED_TEST_UI_DIGEST = "sha256:b772a7feb6758e6a38b0064adb07e0eb017ad5d4f1147a86111074d59de4d38a"
 
 VALUES_FILES = ["values.yaml", "values-test.yaml",
                 "values-frontend.yaml", "values-backend.yaml"]
