@@ -101,6 +101,12 @@ api:
     # request with debug: true gets a 403 rather than a 200 carrying the bot's
     # unshown work. Set explicitly so the pod says which way it is configured.
     GYA_DEBUG_STAGES: "0"
+    # /api/health/search reuses one real search (embedding + Weaviate) for this
+    # many seconds (RULING_20261220y item 3). The address is public; with one API
+    # process this bounds it to 360 real searches a day whoever calls. Lane B's
+    # 5-minute check (300 s) still gets a result made since its previous check.
+    # gya-test overrides this with "1".
+    SEARCH_CHECK_CACHE_S: "240"
     # ADR-0009 structured answer path. OFF in production until the release AFTER
     # 0.3.2, and only if the paired gate holds (ruling 2026-10-11). values-test.yaml
     # turns it on for gya-test. Set explicitly rather than omitted: an absent key
@@ -198,6 +204,17 @@ litellm:
   # configured AND the API sends it. Turning it off by itself stops the pod
   # from starting.
   permitWeakOrUnsetMasterKey: true
+  # RULING_20261220x item 3. LiteLLM's own unauthenticated readiness route; it
+  # answers once the proxy has finished starting and calls no model. If the
+  # gya-test gate fails (the pod never goes Ready, or a restart under repeated
+  # searches fails one), set enabled: false and the ~25 s window returns.
+  readinessProbe:
+    enabled: true
+    path: /health/readiness
+    initialDelaySeconds: 10
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
   # A plain string entry is round-robin, as before. A map entry
   # {url: ..., order: N} sets a priority: the proxy sends every request to the
   # lowest order that is not cooled down, and on failure moves to the next

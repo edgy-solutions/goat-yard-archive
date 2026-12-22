@@ -24,12 +24,18 @@ api:
     # ghcr.io/<USERNAME>/<REPO_NAME>/backend
     repository: ghcr.io/edgy-solutions/goat-yard-archive/backend
     pullPolicy: Always
-    # The 0.3.3 backend artefact: CI run 39168013081 (docs/releases/0.3.3.md),
-    # the exact image the paired gate run scored on gya-test, flag ON arm
-    # included. digest WINS over tag, so the tag below is inert while this is
-    # set and cannot defeat the pin; it is kept only as the fallback for a
-    # deliberate un-pin. `:latest` is never a deploy target (ruling 2026-10-18).
-    digest: "sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433"
+    # The 0.3.5-rc2 backend artefact: CI run 50940593468 from
+    # release-0.3.5 @ 1569993 (tag 0.3.5-rc2, 2026-12-22). Manifest-list digest, read from the
+    # build log. Prod and gya-test pin the SAME pair (test_image_helper:
+    # test_prod_ships_the_pairing_the_gate_actually_scored): prod receives it
+    # only after the gya-test gate passes on this pair and Chris approves the
+    # values diff. The superseded pin was sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433 (0.3.3, live).
+    # A digest identifies an artefact, not a source tree: a rollback repins the
+    # old digest and never rebuilds.
+    # digest WINS over tag, so the tag below is inert while this is set; it is
+    # kept only as the fallback for a deliberate un-pin. `:latest` is never a
+    # deploy target (ruling, Chris 2026-10-18).
+    digest: "sha256:9699928b94cfd74c05567ed5cabb6b6a01df3e09bb0c1474f6b4d4b0d1adac94"
     tag: "0.3.2"
   service:
     type: ClusterIP
@@ -215,13 +221,18 @@ ui:
     # ghcr.io/<USERNAME>/<REPO_NAME>/frontend
     repository: ghcr.io/edgy-solutions/goat-yard-archive/frontend
     pullPolicy: Always
-    # The frontend half of the gya-test pairing (values-test.yaml:46), recorded
-    # there as the digest gya-test IS SERVING. Labelled honestly: as-running,
-    # and this lane has NOT established it is CI-built, so it does not yet meet
-    # ruling 2's CI-built-images-only clause as a verified claim. Pinning it is
-    # still strictly better than the floating tag it replaces -- a pin records
-    # what runs, where a tag can be re-pointed afterwards.
-    digest: "sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4"
+    # The 0.3.5-rc2 frontend artefact: CI run 50940593468 from
+    # release-0.3.5 @ 1569993 (tag 0.3.5-rc2, 2026-12-22). Manifest-list digest, read from the
+    # build log. Prod and gya-test pin the SAME pair (test_image_helper:
+    # test_prod_ships_the_pairing_the_gate_actually_scored): prod receives it
+    # only after the gya-test gate passes on this pair and Chris approves the
+    # values diff. The superseded pin was sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4 (as-running, live).
+    # A digest identifies an artefact, not a source tree: a rollback repins the
+    # old digest and never rebuilds.
+    # digest WINS over tag, so the tag below is inert while this is set; it is
+    # kept only as the fallback for a deliberate un-pin. `:latest` is never a
+    # deploy target (ruling, Chris 2026-10-18).
+    digest: "sha256:b772a7feb6758e6a38b0064adb07e0eb017ad5d4f1147a86111074d59de4d38a"
     tag: "0.3.0"
   service:
     type: ClusterIP
