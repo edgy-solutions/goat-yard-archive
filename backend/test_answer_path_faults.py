@@ -131,7 +131,15 @@ pre("the handler's text contains 'ten inquiries'", "ten inquiries" in handler_te
 pre("the handler's text contains 'signing in'", "signing in" in handler_text)
 pre("App.tsx has the reasoning-panel regex (same as main.py's, ~838)",
     r"/(\[[A-Z0-9_]+_S\d+\])/g" in APP_SRC and r"/^\[([A-Z0-9_]+_S\d+)\]$/" in APP_SRC)
-_BOT_OLD = "Verification Failed: Cited sources not found in context" in (Path(HERE) / "bot.py").read_text(encoding="utf-8")
+# Read from bot.py's string constants (ast), never from raw text: a comment or docstring that quotes the old
+# sentence is not code. (#30's own comment quotes it; a cold review showed a raw-text read refuses #30 once
+# that comment is reflowed onto one line.)
+def _bot_code_strings():
+    tree = ast.parse((Path(HERE) / "bot.py").read_text(encoding="utf-8"))
+    doc = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    return [n.value for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in doc]
+_BOT_OLD = any("Verification Failed: Cited sources not found in context" in s for s in _bot_code_strings())
 _BOT_NEW = hasattr(bot, "CITATION_CHECK_FAILED")
 BOT_SHAPE = "pre-#30" if (_BOT_OLD and not _BOT_NEW) else "#30" if (_BOT_NEW and not _BOT_OLD) else None
 pre("bot.py has exactly one failure shape: the 'Verification Failed: Cited sources not found in context' literal (pre-#30) "

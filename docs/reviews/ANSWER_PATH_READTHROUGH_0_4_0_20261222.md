@@ -32,6 +32,8 @@ Added 2026-12-22T15:12Z (Tue Dec 22 09:12:04 CST 2026), after the release rehear
   - #33 (a450916) changes how bot.py marks Scripture sentences. F7 still fails on the stack, with the same reason (`no_gill_quote_for_citation`).
 - **The register now accepts either shape of code.**
   - A precondition detects the shape: the pre-#30 sentence, or `CITATION_CHECK_FAILED`; the old badge order, or the evidence-first order. Exactly one shape must be found.
+  - The bot shape is read from code, not comments: by ast in the backend, and with bot.py's full-line comments removed on the page. #30's own comment quotes the old sentence; the cold review of 1a921d4 showed that a raw-text read refuses #30 once that comment is on one line.
+  - On #30's shape, page F2 renders the text of `CITATION_CHECK_FAILED` read from bot.py, so it passes on the real text.
   - On this branch alone, F2 and the badge test still fail, because the faults are present. On the stack they pass, and the run says "fixed on this tree by #30".
 - **A bug in the F3 badge test, found while making this change:** the test read `verified=` from the first match in 700 characters of main.py, comments included. On the stack, #30's comment in that span says "this exit returned verified=True", so the test read True while the code says False. It passed there only because of the evidence-first badge. Python comments are now stripped before the read. With the stack's main.py and the old badge order, the test now passes on the real `verified=False`.
 - **Not changed:** when any precondition fails, the backend file still exits 2 before any check runs. One finding's broken precondition therefore hides the other findings' results. That stops a check from reading code that has moved, but it costs visibility.

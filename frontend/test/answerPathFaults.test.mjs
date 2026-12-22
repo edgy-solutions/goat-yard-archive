@@ -22,6 +22,12 @@ const APP_PATH = here('../src/App.tsx');
 const APP = readFileSync(APP_PATH, 'utf8');
 const MAIN_PY = readFileSync(here('../../backend/main.py'), 'utf8');
 const BOT_PY = readFileSync(here('../../backend/bot.py'), 'utf8');
+// bot.py with its full-line comments removed: a comment that quotes the old sentence is not code (#30's does).
+// An inline trailing comment or a docstring that quotes it would still count; the backend half reads by ast.
+const BOT_CODE = BOT_PY.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+// The text of #30's CITATION_CHECK_FAILED: the string literals of its parenthesized definition, joined.
+const CCF_DEF = BOT_CODE.match(/^CITATION_CHECK_FAILED = \(([\s\S]*?)\n\)/m)?.[1];
+const CCF_TEXT = CCF_DEF ? [...CCF_DEF.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]).join('') : null;
 
 function regexFromLiteral(lit) {
     const m = lit.match(/^\/(.*)\/([a-z]*)$/s);
@@ -123,10 +129,18 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
     const answer = "Verification Failed: Cited sources not found in context. Missing: ['[NUMBERS_11_5_S01]']";
     // ONE FAULT, EITHER SIDE: if bot no longer writes the sentence, or main.py's "Verification Failed:" block
     // replaces `answer` (read from source; same rule as the backend half), the page never receives it.
-    const botOld = BOT_PY.includes('Verification Failed: Cited sources not found in context');
-    const botNew = BOT_PY.includes('CITATION_CHECK_FAILED');
-    if (!botOld && !botNew) assert.fail('bot.py has neither citation-failure shape');
-    if (!botOld) { t.diagnostic('fixed on this tree by #30 (62a0b5e)'); return; }
+    const botOld = BOT_CODE.includes('Verification Failed: Cited sources not found in context');
+    const botNew = /^CITATION_CHECK_FAILED = /m.test(BOT_CODE);
+    if (botOld === botNew) assert.fail(`bot.py must have exactly one citation-failure shape: old=${botOld}, #30=${botNew}`);
+    if (botNew) {
+        // #30: the page receives CITATION_CHECK_FAILED's text. Render it, so this passes on the real text, not on nothing.
+        assert.ok(CCF_TEXT && CCF_TEXT.length > 40, `CITATION_CHECK_FAILED's text not read from bot.py: ${JSON.stringify(CCF_TEXT)}`);
+        const shownNew = visibleText(CCF_TEXT, evidence);
+        assert.ok(!/Verification Failed|Missing:/.test(shownNew) && !shownNew.includes("['']"), JSON.stringify(shownNew));
+        assert.equal(shownNew, CCF_TEXT, 'the page changed the text of CITATION_CHECK_FAILED');
+        t.diagnostic('fixed on this tree by #30 (62a0b5e)');
+        return;
+    }
     const vf = MAIN_PY.split('\n');
     const i = vf.findIndex((l) => /^\s*if "Verification Failed:" in answer:/.test(l));
     if (i >= 0) {
