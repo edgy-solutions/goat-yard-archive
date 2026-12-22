@@ -144,11 +144,15 @@ pre("F5: bot's real answer carries [NUMBERS_10_End_S01]", "[NUMBERS_10_End_S01]"
 # F6: control, an ordinary label yields citations
 _pc = structured([NS(framing="Gill writes:", gill_quote=T5, scripture_quote=None, sentence_id="NUMBERS_10_5_S01")], [C5])
 pre("F6: control, an ordinary label yields a cited answer", bool(_pc.citations), _pc.answer)
-def make_label(ref, i=0):  # COPY of ingest.py ~342 process_sentences label rule (not called from ingest)
+def make_label(ref, i=0):  # COPY of ingest.py:342 + :394 label rule (not called from ingest)
     return "%s_S%02d" % (ref.replace(" ", "_").replace(":", "_"), i)
 
 
-pre("F6: the copied label rule makes the label used here", make_label("GENESIS 1:?") == GEN_LABEL, make_label("GENESIS 1:?"))
+INGEST_SRC = (ROOT / "pipeline" / "scripts" / "ingest.py").read_text(encoding="utf-8")
+pre("F6: ingest.py still builds the label as the COPY does (lines 342 and 394)",
+    'safe_ref = verse_ref.replace(" ", "_").replace(":", "_")' in INGEST_SRC
+    and '"sentence_id": f"{safe_ref}_S{i:02d}"' in INGEST_SRC
+    and make_label("GENESIS 1:?") == GEN_LABEL)
 # F7: control, a Gill quote alone verifies
 pre("F7: control, a Gill quote alone verifies", p_f7_ctl.quote_failures == [], p_f7_ctl.quote_failures)
 if pre_failures:
@@ -156,16 +160,36 @@ if pre_failures:
     sys.exit(2)
 print("preconditions: all passed\n")
 
+# main.py:1260 is the one place the API touches the failure sentence. If a fix makes that block
+# replace `answer`, the visitor no longer gets bot's sentence, whatever bot returns.
+def _main_replaces_failure_answer():
+    for n in ast.walk(ast.parse(MAIN_SRC)):
+        if isinstance(n, ast.If) and any(isinstance(c, ast.Constant) and isinstance(c.value, str)
+                                         and "Verification Failed" in c.value for c in ast.walk(n.test)):
+            for b in n.body:
+                for t in ast.walk(b):
+                    if isinstance(t, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                        tg = t.targets if isinstance(t, ast.Assign) else [t.target]
+                        if any(isinstance(x, ast.Name) and x.id == "answer" for x in tg):
+                            return True
+    return False
+
+
+MAIN_REPLACES = _main_replaces_failure_answer()
+
 # ==============================================================================================
 # F2 (backend half)
 # VISITOR SEES: the answer card reads "Verification Failed: Cited sources not found in context.
 #   Missing: ['']" under "⚠️ Unverified".
 # Source: bot.py ~1323 (the replacement answer); main.py ~1260 only sets verified=False and sends
 # the text on. Page half: frontend/test/answerPathFaults.test.mjs F2.
+# ONE FAULT, EITHER SIDE: these pass if bot stops writing the sentence OR main.py's block replaces
+# `answer` (read by ast; main.py cannot run here). The page half accepts the same two fixes.
 # ==============================================================================================
 check("F2: the answer sent to a visitor carries no 'Verification Failed'",
-      "Verification Failed" not in p_f2.answer, p_f2.answer)
-check("F2: the answer sent to a visitor carries no 'Missing:'", "Missing:" not in p_f2.answer, p_f2.answer)
+      MAIN_REPLACES or "Verification Failed" not in p_f2.answer, p_f2.answer)
+check("F2: the answer sent to a visitor carries no 'Missing:'",
+      MAIN_REPLACES or "Missing:" not in p_f2.answer, p_f2.answer)
 
 # ==============================================================================================
 # F4

@@ -47,7 +47,8 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
 ### F2. The "Verification Failed" sentence is sent to the visitor as the answer
 - **What a visitor sees:** "Verification Failed: Cited sources not found in context. Missing: ['']" under "⚠️ Unverified". The label inside the brackets has been stripped, as in F1.
 - **Where:** bot.py:1323 replaces the answer with that sentence. main.py:1260 only sets `verified=False`, and the page has no case for it.
-- **Tests:** backend F2 ×2, on bot's real answer; frontend F2, on the page text.
+- **Tests:** backend F2 ×2, on bot's real answer; frontend F2, on the page text. This is one fault, fixable on either side. Both halves turn green if bot stops writing the sentence, or if main.py's `Verification Failed:` block replaces the answer (read from source). The page half also turns green if the page stops showing it.
+- **The "['']" detail** comes from the copy of the page render, not from a browser.
 
 ### F3. "No relevant commentary found." wears the green Verified badge, and three response fields are never read
 - **What a visitor sees:** "No relevant commentary found." (or "Gill's commentary has no entry for …") under a green "✓ Verified Source". A verse range where some verses have no commentary looks complete. Refusals and failed answers all wear the same "⚠️ Unverified".
@@ -55,7 +56,9 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
   - main.py ~893-905 returns that text with `verified=True` and `evidence=[]`.
   - App.tsx:708-710 shows the green badge whenever `verified` is true.
   - `answer_unavailable` (main.py:1295), `unsupported_query` (:816) and `range_verses_without_commentary` (:904, :1304) are set, but nothing in frontend/src reads them.
-- **Tests:** frontend F3 ×4. The badge test reads `verified` from main.py's return, so a fix on either side moves it.
+- **Tests:** frontend F3 ×4.
+  - The three "reads" tests need a property read (`.field`) in code. A type declaration or a comment does not count.
+  - The badge test reads `verified` from main.py's return, so a main.py fix turns it green. A page-side fix changes the badge branch; its precondition then fails, and the badge COPY must be updated with that fix.
 
 ### F4. A label with zero padding changed makes a correct quote Unverified
 - **What a visitor sees:** a correct, word-for-word Gill quote under "⚠️ Unverified", and an empty citation marker.
@@ -77,7 +80,7 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
   - align_verses.py:186-196 gives a verse it cannot read the value "?". ingest.py's label rule (~342) replaces only spaces and colons, so a label like `GENESIS_1_?_S00` can be stored.
   - Neither structured_answer's `_SID_RE` nor the page's `stripSentenceIds` accepts it.
 - **Not known:** whether any such label exists. There are no local alignment outputs, and the corpus was not queried. This is on the waiting list as `a1-answer-stored-label-census`.
-- **Tests:** backend F6 ×2. They assume the fix is on the reader side. A fix at the source (no "?" stored) replaces them; the test file says so.
+- **Tests:** backend F6 ×2. A precondition reads ingest.py's two label lines, so the copy of the rule is guarded. They assume the fix is on the reader side. A fix at the source (no "?" stored) replaces them; the test file says so.
 
 ### F7. A Gill quote beside a quoted KJV phrase makes the whole answer Unverified (ruling needed)
 - **What a visitor sees:** "⚠️ Unverified", and an amber pill on the KJV phrase's citation, even though both quotes are exact.
@@ -100,6 +103,11 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
 
 ## What this does NOT do
 - **No fault is fixed here.** Fixes go in 0.4.0 drafts, each one turning its checks green.
-- **Many checks copy code instead of calling it.** These are F1, F2 (page half) and the F3 badge on the page side, the main.py regex line in F5, and the label rule in F6. Each copy is marked COPY, and a precondition fails if the copied source line is gone. A fix that changes the shape of that code must update the copy.
+- **Many checks copy code instead of calling it.** These are F1, F2 (page half) and the F3 badge on the page side, the main.py regex line in F5, and the label rule in F6. Each copy is marked COPY, and a precondition fails if the copied source is gone or reordered. The badge precondition checks the branch order; the F6 precondition reads ingest.py. A fix that changes the shape of that code fails its precondition and must update the copy.
+- **Some checks expect one shape of fix.** A fix of another shape may leave them red until they are updated with it:
+  - F4 expects the stored label in the answer;
+  - F5 mirrors main.py's `refused` rule;
+  - F6 expects `_norm_sid` to keep the "?";
+  - F8 accepts any use of the limit context.
 - **F6's reach and F7's status are open questions**, as above.
 - **Coverage is partial.** It covers what one read-through and eight repros reached. It is not a proof that nothing else is wrong. The sign-in flow, the reader view and the Hebrew and Greek rendering were not read.

@@ -21,6 +21,7 @@ const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const APP_PATH = here('../src/App.tsx');
 const APP = readFileSync(APP_PATH, 'utf8');
 const MAIN_PY = readFileSync(here('../../backend/main.py'), 'utf8');
+const BOT_PY = readFileSync(here('../../backend/bot.py'), 'utf8');
 
 function regexFromLiteral(lit) {
     const m = lit.match(/^\/(.*)\/([a-z]*)$/s);
@@ -33,7 +34,9 @@ const matchLit = afterSplit.match(/part\.match\((\/\^\\\[.*?\$\/)\)/)?.[1];
 const SPLIT_RE = splitLit && regexFromLiteral(splitLit);
 const MATCH_RE = matchLit && regexFromLiteral(matchLit);
 
-// COPY: App.tsx ~740-797 is inline JSX and cannot be imported, so this mirrors it. For a part that matches,
+// COPY: App.tsx ~740-797 is inline JSX and cannot be imported, so this mirrors it. It omits the
+// expandSentenceIdRange step (App.tsx ~750), which only matters for range labels like _S02-S04; no input here
+// uses one. For a part that matches,
 // ids are the comma-separated contents; if none resolves to evidence the render returns null (here ''),
 // else a citation pill. Other parts go through the REAL stripSentenceIds. If a fix moves this render into a
 // module, this test should import that module instead of mirroring.
@@ -56,12 +59,21 @@ test('PRECONDITION: App.tsx has the answer split and match regexes', () => {
 });
 test('PRECONDITION: App.tsx has the reasoning-panel regex (~838) and the three badges (~707-722)', () => {
     assert.ok(APP.includes(String.raw`response.reasoning.split(/(\[[A-Z0-9_]+_S\d+\])/g)`));
-    assert.ok(APP.includes('response.verified ?'));
-    assert.ok(APP.includes('response.refused && (response.partial_match_sids?.length ?? 0) > 0'));
-    assert.ok(APP.includes('✓ Verified Source') && APP.includes('Partial Coverage') && APP.includes('⚠️ Unverified'));
+    // The badge COPY below is valid only while App.tsx has these pieces in this order. A page-side fix to the
+    // badge changes them, this precondition fails, and the COPY must be updated with the fix.
+    const order = ['{response.verified ? (', '✓ Verified Source',
+        ') : response.refused && (response.partial_match_sids?.length ?? 0) > 0 ? (', 'Partial Coverage',
+        ') : (', '⚠️ Unverified'];
+    let at = APP.indexOf(order[0]);
+    assert.ok(at > 0, 'badge branch start not found');
+    for (const piece of order.slice(1)) {
+        const next = APP.indexOf(piece, at);
+        assert.ok(next > at && next - at < 1500, `badge branch piece out of order or missing: ${piece}`);
+        at = next;
+    }
 });
 // The empty-commentary return in main.py (~893-905), read from source because main.py cannot run here.
-const NO_COMMENTARY_AT = MAIN_PY.indexOf('"No relevant commentary found."');
+const NO_COMMENTARY_AT = MAIN_PY.indexOf('answer=("No relevant commentary found."');
 const NO_COMMENTARY_TAIL = NO_COMMENTARY_AT > 0 ? MAIN_PY.slice(NO_COMMENTARY_AT, NO_COMMENTARY_AT + 700) : '';
 test('PRECONDITION: main.py has the "No relevant commentary found." return, with evidence=[] and a verified= value', () => {
     assert.ok(NO_COMMENTARY_AT > 0, 'literal not found');
@@ -92,6 +104,19 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
     assert.ok(SPLIT_RE && MATCH_RE);
     const evidence = [{ sentence_data: [{ sentence_id: 'NUMBERS_10_5_S01' }] }];
     const answer = "Verification Failed: Cited sources not found in context. Missing: ['[NUMBERS_11_5_S01]']";
+    // ONE FAULT, EITHER SIDE: if bot no longer writes the sentence, or main.py's "Verification Failed:" block
+    // replaces `answer` (read from source; same rule as the backend half), the page never receives it.
+    if (!BOT_PY.includes('Verification Failed: Cited sources not found in context')) return;
+    const vf = MAIN_PY.split('\n');
+    const i = vf.findIndex((l) => /^\s*if "Verification Failed:" in answer:/.test(l));
+    if (i >= 0) {
+        const ind = vf[i].match(/^\s*/)[0].length;
+        for (let j = i + 1; j < vf.length; j++) {
+            if (vf[j].trim() === '') continue;
+            if (vf[j].match(/^\s*/)[0].length <= ind) break;
+            if (/^\s*answer\s*=/.test(vf[j])) return;
+        }
+    }
     const shown = visibleText(answer, evidence);
     assert.ok(!/Verification Failed/.test(shown), JSON.stringify(shown));
     assert.ok(!/Missing:/.test(shown), JSON.stringify(shown));
@@ -110,10 +135,13 @@ function srcFiles(dir) {
         return statSync(p).isDirectory() ? srcFiles(p) : /\.(ts|tsx)$/.test(n) ? [p] : [];
     });
 }
-const ALL_SRC = srcFiles(here('../src')).map((f) => readFileSync(f, 'utf8')).join('\n');
+// Comments are stripped, and only a property READ counts (`.field` or `?.field`): a type declaration
+// (`field?: boolean`) or a mention in a comment is not a read.
+const ALL_SRC = srcFiles(here('../src')).map((f) => readFileSync(f, 'utf8')).join('\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 for (const f of ['answer_unavailable', 'unsupported_query', 'range_verses_without_commentary']) {
     test(`F3: frontend/src reads ${f}`, () => {
-        assert.ok(ALL_SRC.includes(f), `${f} is set by the backend and never read by the page`);
+        assert.ok(new RegExp(`\\.${f}\\b`).test(ALL_SRC), `${f} is set by the backend and never read by the page`);
     });
 }
 // COPY: the badge rule of App.tsx ~707-722: verified, then refused with partial_match_sids, then Unverified.
