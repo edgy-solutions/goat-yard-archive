@@ -23,7 +23,7 @@ spec:
     spec:
       containers:
         - name: litellm
-          image: ghcr.io/berriai/litellm:main-latest
+          image: {{ include "goat-yard-archive.image" .Values.litellm.image | quote }}
           args:
             - "--config"
             - "/app/config.yaml"
@@ -38,6 +38,12 @@ spec:
               value: {{ .Values.litellm.langfuse.secretKey | quote }}
             - name: LANGFUSE_HOST
               value: {{ .Values.litellm.langfuse.host | quote }}
+            {{- if .Values.litellm.permitWeakOrUnsetMasterKey }}
+            # Current LiteLLM builds refuse to start without a master key. The
+            # site's API sends none today; see values.yaml before removing this.
+            - name: LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY
+              value: "true"
+            {{- end }}
           volumeMounts:
             - name: config-volume
               mountPath: /app/config.yaml
