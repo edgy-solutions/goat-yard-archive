@@ -143,8 +143,8 @@ handler_text = " ".join(c.value for c in ast.walk(handler[0])
 # The handler must still have text to read; its WORDING is not a precondition, because rewording it is
 # one of F8's two fixes (a cold review of 7a28918 showed a reworded handler exited 2 here).
 pre("the handler has at least one string constant", bool(handler_text.strip()))
-pre("App.tsx has the reasoning-panel regex (same as main.py's, ~838)",
-    r"/(\[[A-Z0-9_]+_S\d+\])/g" in APP_SRC and r"/^\[([A-Z0-9_]+_S\d+)\]$/" in APP_SRC)
+# App.tsx's reasoning-panel regex is read by the page half (page F5), not here: requiring today's literal
+# here made a correct fix on both sides exit 2 (cold review of d587196, I3).
 # Read from bot.py's string constants (ast), never from raw text: a comment or docstring that quotes the old
 # sentence is not code. (#30's own comment quotes it; a cold review showed a raw-text read refuses #30 once
 # that comment is reflowed onto one line.)
@@ -205,9 +205,12 @@ def _main_replaces_failure_answer():
                                          and "Verification Failed" in c.value for c in ast.walk(n.test)):
             for b in n.body:
                 for t in ast.walk(b):
-                    if isinstance(t, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                    if isinstance(t, (ast.Assign, ast.AnnAssign)) and t.value is not None:
                         tg = t.targets if isinstance(t, ast.Assign) else [t.target]
-                        if any(isinstance(x, ast.Name) and x.id == "answer" for x in tg):
+                        # The new value must not be built from the old answer: `answer = answer` or
+                        # `answer = answer.strip()` still sends bot's sentence (cold review of d587196, I7).
+                        uses_old = any(isinstance(x, ast.Name) and x.id == "answer" for x in ast.walk(t.value))
+                        if any(isinstance(x, ast.Name) and x.id == "answer" for x in tg) and not uses_old:
                             return True
     return False
 
@@ -301,10 +304,18 @@ check("F7: a Gill quote plus a KJV scripture_quote phrase verifies (quote_failur
 # and the anonymous RATE_LIMIT. Same text at frontend/src/visibleText.ts SEARCH_ERROR_SENTENCE.rate_limit,
 # shown for every 429. Read by ast because main.py cannot be imported (no fastapi).
 # ==============================================================================================
-# "Varies" is read from what the handler RETURNS: the names in its return statements, plus the names
-# assigned into a local that a return uses (one step). An unused local called `limit` does not count
-# (cold review of 7a28918, N5). A deeper flow (a helper's helper) would read as not varying.
+# "Varies" is judged on the text that carries the phrases, two ways (cold review of d587196, I1, I2):
+#  (a) COMPOSED: walking up from a phrase-bearing string, before the first container (dict, list, tuple,
+#      keyword argument) or statement, an f-string, `+`, call, `or`/`and` or conditional expression uses a
+#      context name. A context value put BESIDE the text (`"limit": exc.detail`) does not count.
+#  (b) BRANCHED: an `if` statement whose test uses a context name has a return in a branch,
+#      so who is limited decides which text is sent.
+# A local is followed one step: `msg = request.state.x` makes `msg` a context name. An unused local does not
+# count (review of 7a28918, N5). Stated limits: a deeper flow reads as not varying; two branches that both
+# return the same phrases read as varying.
 fn = handler[0]
+CONTEXT = {"user_id", "user", "state", "limit", "getenv", "environ", "detail", "headers", "authorization",
+           "cookies", "session"}
 
 
 def _names(node):
@@ -312,16 +323,41 @@ def _names(node):
             | {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)})
 
 
-returns = [n for n in ast.walk(fn) if isinstance(n, ast.Return) and n.value is not None]
-names = set().union(*[_names(r.value) for r in returns]) if returns else set()
+ctx = set(CONTEXT)
 for a in ast.walk(fn):
-    if isinstance(a, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in a.targets):
-        names |= _names(a.value)
-uses_context = bool(names & {"user_id", "state", "limit", "getenv", "environ", "detail"})
+    if isinstance(a, ast.Assign) and (_names(a.value) & CONTEXT):
+        ctx |= {t.id for t in a.targets if isinstance(t, ast.Name)}
+parent = {}
+for n in ast.walk(fn):
+    for c in ast.iter_child_nodes(n):
+        parent[c] = n
+_COMPOSE = (ast.JoinedStr, ast.FormattedValue, ast.BinOp, ast.Call, ast.Attribute, ast.BoolOp, ast.IfExp)
+_STOP = (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.keyword, ast.stmt)
+
+
+def _composed(const):
+    n = parent.get(const)
+    while n is not None and not isinstance(n, _STOP):
+        if isinstance(n, _COMPOSE) and (_names(n) & ctx):
+            return True
+        n = parent.get(n)
+    return False
+
+
+phrase_consts = [c for c in ast.walk(fn) if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                 and ("signing in" in c.value or "ten inquiries" in c.value)]
+composed = any(_composed(c) for c in phrase_consts)
+# A conditional EXPRESSION counts only through (a), when it holds the phrase: one elsewhere in the handler
+# says nothing about the text.
+branched = any(isinstance(n, ast.If) and (_names(n.test) & ctx)
+               and any(isinstance(r, ast.Return) for b in n.body + n.orelse for r in ast.walk(b))
+               for n in ast.walk(fn))
+uses_context = composed or branched
+names = sorted(ctx & set().union(*[_names(n) for n in ast.walk(fn)]))
 check("F8: the 429 text varies with who was limited or the configured limit, or does not say "
       "'signing in' and 'ten inquiries' to everyone",
       uses_context or not ("signing in" in handler_text and "ten inquiries" in handler_text),
-      "handler names: %s" % sorted(names))
+      "composed=%s branched=%s context names in handler: %s" % (composed, branched, names))
 
 # ----------------------------------------------------------------------------------------------
 EXPECTED_CHECKS = 12

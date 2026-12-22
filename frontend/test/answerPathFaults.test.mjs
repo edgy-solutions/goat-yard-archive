@@ -70,11 +70,14 @@ const BADGE_ORDER_NEW = ['{(response.evidence?.length ?? 0) === 0 ? (', 'No Pass
     ') : response.verified ? (', '✓ Verified Source',
     ') : response.refused && (response.partial_match_sids?.length ?? 0) > 0 ? (', 'Partial Coverage',
     ') : (', '⚠️ Unverified'];
+// Block comments, JSX `{/* */}` included, are removed first: a label kept only in a comment is not rendered
+// (cold review of d587196, I6: `✓ Verified Source {/* No Passage Quoted */}` passed the order).
+const APP_CODE = APP.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
 function orderFound(order) {
-    let at = APP.indexOf(order[0]);
+    let at = APP_CODE.indexOf(order[0]);
     if (at < 0) return false;
     for (const piece of order.slice(1)) {
-        const next = APP.indexOf(piece, at);
+        const next = APP_CODE.indexOf(piece, at);
         if (!(next > at && next - at < 1500)) return false;
         at = next;
     }
@@ -90,8 +93,18 @@ test('PRECONDITION: App.tsx has the answer split and match regexes', () => {
     assert.ok(MATCH_RE, 'match regex not found in App.tsx');
     assert.ok(APP.includes('hasMatch'), 'the hasMatch branch is gone');
 });
-test('PRECONDITION: App.tsx has the reasoning-panel regex (~838) and the three badges (~707-722)', () => {
-    assert.ok(APP.includes(String.raw`response.reasoning.split(/(\[[A-Z0-9_]+_S\d+\])/g)`));
+// The reasoning panel's two regexes (App.tsx ~838-839), read whatever they are: a fix that widens them must
+// not trip a precondition (cold review of d587196, I3). Page F5 below judges them.
+const rSplitLit = APP.match(/response\.reasoning\.split\((\/.*?\/[a-z]*)\)\.map/)?.[1];
+const afterRSplit = rSplitLit ? APP.slice(APP.indexOf(rSplitLit)) : '';
+const rMatchLit = afterRSplit.match(/const m = part\.match\((\/.*?\/[a-z]*)\);/)?.[1];
+const R_SPLIT_RE = rSplitLit && regexFromLiteral(rSplitLit);
+const R_MATCH_RE = rMatchLit && regexFromLiteral(rMatchLit);
+test('PRECONDITION: App.tsx has the reasoning-panel split and match regexes (~838) and the three badges (~707-722)', () => {
+    assert.ok(R_SPLIT_RE && R_MATCH_RE, `reasoning regexes not read: split=${rSplitLit} match=${rMatchLit}`);
+    // control: an ordinary label is split out and read, so page F5 cannot fail on regexes that read nothing
+    assert.ok('a [NUMBERS_10_5_S01] b'.split(R_SPLIT_RE).includes('[NUMBERS_10_5_S01]'), 'control label not split out');
+    assert.equal('[NUMBERS_10_5_S01]'.match(R_MATCH_RE)?.[1], 'NUMBERS_10_5_S01', 'control label not read');
     // The badge COPY below is valid only while App.tsx has exactly one of the two known orders. Any other
     // change to the badge makes this precondition fail, and the COPY must be updated with it.
     assert.ok(BADGE_SHAPE, `badge order: pre-#30 found=${OLD_FOUND}, #30 found=${NEW_FOUND}; exactly one must be`);
@@ -161,13 +174,28 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
         for (let j = i + 1; j < vf.length; j++) {
             if (vf[j].trim() === '') continue;
             if (vf[j].match(/^\s*/)[0].length <= ind) break;
-            if (/^\s*answer\s*=/.test(vf[j])) return;
+            // The new value must not be built from the old answer (`answer = answer` sends the same text; cold
+            // review of d587196, I7).
+            if (/^\s*answer\s*=(?!=)/.test(vf[j]) && !/\banswer\b/.test(vf[j].replace(/^\s*answer\s*=/, ''))) return;
         }
     }
     const shown = visibleText(answer, evidence);
     assert.ok(!/Verification Failed/.test(shown), JSON.stringify(shown));
     assert.ok(!/Missing:/.test(shown), JSON.stringify(shown));
     assert.ok(!shown.includes("['']"), JSON.stringify(shown));
+});
+
+// F5 (page half)
+// VISITOR SEES: in "What the system reviewed", a chapter-end label that partly matched a passage gets no amber
+// pill: the label vanishes from the sentence (stripSentenceIds removes it) and nothing can be opened.
+// Source: App.tsx ~838-839, the reasoning panel's split and match regexes (upper-case S-number only).
+// Backend half: backend/test_answer_path_faults.py F5 (main.py's _SID_IN_ANSWER_RE).
+test('F5: the reasoning panel splits out [NUMBERS_10_End_S01] and reads its id', () => {
+    assert.ok(R_SPLIT_RE && R_MATCH_RE);
+    const parts = 'Gill speaks of it at [NUMBERS_10_End_S01] here.'.split(R_SPLIT_RE);
+    assert.ok(parts.includes('[NUMBERS_10_End_S01]'), `not split out: ${JSON.stringify(parts)}`);
+    const m = '[NUMBERS_10_End_S01]'.match(R_MATCH_RE);
+    assert.ok(m && m[1] === 'NUMBERS_10_End_S01', `match gives ${JSON.stringify(m)}`);
 });
 
 // F3
@@ -203,6 +231,9 @@ test('F3: the "No relevant commentary found." response does not get "Verified So
     // verified is read from main.py's return, so a fix on either side (main.py or the badge rule) moves this test.
     const verified = /verified=True/.test(NO_COMMENTARY_TAIL.match(/verified=(True|False)/)?.[0] ?? '');
     const response = { answer: 'No relevant commentary found.', verified, evidence: [], citations: [] };
+    // With neither badge shape found in App.tsx's code, the mirror below would judge a rule App.tsx no longer
+    // has: fail here, not pass beside a failed precondition (cold review of d587196, I6 on the stack).
+    assert.ok(BADGE_SHAPE !== null, 'App.tsx badge shape not recognised (labels moved or only in a comment): this test cannot read the rendered rule');
     assert.notEqual(badge(response), 'Verified Source', 'verified=True and evidence=[] wears the green badge');
     if (BADGE_SHAPE === '#30') t.diagnostic(`fixed on this tree by #30 (d8605be): evidence-first badge; main.py's return has verified=${verified ? 'True' : 'False'}`);
 });
