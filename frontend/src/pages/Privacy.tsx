@@ -49,41 +49,48 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                         </ul>
                     </section>
 
-                    {/* --- CUSTOM CLAUSE (CORRECTED & STYLED) --- */}
+                    {/* --- WHAT GOES WHERE: one short line per service; each must stay true to the code --- */}
                     <div className="bg-[#EFEBE9] border-l-4 border-[#8D6E63] p-6 my-6 rounded-r shadow-inner">
-                        <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">2. THIRD-PARTY DATA PROCESSORS (The Tech Stack)</h2>
-                        <p className="mb-4">We use trusted third-party services to operate and improve our application. By using the Service, you acknowledge the use of:</p>
+                        <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">2. WHAT GOES WHERE</h2>
+                        <p className="mb-4">These are the outside services the site uses, and what each one gets.</p>
                         <ul className="list-disc pl-5 space-y-4 marker:text-[#8D6E63]">
                             <li>
-                                <strong>Identity & Authentication:</strong> We use Clerk to manage secure log-ins. Your email and identity data are processed by Clerk in accordance with their Privacy Policy.
+                                <strong>Cloudflare</strong> delivers these pages and carries your searches to our server.
+                                Like any web host, it sees your IP address.
                             </li>
                             <li>
-                                <strong>Visual Analytics:</strong> We use PostHog to analyze user behavior (clicks, navigation). This includes <strong>Session Replay</strong>, which creates a visual reconstruction of your interaction.
-                                <em className="block mt-1 text-[#8D6E63] border-l-2 border-[#D7CCC8] pl-2"> Note: To protect your privacy, we mask input fields in these video replays. We do not "watch" you type in real-time.</em>
+                                <strong>Our AI provider (OpenRouter)</strong> gets the text of your question, with the passages we found for it, and writes the answer.
+                                It does not get your IP address or your account.
                             </li>
                             <li>
-                                <strong>AI Processing & Logging:</strong>
-                                Unlike the visual replays above, <strong>your actual search queries ARE sent and logged.</strong> Your question, with the passages we found for it, is sent to our AI provider to write the answer. We also keep a record of each search that reaches an answer in Langfuse, a hosted service we use to find and fix mistakes. Each record holds:
-                                <ul className="list-disc pl-5 mt-1 text-sm text-[#5D4037]/80">
-                                    <li>your question, exactly as you typed it, and the answer you were shown;</li>
-                                    <li>the search terms and names our system worked out from your question, and technical details (which version of the site answered, which books were searched, whether the quotations checked out);</li>
-                                    <li>if you are signed in, your account's ID from our sign-in service (Clerk), not your name or email address;</li>
-                                    <li>if you are not signed in, no IP address and no other identifier: every visitor who is not signed in is recorded under the same label.</li>
-                                </ul>
-                                If you rate an answer, or report a problem with an answer, your rating and anything you wrote in the report are added to that answer's record in Langfuse. Records made before this change also hold the IP address of visitors who were not signed in.
-                                <br />
-                                <span className="block mt-2 font-bold text-[#5D4037]">Why? This data is strictly necessary to:</span>
-                                <ul className="list-disc pl-5 mt-1 text-sm text-[#5D4037]/80">
-                                    <li>Generate the answers you requested.</li>
-                                    <li>Debug errors (e.g., if the AI hallucinates a citation, we need to see the query to fix it).</li>
-                                    <li>Improve the accuracy of the theological engine.</li>
-                                </ul>
+                                <strong>Langfuse</strong> keeps a record of each search that gets an answer (your question, the answer, and technical details), so we can find and fix mistakes.
+                                It does not get your IP address.
+                                If you are signed in, it gets your account ID, not your name or email address.
+                                If you rate an answer or report a problem with it, that is added to the record.
+                                <span className="block mt-1 text-sm text-[#5D4037]/80">Records made before this change also hold the IP address of visitors who were not signed in.</span>
                             </li>
                             <li>
-                                <strong>Messages to us:</strong> When you use "Write to us" or "Report a problem," we store what you write, the choice you picked, and the time. We also store where you were on the site: the page address (without any tracking or sign-in values), the passage on screen, and your search, if there are any. If you report a problem right after a search failed, we also store the error message that search returned. They are kept in a database we control on Cloudflare (D1). A copy is sent to our private Slack channel so we see it promptly. If you give an email address for a reply, it is stored with your message and shown in the same Slack channel; it is used only to answer you about that message and is never added to our email list. We do not store your IP address or account with a message. If your report is about an answer, what you wrote and the choice you picked (not your email address) are also added to that answer's record in Langfuse, as described above.
+                                <strong>PostHog</strong> (analytics) is off unless you sign in and accept our terms.
+                                Then it records the pages you view, what you click, and a replay of your screen, including what you type (but not passwords).
+                                It also gets your email address.
+                            </li>
+                            <li>
+                                <strong>Clerk</strong> runs our sign-in.
+                                If you create an account or sign in, Clerk holds your email address and your login.
+                            </li>
+                            <li>
+                                <strong>Kit</strong> sends our email updates.
+                                If you sign up for them, your email address goes to Kit.
+                            </li>
+                            <li>
+                                <strong>"Write to us" and "Report a problem"</strong>: what you write is stored in our database on Cloudflare (D1), and a copy goes to our private Slack channel.
+                                We store the choice you picked, the time, and where you were on the site (the page, the passage on screen, and your search); after a failed search, also its error message.
+                                If you give an email address for a reply, it is stored and shown with your message, and used only to answer you; it is never added to our email list.
+                                We do not store your IP address or account with a message.
                             </li>
                         </ul>
                     </div>
+                    {/* ----------------------------------- */}
                     {/* ----------------------------------- */}
 
                     <section>
@@ -93,18 +100,12 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
 
                     <section>
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">4. WHEN AND WITH WHOM DO WE SHARE YOUR PERSONAL INFORMATION?</h2>
-                        <p>We may share information in specific situations and with specific categories of third parties, primarily:</p>
-                        <ul className="list-disc pl-5 space-y-1 marker:text-[#8D6E63]">
-                            <li>AI Platforms (for generating content)</li>
-                            <li>Performance Monitoring Tools (for debugging)</li>
-                            <li>User Account Registration & Authentication Services (Clerk)</li>
-                            <li>Our message store and inbox, for messages you send us (Cloudflare D1 and Slack)</li>
-                        </ul>
+                        <p>Only with the services listed in section 2, and only what that section says each one gets.</p>
                     </section>
 
                     <section>
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">5. DO WE USE COOKIES AND OTHER TRACKING TECHNOLOGIES?</h2>
-                        <p>We may use cookies and similar tracking technologies (like web beacons and pixels) to gather information when you interact with our Services. We use a "Strict Opt-In" policy for analytics cookies, meaning we do not track your session until you explicitly consent.</p>
+                        <p>Analytics (PostHog) stay off until you sign in and accept our terms. See section 2.</p>
                     </section>
 
                     <section>
