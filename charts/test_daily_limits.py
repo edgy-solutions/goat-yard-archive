@@ -49,8 +49,15 @@ GYA_TEST = ["values-frontend.yaml", "values-test.yaml"]
 CM = "gya-frontend-config"
 
 
+# The install line names the stored credential Secrets (from #7 on the chart
+# refuses to render without them). Stand-in names; before #7 they are unread.
+STORED_SECRET_ARGS = ["--set", "minio.existingSecret=test-only-minio-root",
+                      "--set", "postgres.auth.existingSecret=test-only-postgres"]
+
+
 def _helm(values, sets=()):
     cmd = ["helm", "template", "rel", _CHART]
+    cmd += STORED_SECRET_ARGS
     for v in values:
         cmd += ["-f", os.path.join(_CHART, v)]
     for s in sets:

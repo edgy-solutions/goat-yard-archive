@@ -40,8 +40,15 @@ PUBLIC = ("api", "ui", "cloudflared")
 DMZ_TOL = {"key": "network", "operator": "Equal", "value": "dmz", "effect": "NoSchedule"}
 
 
+# The install line names the stored credential Secrets (from #7 on the chart
+# refuses to render without them). Stand-in names; before #7 they are unread.
+STORED_SECRET_ARGS = ["--set", "minio.existingSecret=test-only-minio-root",
+                      "--set", "postgres.auth.existingSecret=test-only-postgres"]
+
+
 def _render(values, sets=()):
     cmd = ["helm", "template", "rel", _CHART]
+    cmd += STORED_SECRET_ARGS
     for v in values:
         cmd += ["-f", os.path.join(_CHART, v)]
     for s in sets:
@@ -130,7 +137,9 @@ def test_dmz_restriction_is_off_in_prod_and_gya_test():
 def test_dmz_restriction_is_off_by_default():
     """The chart default, not only the prod overlay: a fresh values.yaml render
     with the tunnel on carries no dmz lines either."""
-    docs = _render(["values.yaml"], sets=["cloudflared.enabled=true"])
+    # From #31 the tunnel needs the name of its stored token Secret.
+    docs = _render(["values.yaml"], sets=["cloudflared.enabled=true",
+                                          "cloudflared.tunnelToken.existingSecret=test-only-tunnel"])
     deps = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith(("-api", "-ui", "-cloudflared"))]
     assert len(deps) == 3, [d["metadata"]["name"] for d in deps]
     for d in deps:
