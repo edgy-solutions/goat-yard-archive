@@ -5,6 +5,7 @@ import App from './App.tsx'
 import './index.css'
 
 import { ClerkProvider } from '@clerk/clerk-react'
+import { clerkLocalization } from './recordingTerms'
 
 import posthog from 'posthog-js'
 import { PostHogProvider } from 'posthog-js/react'
@@ -26,11 +27,10 @@ if (POSTHOG_KEY) {
         api_host: POSTHOG_HOST,
         opt_out_capturing_by_default: true, // Strict Privacy: Defauts to OFF
         person_profiles: 'identified_only',
+        // What a visitor types is hidden in session replays (Chris, ruling 16b1a0111da5adfe). Set here, in the
+        // client: posthog-js lets the client's maskAllInputs win over the project setting in PostHog.
         session_recording: {
-            maskAllInputs: false,
-            maskInputOptions: {
-                password: true
-            }
+            maskAllInputs: true
         }
     })
 }
@@ -41,7 +41,7 @@ if (!PUBLISHABLE_KEY) {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-        <ClerkProvider publishableKey={PUBLISHABLE_KEY}>
+        <ClerkProvider publishableKey={PUBLISHABLE_KEY} localization={clerkLocalization}>
             <PostHogProvider client={posthog}>
                 <QueryClientProvider client={queryClient}>
                     <App />

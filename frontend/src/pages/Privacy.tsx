@@ -1,4 +1,5 @@
 import React from 'react';
+import { RECORDING_SENTENCE } from '../recordingTerms';
 
 interface PrivacyProps {
     onClose: () => void;
@@ -70,17 +71,21 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                                 <span className="block mt-1 text-sm text-[#5D4037]/80">Records made before this change also hold the IP address of visitors who were not signed in.</span>
                             </li>
                             <li>
-                                <strong>PostHog</strong> (analytics) is off unless you sign in and accept our terms.
-                                Then it records the pages you view, what you click, and a replay of your screen, including what you type (but not passwords).
+                                <strong>PostHog</strong> (analytics) records visits only of people who are signed in and have accepted our terms.
+                                {' '}{RECORDING_SENTENCE}
+                                {' '}It records the pages you view, what you click, and a replay of your screen.
+                                What you type is hidden in the replay, and so is your question where the page shows it back to you.
                                 It also gets your email address.
+                                If you use "Write to us" or "Report a problem" while signed in, PostHog also gets what you wrote, the question on screen if there was one, and which passages were found for it.
+                                <span className="block mt-1">
+                                    If you are not signed in, nothing you do is recorded.
+                                    But each page asks PostHog for its settings when it loads.
+                                    PostHog then sees your IP address and an anonymous ID that it keeps in your browser.
+                                </span>
                             </li>
                             <li>
                                 <strong>Clerk</strong> runs our sign-in.
                                 If you create an account or sign in, Clerk holds your email address and your login.
-                            </li>
-                            <li>
-                                <strong>Kit</strong> sends our email updates.
-                                If you sign up for them, your email address goes to Kit.
                             </li>
                             <li>
                                 <strong>"Write to us" and "Report a problem"</strong>: what you write is stored in our database on Cloudflare (D1), and a copy goes to our private Slack channel.
@@ -105,7 +110,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
 
                     <section>
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">5. DO WE USE COOKIES AND OTHER TRACKING TECHNOLOGIES?</h2>
-                        <p>Analytics (PostHog) stay off until you sign in and accept our terms. See section 2.</p>
+                        <p>Analytics (PostHog) record nothing until you sign in and accept our terms. PostHog keeps an anonymous ID in your browser even before that. See section 2.</p>
                     </section>
 
                     <section>

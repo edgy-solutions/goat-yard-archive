@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useUser } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
+import { RECORDING_SENTENCE } from '../recordingTerms';
 
 export default function AnalyticsManager() {
     const { user, isSignedIn, isLoaded } = useUser();
@@ -89,6 +90,7 @@ export default function AnalyticsManager() {
                     <br /><br />
                     To continue using Dr. Voluminous, you must acknowledge these updates.
                 </p>
+                <p className="text-[#3E2723] font-bold mb-6 leading-relaxed">{RECORDING_SENTENCE}</p>
 
                 <div className="flex justify-center gap-4 text-sm mb-8">
                     <a href="/?view=terms" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Terms</a>
