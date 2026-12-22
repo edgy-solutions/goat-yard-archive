@@ -23,7 +23,7 @@ vectorizer:
 
   transformers:
     # Transformers deployment is handled natively by the Weaviate Helm chart.
-    # To configure transformers, pass values-transformers-cpu.yaml during the Weaviate helm install.
+    # Production Weaviate runs no vectorizer module; see docs/notes/WEAVIATE_NO_VECTORIZER_MODULE.md.
 
 ingress:
   enabled: false
