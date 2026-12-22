@@ -19,7 +19,7 @@ is never read:
      one at a time, to a unique sentinel; an integer leaf (never a boolean, never
      a float) under such a name is set to two distinct numeric sentinels of one
      digit count, so only the "differs between two renders" test can see it. A
-     key that --set cannot address (a `,`, `=`, `[` or `]` in it) on the way to
+     key that --set cannot address (a `,`, `=`, `[`, `]` or a backslash in it) on the way to
      such a leaf is a gap, counted once per key (cold review of 0e77ac3, I-3).
      Any rendered object other than a
      Secret that carries a sentinel is unread. Each leaf is rendered twice,
@@ -77,7 +77,8 @@ Does NOT see:
     is not in a Secret. Moving these values into Secret references in the chart
     (the P0-5 class) would make those objects readable again;
   - what B does not catch, in full (cold review of 0e77ac3, I-1, I-2): prose that
-    names a credential ("the password is x"); a credential that is a bare value
+    names a credential with no credential word before a token (the word `password` with a
+    token after it is a finding since e33a362, AG-1); a credential that is a bare value
     with no name, URL, flag or known shape around it (a random token in a data
     value, a base64 blob under a harmless name); a Basic token shorter than 8
     characters; a literal that starts with $ and capitals is read as a reference
@@ -92,6 +93,20 @@ Does NOT see:
   - the same-named object in two namespaces of one site (cold review of 0e77ac3,
     N-1): object keys are Kind/name with no namespace, so the pair collapses to
     the last one; the render-time duplicate check lives in charts/test_gyatest_parity.py;
+  - Does NOT solve (cold review of e33a362, AG-1, AG-3, AG-4): a name with no credential
+    word, as a substring or as a whole token (`set $upw "V"`, OTPSEED, PINCODE, PRIVATE); a
+    value on the line after its name with no `:` or `=` between (except the Hadoop <name>/<value> pair); camelCase
+    whole-token names (authPin). Overmatch, by statement: any line with a credential word
+    and a token after it is a finding (LINE_CRED_RE comment); `-a` is a credential only
+    beside `redis-cli`.
+  - Does NOT solve (F6b): a subchart's own default values are not swept by A; B is the
+    backstop (on 6e1fac5 none reaches a non-Secret object).
+  - Does NOT solve (ruling 20261222c): an exempt leaf of A_EXEMPT_LEAVES that someone
+    later makes a credential is not seen by A, only by B; every run prints a NOTE for it.
+  - Does NOT solve (cold review of 6e1fac5, F4a; owner decision round 8): a credential-named
+    annotation key equal to "checksum/secret" or "checksum/secrets" whose value is 64
+    lowercase hex is not seen by the key check (META_KEY_EXEMPT, exact equality; AG-6: a label,
+    or any other value, is a finding); its value is still walked by B.
   - Secrets (so the `cluster` entries about Secret keys are UNCHECKABLE).
 
 Does NOT prevent: the detectors judge the chart's render, but the role reads
@@ -208,19 +223,63 @@ def build_argv(context, namespace, resource, name):
 # Two independent detectors decide which rendered objects carry a credential
 # in plain view. An object either fires is UNREAD-BY-DESIGN: never read, and
 # the role has no name for it.
-# AUTH counts as the last word of a name (BASIC_AUTH) or as AUTHORIZATION; AUTH_TYPE is not a credential
+# AUTH counts as any underscore-separated word of a name (BASIC_AUTH, AUTH_HEADER) or as AUTHORIZATION;
+# EXCEPT a name that ENDS in AUTH_TYPE (a mode, not a credential: MINIO_PROMETHEUS_AUTH_TYPE); the
+# exception is only on the AUTH word, so SECRET_AUTH_TYPE still fires by SECRET. AUTH_TYPE_X, AUTH_HEADER,
+# X_AUTH_Y, BASIC_AUTH still fire (cold review of 6e1fac5, F4b; owner decision round 8).
 # CRED / CREDS count as a word (DB_CREDS), not inside CREDIT.
-CRED_NAME_RE = re.compile(r"(PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|(^|_)CREDS?(_|$)|DSN|JWT|SALT|SIGNING"
-                          r"|COOKIE|AUTHORIZATION|(^|_)AUTH$)", re.I)
+# BEARER, LOGIN and HMAC count anywhere in a name. The WHOLE-TOKEN words (cold review of e33a362,
+# AG-2 and AG-4: CRED, CREDS, AUTH, PIN, OTP, TOTP, PW, PSK, PAT, WEBHOOK) count only between two
+# non-alphanumeric characters or the ends, whatever the separator (`_`, `-`, `.`, `/`: env names,
+# header names, annotation and label keys, file-like data keys), so SPINDLE, PINNED, AUTHOR, CREDIT,
+# PATH, PATTERN and UPWARD are clean. Limits (stated, pinned in a test): a name with the word glued
+# to another (OTPSEED, PINCODE) or in camelCase (authPin); PRIVATE with no other word.
+_WHOLE_WORDS = ("pw", "psk", "pat", "pin", "otp", "totp", "webhook")
+_SEP_L, _SEP_R = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
+_WHOLE_ALT = _SEP_L + "(?:" + "|".join(_WHOLE_WORDS) + ")" + _SEP_R
+CRED_NAME_RE = re.compile(r"(PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|DSN|JWT|SALT|SIGNING|HMAC"
+                          r"|COOKIE|AUTHORIZATION|BEARER|LOGIN"
+                          r"|(^|[^A-Za-z0-9])(?:CREDS?|PIN|OTP|TOTP|PW|PSK|PAT|WEBHOOK)([^A-Za-z0-9]|$)"
+                          r"|(^|[^A-Za-z0-9])AUTH(?![^A-Za-z0-9]TYPE\Z)([^A-Za-z0-9]|$))", re.I)
+# cold review of 6e1fac5, F4a; owner decision round 8: annotation and label KEYS are always name-checked,
+# except these two key strings, by exact equality (no prefix, no case-fold), and (cold review of e33a362,
+# AG-6) only on an ANNOTATION (metadata.annotations or a pod template's annotations, never a label)
+# whose value is exactly 64 lowercase hex (META_VALUE_RE, fullmatch); any other value is a finding.
+_CHK_REASON = ("a declared checksum annotation: the key names the Secret it hashes; "
+               "its value is a hash, still walked by B")
+META_KEY_EXEMPT = {"checksum/secret": _CHK_REASON, "checksum/secrets": _CHK_REASON}
+META_VALUE_RE = re.compile(r"[0-9a-f]{64}")
+# ONE list of credential words (cold review of 6e1fac5, F1): the union of the words in LEAF_RE, _PW_WORDS
+# and CRED_FLAG_RE. CRED_FLAG_RE, the bare-flag test and the line test (LINE_CRED_RE) are built
+# from it; LEAF_RE and _PW_WORDS keep their own spelling (they are anchored differently).
+# Drift guard (owner decision round 8): a test pins which words LEAF_RE and _PW_WORDS do NOT match:
+#   LEAF_RE misses "basic": a values key like basicAuth is already caught by "auth"; "basic" alone would
+#     overmatch every leaf named basic*.
+#   _PW_WORDS misses "bearer" and "basic": those are Authorization header schemes read by AUTH_WORD_RE
+#     as "bearer <tok>" / "basic <b64>", not a name=value assignment word.
+#   _WHOLE_WORDS (pw, psk, pat, pin, otp, totp, webhook; cold review of e33a362, AG-4) are not in CRED_WORDS:
+#     they match only as a whole token (CRED_NAME_RE, flags, LINE_CRED_RE), so neither LEAF_RE nor
+#     _PW_WORDS holds them (a values key `pw` is not a leaf of A, and `pw: V` is not a PW_ASSIGN_RE
+#     assignment; LINE_CRED_RE reads it). hmac is a substring word and is in both.
+# A word added here must be placed (in LEAF_RE / _PW_WORDS, or in that test's stated misses).
+CRED_WORDS = ("pass", "password", "passwd", "passphrase", "pwd", "secret", "token", "key", "api key",
+              "credential", "cred", "creds", "dsn", "auth", "jwt", "salt", "bearer", "cookie", "signing",
+              "basic", "hmac")
+_WORD_ALT = "|".join(re.escape(w).replace(r"\ ", "[_ -]?") for w in CRED_WORDS)
+# every credential word of a name: the substring words, or a whole-token word (flags, lines, bare flags)
+_ANY_ALT = _WORD_ALT + "|" + _WHOLE_ALT
+CRED_WORD_RE = re.compile(_ANY_ALT, re.I)
 USER_NAME_RE = re.compile(r"USER", re.I)  # a credential only when paired with a password-shaped name
 # A's leaf names: the words of CRED_NAME_RE plus pwd, dsn, creds, auth, jwt, salt, bearer, cookie,
 # signing, passphrase, anywhere in the key, any case (overmatch: author, authType)
 LEAF_RE = re.compile(r"(pass(word|wd|phrase)?|pwd|secret|token|key|credential|creds?|dsn|auth|jwt|salt"
-                     r"|bearer|cookie|signing)", re.I)
-# `(?=[\w-]*?(alt))` finds the word once, `[\w-]*+` then takes the whole token: linear, and the
-# same strings as `[\w-]*(alt)[\w-]*` followed by (=|\s|$)
-CRED_FLAG_RE = re.compile(r"(^|\s)--?(?=[\w-]*?(?:pass|pwd|secret|token|key|credential|auth|basic))"
-                          r"[\w-]*+(=|\s|$)", re.I)
+                     r"|bearer|cookie|signing|hmac)", re.I)
+# `(?=[\w.-]*?(alt))` finds the word once, `[\w.-]*+` then takes the whole token: linear, and the
+# same strings as `[\w.-]*(alt)[\w.-]*` followed by (=|\s|$). `.` is a name character (cold review of
+# e33a362, AG-3: --spring.datasource.password, --tls.key); the words are CRED_WORDS and _WHOLE_WORDS.
+CRED_FLAG_RE = re.compile(r"(^|\s)--?(?=[\w.-]*?(?:" + _ANY_ALT + r"))"  # cold review of 6e1fac5, F1
+                          r"[\w.-]*+(=|\s|$)", re.I)
+_FLAG_NAME_RE = re.compile(r"--?[\w.-]++")
 # short flags that carry the credential in the same item: -u user:pw, -phunter2,
 # --user=user:pw, "--user user:pw"
 CRED_SHORT_RE = re.compile(r"(^|\s)(-u\s*\S*:\S+|--user[=\s]\s*\S*:\S+|-p(?!\d+(\s|$))\S+)")
@@ -256,11 +315,53 @@ TOKEN_SHAPE_RE = re.compile(
 # No leading [\w.-]* in the match and no backtracking into the run: either is quadratic on a
 # long unbroken value.
 _PW_WORDS = (r"password|passwd|passphrase|pwd|secret|api[_-]?key|token|credential|pass|key|auth|creds?"
-             r"|dsn|jwt|salt|cookie|signing")
-_NAME_END = r"[\w.-]++[\"']?\s*[:=]\s*[\"']?"
+             r"|dsn|jwt|salt|cookie|signing|hmac")
+# cold review of 6e1fac5, F5: a quote may be backslash-escaped (JSON inside a string: {\"password\": \"V\"})
+_NAME_END = r"[\w.-]++(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?+"  # possessive: a skipped \" must not let the \ be the value
 PW_ASSIGN_RE = re.compile(
     r"(?<![\w.-])(?:(?=[\w.-]*?(?:" + _PW_WORDS + r"))" + _NAME_END + _REF + r"[^\s\"']"
     r"|(?=[\w.-]*?login)" + _NAME_END + r"[^\s\"':]++:[^\s\"'])", re.I)
+# cold review of e33a362, AG-1 (replaces WS_ASSIGN_RE of 6e1fac5, F3, which was anchored at the first
+# word of a line). On ONE line, anywhere in it: a name (a run of [\w.-]) that holds a credential word
+# (any of CRED_WORDS, or a whole-token word of _WHOLE_WORDS), then a separator run made only of spaces,
+# tabs and : = > " ' ( , then a token that is not a reference (_REF) and not empty. Catches
+# `requirepass V`, `CREATE USER a WITH PASSWORD 'V';`, `echo requirepass V >> f`, `mysqladmin -u r password V`,
+# `machine h login u password V`, `proxy_set_header X-Api-Key V;`, `<password>V</password>`, `set $pwd "V";`,
+# and `sentinel auth-pass mymaster V` (the name is followed by the token `mymaster`: caught, whatever the
+# token is; it is not read as a name and a value). A line whose first non-blank character is `#` is
+# skipped, as WS_ASSIGN_RE did (`# requirepass V` is clean); PW_ASSIGN_RE still reads `name: V` on it.
+# Empty stays clean: `password:`, `password: ""`, `password: ''` (the token may not follow a doubled
+# quote), `<password></password>` (the token may not be a closing tag).
+# OVERMATCH, the safe direction (cold review of e33a362, AG-8; the cost on this chart is measured in the
+# round-9 report): any line with a credential word followed by a token is a finding, so `passwords are
+# checked`, `the password is x`, `proxy_cache_key "$scheme$host$request_uri";`, `auth_basic off;`,
+# `ssl_session_ticket_key /etc/x/ticket.key;`, `{"password": "", "user": "x"}` and `getPassword()` are
+# unread (a gap, exit 3), never read. Does NOT catch: a name with no credential word as a word or a
+# substring (`set $upw "V"`, OTPSEED, PINCODE, PRIVATE); a value on the NEXT line with no `:` or `=` after
+# the name (`password` newline `V`; PW_ASSIGN_RE reads `password:` newline `V`; the Hadoop pair is below); a value that follows a separator other than the nine above (`password |`).
+# Linear: the `^` anchor and the lazy `[^\n]*?` walk the line once; the name starts only after a
+# non-name character (lookbehind); the lookahead finds the word once, the run is taken possessively
+# and so is the separator run.
+_NAME_WORD = r"(?=[\w.-]*?(?:" + _ANY_ALT + r"))[\w.-]*+"
+LINE_CRED_RE = re.compile(
+    r"^(?![ \t]*+#)[^\n]*?(?<![\w.-])" + _NAME_WORD + r"[ \t:=>\"'(,]++" + _REF
+    + r"(?<!\"\")(?<!'')(?!</)\S", re.I | re.M)
+# The Hadoop pair over two lines: <name>fs.s3a.secret.key</name> then <value>V</value>. A name that
+# holds a credential word, then a <value> that is not empty and not a reference. Linear: literal
+# anchors, one possessive name run, possessive whitespace.
+HADOOP_CRED_RE = re.compile(
+    r"<name>[ \t]*+" + _NAME_WORD + r"[ \t]*+</name>\s*+<value>\s*+" + _REF + r"(?!</value>)\S", re.I)
+# redis-cli takes its password after -a: in one line, `redis-cli` and later ` -a ` and a token that is not
+# a reference (cold review of e33a362, AG-3). A function: one find per line, one scan from there.
+_REDIS_A_RE = re.compile(r"(?<![^\s])-a[ \t]++[\"']?+" + _REF + r"\S")
+
+
+def _redis_cli_a(v):
+    for line in v.split("\n"):
+        i = line.find("redis-cli")
+        if i >= 0 and _REDIS_A_RE.search(line, i):
+            return True
+    return False
 # Schemeless userinfo: u:pw@host after the start or a space, =, /, , or ; (--db=u:pw@h,
 # u:pw@h:5432/db). Not an image with a digest (repo/name:tag@sha256:...). A function and not
 # one regex: the password may hold = , ; so a regex would rescan it from each delimiter.
@@ -300,29 +401,47 @@ def _value_shape(v):
     it is never reported."""
     v = str(v)
     return bool(URL_USERINFO_RE.search(v) or AUTH_WORD_RE.search(v) or PW_ASSIGN_RE.search(v)
-                or CRED_SHORT_RE.search(v) or TOKEN_SHAPE_RE.search(v) or _schemeless_userinfo(v))
+                or CRED_SHORT_RE.search(v) or TOKEN_SHAPE_RE.search(v) or _schemeless_userinfo(v)
+                or LINE_CRED_RE.search(v) or HADOOP_CRED_RE.search(v)  # cold review of e33a362, AG-1
+                or _redis_cli_a(v))  # cold review of e33a362, AG-3
 
 
 _CRED_USER_ITEMS = ("-u", "--user")
-# a bare flag whose NEXT list item is the credential (`-p` only when that item is not a number
-# and does not start with -, so `-p 5432` stays clean)
-_CRED_NEXT_ITEMS = ("--password", "--pass", "--token", "--basic", "--auth")
+
+
+def _cred_next_item(item):
+    """A bare item `-` or `--` plus a name that holds any word of CRED_WORDS (the rule CRED_FLAG_RE
+    uses): its NEXT list item is the credential (cold review of 6e1fac5, F1). `-p` is handled in
+    _paired_user (only when the next item is not a number and does not start with -, so `-p 5432`
+    stays clean)."""
+    return bool(_FLAG_NAME_RE.fullmatch(item) and CRED_WORD_RE.search(item))
 _NUMBER_RE = re.compile(r"\d+")
 _CONTAINER_LISTS = ("containers", "initContainers", "ephemeralContainers")
 _OLD_FIELDS = ("env", "args", "command")  # read by the older, named rules in b_findings
 
 
-def _paired_user(items, i):
+def _has_redis_cli(items):
+    return any(isinstance(x, str) and x.rsplit("/", 1)[-1] == "redis-cli" for x in items)
+
+
+def _paired_user(items, i, redis=None):
     """A bare -u or --user followed by an item that holds user:password; a bare
     --password, --pass, --token, --basic or --auth followed by any item; a bare -p
-    followed by an item that is not a number and does not start with -."""
+    followed by an item that is not a number and does not start with -; a bare -a
+    followed by an item that is not a reference, when some item of the list has the
+    basename redis-cli (redis: _has_redis_cli(items), computed once per list by a
+    caller that tests every item; None means compute it here)."""
     if not (isinstance(items[i], str) and i + 1 < len(items) and isinstance(items[i + 1], str)):
         return False
     nxt = items[i + 1]
     if items[i] in _CRED_USER_ITEMS:
         return ":" in nxt
-    if items[i] in _CRED_NEXT_ITEMS:
+    if _cred_next_item(items[i]):
         return True
+    if items[i] == "-a":  # redis-cli -a PASSWORD (cold review of e33a362, AG-3); `-a` alone elsewhere is clean
+        if redis is None:
+            redis = _has_redis_cli(items)
+        return redis and bool(_NOT_REF_RE.match(nxt))
     return items[i] == "-p" and not _NUMBER_RE.fullmatch(nxt) and not nxt.startswith("-")
 
 
@@ -335,8 +454,9 @@ def _walk(node, path, out, full):
         if _value_shape(node) or (full and CRED_FLAG_RE.search(node)):
             out.append(path)
     elif isinstance(node, list):
+        redis = _has_redis_cli(node) if full else False
         for i, v in enumerate(node):
-            if full and _paired_user(node, i):
+            if full and _paired_user(node, i, redis):
                 out.append("%s[%d]" % (path, i))
             _walk(v, "%s[%d]" % (path, i), out, full)
     elif isinstance(node, dict):
@@ -373,6 +493,14 @@ def b_findings(doc):
     for where, md in metas:
         for part in ("annotations", "labels"):
             _walk(md.get(part) or {}, "%s.%s" % (where, part), out, False)
+            # cold review of 6e1fac5, F4a; owner decision round 8: the KEY is name-checked like an env
+            # name; only the two exact strings of META_KEY_EXEMPT are skipped
+            for k, kv in (md.get(part) or {}).items():
+                # AG-6: the exemption is for an annotation with a 64-hex value, never a label
+                exempt = (part == "annotations" and k in META_KEY_EXEMPT
+                          and isinstance(kv, str) and META_VALUE_RE.fullmatch(kv))
+                if not exempt and CRED_NAME_RE.search(str(k)):
+                    out.append("%s.%s.%s (key)" % (where, part, k))
     if doc.get("kind") == "ConfigMap":
         for k in doc.get("binaryData") or {}:  # bytes this tool cannot test: any key is a finding
             out.append("binaryData.%s (not readable)" % k)
@@ -399,8 +527,9 @@ def b_findings(doc):
                     elif _value_shape(e.get("value")):
                         out.append("%s.env[%s] (value shape)" % (where, n))
                 items = [str(i) for i in (c.get("args") or []) + (c.get("command") or [])]
+                redis = _has_redis_cli(items)
                 for i, item in enumerate(items):
-                    if CRED_FLAG_RE.search(item) or _value_shape(item) or _paired_user(items, i):
+                    if CRED_FLAG_RE.search(item) or _value_shape(item) or _paired_user(items, i, redis):
                         out.append("%s.args[%d]" % (where, i))
                 for k, v in c.items():
                     if k not in _OLD_FIELDS:
@@ -439,13 +568,22 @@ def merged_values(chart, value_files):
 
 
 UNADDRESSABLE = " (key --set cannot address)"
+# ruling 20261222c: detector A does not sentinel-render these two values paths, matched by EXACT string
+# equality on the full dotted path (no prefix, suffix, case-folding, pattern or key name). Never silent:
+# run() prints one NOTE line per release (exempt_leaf_notes). B still reads every object they reach.
+# Does NOT solve: if someone later makes one of these a credential, A does not see it; only B can.
+A_EXEMPT_LEAVES = {
+    "postgres.auth.user": "a role name, not a credential; #7 builds DATABASE_URL from it with the "
+                          "password as $(POSTGRES_PASSWORD)",
+    "postgres.auth.database": "a database name, not a credential; same template line",
+}
 INT_SENTINELS = (9137000, 9248000)  # two numeric sentinels (+n) of one digit count
 
 
 def _leaves(tree, prefix, cred, bad, out, odd):
     """Walk tree. out gets (path, is_int) for each leaf under a credential name (cred:
     this key, or a key above it, matches LEAF_RE); odd gets the path of each key that
-    --set cannot address (`,` `=` `[` `]` in it) with a leaf of that kind beneath it
+    --set cannot address (`,` `=` `[` `]` `\\` in it) with a leaf of that kind beneath it
     (bad: the path of the first such key above, or None). A list passes its key's
     cred down to its items, a map to everything beneath it."""
     if isinstance(tree, dict):
@@ -458,7 +596,8 @@ def _leaves(tree, prefix, cred, bad, out, odd):
                 continue
             path = prefix + k.replace(".", "\\.")
             here = cred or bool(LEAF_RE.search(k))
-            there = bad or (path if any(ch in k for ch in ",[]=") else None)
+            # cold review of 6e1fac5, F6a: a backslash in a key is unaddressable too
+            there = bad or (path if any(ch in k for ch in ",[]=\\") else None)
         else:
             path = "%s[%d]" % (prefix, i)
             here, there = cred, bad
@@ -531,6 +670,18 @@ def _key(d):
     return "%s/%s" % (d["kind"], d["metadata"]["name"])
 
 
+def exempt_leaf_notes(chart, releases):
+    """One NOTE line per release and per A_EXEMPT_LEAVES path that is a credential leaf of that
+    release's values (ruling 20261222c). Paths and committed reasons only."""
+    lines = []
+    for release, ns, values in releases:
+        leaves = {p for p, _ in credential_leaf_info(merged_values(chart, values))[0]}
+        for path in sorted(leaves & set(A_EXEMPT_LEAVES)):
+            lines.append("NOTE: detector A exempts %s:%s by committed list (ruling 20261222c): %s"
+                         % (release, path, A_EXEMPT_LEAVES[path]))
+    return lines
+
+
 def detect_a(chart, releases):
     """Sentinel render. Returns ({Kind/name: [leaf paths]}, [leaves whose render
     changed which objects render, or placed nowhere]). Each leaf is rendered twice,
@@ -544,7 +695,12 @@ def detect_a(chart, releases):
     not compared. Limits: a transform that gives both sentinels one output (a
     constant, or truncation to a length the two prefixes do not differ within)
     shows nothing; a leaf that changes only a Secret or only a checksum/ annotation
-    is not unread (a Secret is never read and checksums are declared)."""
+    is not unread (a Secret is never read and checksums are declared).
+    Leaves come from the parent chart's values and site files only; a subchart's own
+    defaults are not set; B is the backstop; checked on 6e1fac5: no subchart default
+    reaches a non-Secret object (cold review of 6e1fac5, F6b). Does NOT solve: a
+    subchart default that later reaches an object is seen by B only.
+    A leaf whose full path is a key of A_EXEMPT_LEAVES is not set (ruling 20261222c)."""
     hit, changed, n = {}, [], 0
     for release, ns, values in releases:
         plain = {_key(d) for d in chart._render_one(release, ns, values)}
@@ -552,6 +708,8 @@ def detect_a(chart, releases):
         for key_path in odd:  # a key --set cannot address: never set, so a gap, never a pass
             changed.append("%s:%s%s" % (release, key_path, UNADDRESSABLE))
         for leaf, is_int in leaves:
+            if leaf in A_EXEMPT_LEAVES:  # ruling 20261222c: exact path only; run() prints the NOTE
+                continue
             n += 1
             renders = []
             for j, prefix in enumerate((SENTINEL_PREFIX, SENTINEL_PREFIX_2)):
@@ -810,7 +968,10 @@ def show(path, present, value):
     if not present:
         return "(absent)"
     if value_shown(path):
-        return json.dumps(value) if not isinstance(value, str) else value
+        text = json.dumps(value) if not isinstance(value, str) else value
+        if _value_shape(text):  # cold review of 6e1fac5, F7b: an allow-listed path can hold a credential (an image)
+            return "(hidden: credential shape)"
+        return text
     return "(hidden)"
 
 
@@ -866,8 +1027,10 @@ _PATH_RE = re.compile(r"^[A-Za-z0-9._:/\[\]-]{1,200}$")
 
 def _safe_path(p):
     """A diff path comes from the cluster object (an env name, a data key, a label
-    key). It is printed only if it is made of name characters."""
-    return p if isinstance(p, str) and _PATH_RE.fullmatch(p) else "<path withheld>"
+    key). It is printed only if it is made of name characters and does not itself
+    have a credential's shape (cold review of 6e1fac5, F7a)."""
+    ok = isinstance(p, str) and _PATH_RE.fullmatch(p) and not _value_shape(p) and not TOKEN_SHAPE_RE.search(p)
+    return p if ok else "<path withheld>"
 
 
 def classify(diffs, spec):
@@ -909,7 +1072,8 @@ _WORD_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 def _safe_word(v):
     """A field manager or operation is free text that any client can set. It is
     printed only if it looks like a name."""
-    return v if isinstance(v, str) and _WORD_RE.match(v) else "<manager name withheld>"
+    ok = isinstance(v, str) and _WORD_RE.match(v) and not TOKEN_SHAPE_RE.search(v) and not _value_shape(v)
+    return v if ok else "<manager name withheld>"  # cold review of e33a362, AG-5
 
 
 def drift_rows(site, objs):
@@ -967,6 +1131,8 @@ def run(args):
             c["id"], c["object"]
     except Exception:
         raise ReadFault("the spec %s does not load" % args.spec) from None
+    for line in exempt_leaf_notes(chart, chart.LIVE) + exempt_leaf_notes(chart, chart.TEST):
+        print(line)  # ruling 20261222c: an exempt leaf is never silent; before the results
     lplan, lunread, lchanged = read_plan(chart, "live", args.role)
     tplan, tunread, tchanged = read_plan(chart, "test", args.role)
     for site, plan in (("live", lplan), ("test", tplan)):
