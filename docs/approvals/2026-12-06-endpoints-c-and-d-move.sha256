@@ -1,0 +1,15 @@
+# sha256 of the two rulings as transcribed in
+# docs/approvals/2026-12-06-endpoints-c-and-d-move-to-192-168-1-213.md
+#
+# Taken over each blockquote with its leading "> " removed, lines joined with LF,
+# one trailing LF, UTF-8. Reproduce with:
+#   python -B hash_rulings_1206.py
+#
+# WHAT THESE HASHES DO AND DO NOT SHOW. The record wraps Chris's numbered items to
+# fit the page, so these are hashes of the transcription, not of the message as he
+# typed it. They detect a later alteration of the record. They do not establish that
+# the record is faithful to the original -- only Lane A1's statement in the record
+# does that, and it is made there in those terms.
+
+RULING_1_SHA256 = 9f0cf0815431146b8f4038d7fa71a96a879a2b11ea9effb7d888983db330c574   # 1037 bytes, 17 lines
+RULING_2_SHA256 = c1e4549f482063d8e76eed34421176957cdf7a725b65e8fa79d329940174fd9e   # 1120 bytes, 16 lines

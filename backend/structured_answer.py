@@ -32,7 +32,12 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from baml_client.sync_client import b as baml
+from baml_client.async_client import b as baml_async
+
+try:
+    from . import answer_deadline
+except ImportError:
+    import answer_deadline  # type: ignore
 from baml_client.types import GillAnswer, GillRefusal, Zone2Phrase
 
 # The canonical flat refusal. Must stay character-identical to the string in
@@ -61,10 +66,17 @@ def _norm_sid(raw: str) -> str:
     return f"[{m.group(0)}]" if m else ""
 
 
-def generate(context: str, question: str, available_books: str) -> GillAnswer:
-    return baml.GenerateGillAnswer(
-        context=context, question=question, available_books=available_books
-    )
+def generate(context: str, question: str, available_books: str,
+             baml_options: Optional[Dict[str, Any]] = None) -> GillAnswer:
+    """The OpenRouter call (client GillAnswerLM). Run async and cancelled at the
+    search's deadline (answer_deadline, ruling 20261220r). `baml_options` is for
+    tests that point the client at a stand-in server."""
+    extra = {"baml_options": baml_options} if baml_options else {}
+    return answer_deadline.run_bounded(
+        lambda: baml_async.GenerateGillAnswer(
+            context=context, question=question, available_books=available_books,
+            **extra),
+        "OpenRouter structured answer (BAML)")
 
 
 # --------------------------------------------------------------------------

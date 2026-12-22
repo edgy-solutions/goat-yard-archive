@@ -2,19 +2,21 @@
 27 pages. run_vol1 logged recrop COUNTS, not change-texts, so this re-runs ONLY the recrop-active pages
 (from recrop_pages.json) capturing the full recrop_changes, and flags ANY accepted change containing a
 Hebrew point. The gate rejects nikud by construction (_gate_accept); this is defense-in-depth empirical
-confirmation. Checkpointed/resumable. Env: OLLAMA_HOST (default .179, free after the vol1 run)."""
+confirmation. Checkpointed/resumable. Address: OLLAMA_HOST, required -- there is no default and an unset
+variable refuses (ollama_endpoint.require_bare_host). It used to default to .179, endpoint E,
+which is closed."""
 import sys, os, re, json, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
+from ollama_endpoint import require_bare_host   # the one route to an address here
 from extract_apparatus import extract_page
 
 IMGDIR = Path("c:/Users/cnogr/git/dr-voluminous/commentary/volume1")
 D = Path(os.getenv("AUDIT_DIR", str(Path(__file__).parent)))
 PAGES = json.loads((D / "recrop_pages.json").read_text())
 OUT = D / "recrop_audit.jsonl"
-HOST = os.getenv("OLLAMA_HOST", "192.168.1.179")
 NIKUD = re.compile(r"[֑-ׇ]")
 
 def done():
@@ -22,6 +24,10 @@ def done():
     return {json.loads(l)["page"] for l in OUT.read_text(encoding="utf-8").splitlines() if l.strip()}
 
 def main():
+    # Resolved here and not at module scope: see ollama_endpoint.py. At module scope this
+    # would refuse at IMPORT, so importing this file to read `done()` or PAGES would fail
+    # rather than refuse at the point of work.
+    host = require_bare_host("nikud_audit_run")
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill.yaml"))
     d = done(); todo = [p for p in PAGES if p not in d]
     print(f"nikud audit: {len(PAGES)} recrop-active pages, {len(todo)} to go", flush=True)
@@ -30,7 +36,7 @@ def main():
         for i, pg in enumerate(todo):
             img = IMGDIR / f"page{pg}_image1.png"
             try:
-                r = extract_page(str(img), profile, HOST)
+                r = extract_page(str(img), profile, host)
                 changes = r.get("recrop_changes", [])
                 bad = [c for c in changes if c.get("accepted") and NIKUD.search(c.get("new", ""))]
                 violations += len(bad)
