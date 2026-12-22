@@ -111,7 +111,12 @@ postgres:
     pullPolicy: IfNotPresent
   auth:
     user: user
-    password: password
+    # The password comes ONLY from a stored Secret: name it here, and the key
+    # holding the password below. The chart refuses to render without it
+    # whenever Postgres or the API is enabled; there is no default. See
+    # docs/notes/CHART_PLACEHOLDER_CREDENTIALS.md.
+    existingSecret: ""
+    existingSecretPasswordKey: password
     database: vectors
     # Optional: OpenRouter Key (set via Secrets preferably, or here for dev)
     # OPENROUTER_API_KEY: "sk-..."
@@ -155,8 +160,12 @@ minio:
   enabled: true
   mode: standalone # Force standalone mode
   replicas: 1      # Force 1 replica
-  rootUser: "minio"
-  rootPassword: "minio123"
+  # Root credentials come ONLY from a stored Secret with keys `rootUser` and
+  # `rootPassword` (minio-5.3.0's existingSecret). The chart refuses to render
+  # when MinIO is enabled and this is empty; there is no default. The literal
+  # that used to sit here was a placeholder, never the live value: see
+  # docs/notes/CHART_PLACEHOLDER_CREDENTIALS.md.
+  existingSecret: ""
   buckets:
      - name: scans
        policy: public # Official chart text-based policy or just creates bucket? 

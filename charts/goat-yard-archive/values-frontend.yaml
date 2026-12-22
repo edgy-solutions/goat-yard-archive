@@ -155,8 +155,12 @@ minio:
   # maxSurge/maxUnavailable need no null-ing here.
   deploymentUpdate:
     type: Recreate
-  rootUser: "minio"
-  rootPassword: "minio123"
+  # Root credentials come ONLY from a stored Secret with keys `rootUser` and
+  # `rootPassword` (minio-5.3.0's existingSecret). The chart refuses to render
+  # when MinIO is enabled and this is empty; there is no default. The literal
+  # that used to sit here was a placeholder, never the live value: see
+  # docs/notes/CHART_PLACEHOLDER_CREDENTIALS.md.
+  existingSecret: ""
   # Apply DMZ Isolation to MinIO
   nodeSelector: *dmzNode
   tolerations: *dmzTol
@@ -166,7 +170,7 @@ minio:
   #            .Values.customCommands .Values.svcaccts }}
   # and `buckets` is NOT the only one of those five that is set. Corrected by
   # measurement 2026-10-25: minio-5.3.0's OWN values.yaml ships a truthy default
-  #   users: [{accessKey: console, secretKey: console123, policy: consoleAdmin}]
+  #   users: [ one console user, with the upstream chart's example password ]
   # so the job renders from the subchart default even with every parent-level
   # key removed -- the first two renders here still produced it. The rendered
   # container is `minio-make-user` running /config/add-user: creating that

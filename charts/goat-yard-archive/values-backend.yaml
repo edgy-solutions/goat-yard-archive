@@ -13,7 +13,12 @@ postgres:
     pullPolicy: IfNotPresent
   auth:
     user: user
-    password: password
+    # The password comes ONLY from a stored Secret: name it here, and the key
+    # holding the password below. The chart refuses to render without it
+    # whenever Postgres or the API is enabled; there is no default. See
+    # docs/notes/CHART_PLACEHOLDER_CREDENTIALS.md.
+    existingSecret: ""
+    existingSecretPasswordKey: password
     database: vectors
     # Optional: OpenRouter Key (set via Secrets preferably, or here for dev)
     # OPENROUTER_API_KEY: "sk-..."
