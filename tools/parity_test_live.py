@@ -95,10 +95,23 @@ Does NOT see:
     the last one; the render-time duplicate check lives in charts/test_gyatest_parity.py;
   - Does NOT solve (cold review of e33a362, AG-1, AG-3, AG-4): a name with no credential
     word, as a substring or as a whole token (`set $upw "V"`, OTPSEED, PINCODE, PRIVATE); a
-    value on the line after its name with no `:` or `=` between (except the Hadoop <name>/<value> pair); camelCase
-    whole-token names (authPin). Overmatch, by statement: any line with a credential word
+    value on the line after its name with no `:` or `=` between (except the Hadoop <name>/<value> pair);
+    camelCase whole-token names in a RENDERED object (an env or data key authPin; a VALUES key is read by
+    A since d7c7dfd, AK-1). Overmatch, by statement: any line with a credential word
     and a token after it is a finding (LINE_CRED_RE comment); `-a` is a credential only
     beside `redis-cli`.
+  - Does NOT solve (cold review of d7c7dfd, AK-1 to AK-8; each is pinned in a test):
+      * a values key that holds a whole-token word with no case change, `adminpin`, `webhookurl`,
+        `ADMINPINCODE`, `WEBHOOKURL` (the boundary is a non-alphanumeric character or a case change);
+      * a redis-cli, valkey-cli, keydb-cli or redis-benchmark `-a` split any way but backslash-newline
+        (a here-document, a variable that holds `-a`);
+      * a `${NAME<op>word}` where op is not a default (`#`, `%`, `/`, `!`): still a reference; and a
+        default that is itself a reference, `${X:-$Y}`, is read as a literal (overmatch);
+      * the KEYS of the pod spec's other free-form maps (anything but csi.volumeAttributes and
+        flexVolume.options): their values get the shape test only;
+      * the Hadoop pair when the <value> comes after a </property> or another <name>;
+      * META_KEY_EXEMPT, on a pod template's annotations: it cannot tell a sha256 from a raw 64-hex key
+        stored under checksum/secret or checksum/secrets (AK-8, owner decision).
   - Does NOT solve (F6b): a subchart's own default values are not swept by A; B is the
     backstop (on 6e1fac5 none reaches a non-Secret object).
   - Does NOT solve (ruling 20261222c): an exempt leaf of A_EXEMPT_LEAVES that someone
@@ -243,8 +256,11 @@ CRED_NAME_RE = re.compile(r"(PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|DSN|JWT|SALT|S
                           r"|(^|[^A-Za-z0-9])AUTH(?![^A-Za-z0-9]TYPE\Z)([^A-Za-z0-9]|$))", re.I)
 # cold review of 6e1fac5, F4a; owner decision round 8: annotation and label KEYS are always name-checked,
 # except these two key strings, by exact equality (no prefix, no case-fold), and (cold review of e33a362,
-# AG-6) only on an ANNOTATION (metadata.annotations or a pod template's annotations, never a label)
-# whose value is exactly 64 lowercase hex (META_VALUE_RE, fullmatch); any other value is a finding.
+# AG-6) only on an ANNOTATION, never a label, whose value is exactly 64 lowercase hex (META_VALUE_RE,
+# fullmatch); any other value is a finding. Cold review of d7c7dfd, AK-8 (owner decision): only on a pod
+# TEMPLATE's annotations (template.metadata.annotations of a Deployment or StatefulSet), not on an
+# object's own metadata.annotations (a ConfigMap's, or a Deployment's own). Does NOT solve: the exemption
+# cannot tell a sha256 from a raw 64-hex key stored under those two exact names, there.
 _CHK_REASON = ("a declared checksum annotation: the key names the Secret it hashes; "
                "its value is a hash, still walked by B")
 META_KEY_EXEMPT = {"checksum/secret": _CHK_REASON, "checksum/secrets": _CHK_REASON}
@@ -258,9 +274,11 @@ META_VALUE_RE = re.compile(r"[0-9a-f]{64}")
 #   _PW_WORDS misses "bearer" and "basic": those are Authorization header schemes read by AUTH_WORD_RE
 #     as "bearer <tok>" / "basic <b64>", not a name=value assignment word.
 #   _WHOLE_WORDS (pw, psk, pat, pin, otp, totp, webhook; cold review of e33a362, AG-4) are not in CRED_WORDS:
-#     they match only as a whole token (CRED_NAME_RE, flags, LINE_CRED_RE), so neither LEAF_RE nor
-#     _PW_WORDS holds them (a values key `pw` is not a leaf of A, and `pw: V` is not a PW_ASSIGN_RE
-#     assignment; LINE_CRED_RE reads it). hmac is a substring word and is in both.
+#     they match only as a whole token (CRED_NAME_RE, flags, LINE_CRED_RE), and LEAF_RE holds them as
+#     whole tokens of a values KEY (cold review of d7c7dfd, AK-1: _LEAF_WHOLE; a token boundary is the
+#     start or end of the key, a non-alphanumeric character, or a case change). _PW_WORDS does not
+#     hold them (`pw: V` is not a PW_ASSIGN_RE assignment; LINE_CRED_RE reads it). hmac is a
+#     substring word and is in both.
 # A word added here must be placed (in LEAF_RE / _PW_WORDS, or in that test's stated misses).
 CRED_WORDS = ("pass", "password", "passwd", "passphrase", "pwd", "secret", "token", "key", "api key",
               "credential", "cred", "creds", "dsn", "auth", "jwt", "salt", "bearer", "cookie", "signing",
@@ -271,12 +289,30 @@ _ANY_ALT = _WORD_ALT + "|" + _WHOLE_ALT
 CRED_WORD_RE = re.compile(_ANY_ALT, re.I)
 USER_NAME_RE = re.compile(r"USER", re.I)  # a credential only when paired with a password-shaped name
 # A's leaf names: the words of CRED_NAME_RE plus pwd, dsn, creds, auth, jwt, salt, bearer, cookie,
-# signing, passphrase, anywhere in the key, any case (overmatch: author, authType)
+# signing, passphrase, anywhere in the key, any case (overmatch: author, authType); and the seven
+# whole-token words (_WHOLE_WORDS; cold review of d7c7dfd, AK-1) as whole tokens of a values KEY. Values
+# keys are camelCase, so a token boundary is: the start or end of the key, a non-alphanumeric character,
+# or a case change. A word written in capitals (PIN, WEBHOOK) is a token between non-capitals and before
+# a non-alphanumeric or the end; a word written lower-case or Capitalized (pin, Pin) starts at a
+# non-alphanumeric or the start (lower-case) or after a lower-case letter, digit or non-alphanumeric
+# (Capitalized: slackWebhook, adminPin) and ends before a capital, a digit, a non-alphanumeric or the
+# end (webhookURL, pinCode). spindle, pinned, spinDown, path, pattern, patch, upward, output, topology
+# are not selected. A plural with one s is the word too (webhooks, slackWebhooks, PINS; Lane A1, round
+# 10: a `webhooks:` map is a usual values shape). Limit (stated, pinned in a test): a glued name with no
+# case change (adminpin,
+# webhookurl, ADMINPINCODE, WEBHOOKURL) is not a token.
+_LEAF_WHOLE = ("(?-i:(?<![A-Z])(?:" + "|".join(w.upper() for w in _WHOLE_WORDS) + ")S?(?![A-Za-z0-9])"
+               + "|(?<![A-Za-z0-9])(?:" + "|".join("[%s%s]%s" % (w[0], w[0].upper(), w[1:]) for w in _WHOLE_WORDS)
+               + ")s?(?![a-z])"
+               + "|(?<=[a-z0-9])(?:" + "|".join(w.capitalize() for w in _WHOLE_WORDS) + ")s?(?![a-z]))")
 LEAF_RE = re.compile(r"(pass(word|wd|phrase)?|pwd|secret|token|key|credential|creds?|dsn|auth|jwt|salt"
-                     r"|bearer|cookie|signing|hmac)", re.I)
+                     r"|bearer|cookie|signing|hmac)|" + _LEAF_WHOLE, re.I)
 # `(?=[\w.-]*?(alt))` finds the word once, `[\w.-]*+` then takes the whole token: linear, and the
 # same strings as `[\w.-]*(alt)[\w.-]*` followed by (=|\s|$). `.` is a name character (cold review of
 # e33a362, AG-3: --spring.datasource.password, --tls.key); the words are CRED_WORDS and _WHOLE_WORDS.
+# EQUIVALENT MUTANT (cold review of d7c7dfd, AK-4): removing the `.` from the name class here changes
+# no result: a dotted flag is still found by LINE_CRED_RE (its name class has the `.`) and by the dotted
+# rule _FLAG_NAME_RE / _cred_next_item (pinned in a test), so the `.` here is redundant, not a hole.
 CRED_FLAG_RE = re.compile(r"(^|\s)--?(?=[\w.-]*?(?:" + _ANY_ALT + r"))"  # cold review of 6e1fac5, F1
                           r"[\w.-]*+(=|\s|$)", re.I)
 _FLAG_NAME_RE = re.compile(r"--?[\w.-]++")
@@ -286,11 +322,17 @@ CRED_SHORT_RE = re.compile(r"(^|\s)(-u\s*\S*:\S+|--user[=\s]\s*\S*:\S+|-p(?!\d+(
 # value shapes (a value is tested, never printed or kept)
 # a reference is not a literal: $(NAME) or $(command), ${NAME}, or $NAME with NAME in capitals.
 # Anything else that starts with $ (a lower-case $word, $!x) is tested as a literal.
+# A reference with a DEFAULT carries a literal (cold review of d7c7dfd, AK-3): `${NAME}`, `${NAME:-}`,
+# `${NAME-}`, `${NAME:=}`, `${NAME=}` (an empty default) and the error forms `${NAME:?msg}`, `${NAME?msg}`
+# are references; `${NAME:-word}`, `${NAME-word}`, `${NAME:=word}`, `${NAME=word}`, `${NAME:+word}`,
+# `${NAME+word}` with a non-empty word are tested as a literal. Overmatch accepted: `${X:-$Y}` is a literal.
+# Not defaults, still references: `${#X}`, `${!X}`, `${X%w}`, `${X#w}`, `${X/a/b}`.
 # LiteLLM's reference form os.environ/NAME (NAME in capitals, digits, _) is a reference too, but
 # only when NAME is followed by the end, a space, a quote or a comma (cold review of 0e77ac3, N-4).
 # Limit (I-2): a literal that starts with $ and capitals is read as a reference.
 # (?-i:...): capitals mean capitals even inside a regex compiled with re.I.
-_REF = (r"(?!(?-i:\$\(|\$\{|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])"
+# Linear: the name run and the operator are possessive; the lookahead looks at one position.
+_REF = (r"(?!(?-i:\$\(|\$\{(?![A-Za-z_][A-Za-z0-9_]*+:?[-=+][^}])|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])"
         r"|os\.environ/[A-Z0-9_]+(?=$|[\s\"',])))")
 _NOT_REF_RE = re.compile(_REF)
 # userinfo in a URL: `scheme://user:pw@`, `scheme://:pw@` (empty user), and `scheme://tok@` (a user,
@@ -331,7 +373,10 @@ PW_ASSIGN_RE = re.compile(
 # token is; it is not read as a name and a value). A line whose first non-blank character is `#` is
 # skipped, as WS_ASSIGN_RE did (`# requirepass V` is clean); PW_ASSIGN_RE still reads `name: V` on it.
 # Empty stays clean: `password:`, `password: ""`, `password: ''` (the token may not follow a doubled
-# quote), `<password></password>` (the token may not be a closing tag).
+# quote), `<password></password>` (the token may not be a closing tag). The two lookbehinds
+# (?<!"") and (?<!'') act when a token follows the doubled quote (`{"password": ""}`, `password = "";`,
+# `password: '';`); the separator class holds ( and , (`password(V)`, `password,V`): each is pinned by
+# a test (cold review of d7c7dfd, AK-4).
 # OVERMATCH, the safe direction (cold review of e33a362, AG-8; the cost on this chart is measured in the
 # round-9 report): any line with a credential word followed by a token is a finding, so `passwords are
 # checked`, `the password is x`, `proxy_cache_key "$scheme$host$request_uri";`, `auth_basic off;`,
@@ -346,22 +391,48 @@ _NAME_WORD = r"(?=[\w.-]*?(?:" + _ANY_ALT + r"))[\w.-]*+"
 LINE_CRED_RE = re.compile(
     r"^(?![ \t]*+#)[^\n]*?(?<![\w.-])" + _NAME_WORD + r"[ \t:=>\"'(,]++" + _REF
     + r"(?<!\"\")(?<!'')(?!</)\S", re.I | re.M)
-# The Hadoop pair over two lines: <name>fs.s3a.secret.key</name> then <value>V</value>. A name that
-# holds a credential word, then a <value> that is not empty and not a reference. Linear: literal
-# anchors, one possessive name run, possessive whitespace.
-HADOOP_CRED_RE = re.compile(
-    r"<name>[ \t]*+" + _NAME_WORD + r"[ \t]*+</name>\s*+<value>\s*+" + _REF + r"(?!</value>)\S", re.I)
+# The Hadoop pair (cold review of d7c7dfd, AK-7): a <name> that holds a credential word, then the next
+# <value> of the same <property> (anything may sit between: a <description>, a comment, blank lines), whose
+# text is not empty and not a reference. A function that walks the text once: each credential <name>
+# is found by one regex; the scan for the next token (</property>, <name> or <value>) starts at the end
+# of that name and stops at the first of the three, so a long run with no value, or with no close, is
+# read once. Limit: a <value> that comes after a </property> or another <name> is not paired.
+_HNAME_RE = re.compile(r"<name>[ \t]*+" + _NAME_WORD + r"[ \t]*+</name>", re.I)
+_HTOK_RE = re.compile(r"</property>|<name>|<value>", re.I)
+_HVALUE_RE = re.compile(r"\s*+" + _REF + r"(?!</value>)\S", re.I)
+
+
+def _hadoop_pair(v):
+    pos = 0
+    while True:
+        m = _HNAME_RE.search(v, pos)
+        if not m:
+            return False
+        t = _HTOK_RE.search(v, m.end())
+        if t and t.group().lower() == "<value>" and _HVALUE_RE.match(v, t.end()):
+            return True
+        pos = m.end()
+
+
 # redis-cli takes its password after -a: in one line, `redis-cli` and later ` -a ` and a token that is not
-# a reference (cold review of e33a362, AG-3). A function: one find per line, one scan from there.
+# a reference (cold review of e33a362, AG-3). The command names are redis-cli, valkey-cli, keydb-cli
+# and redis-benchmark, and a backslash-newline (or backslash, CR, newline) continuation joins two lines
+# into one (cold review of d7c7dfd, AK-2). A function: one join, one find per line, one scan from there.
+# Does NOT solve: a command split any other way (a here-document, a variable that holds `-a`).
 _REDIS_A_RE = re.compile(r"(?<![^\s])-a[ \t]++[\"']?+" + _REF + r"\S")
+_REDIS_CMD_RE = re.compile(r"redis-cli|valkey-cli|keydb-cli|redis-benchmark")
+_CONTINUATION_RE = re.compile(r"\\\r?\n")
+_REDIS_NAMES = ("redis-cli", "valkey-cli", "keydb-cli", "redis-benchmark")
 
 
 def _redis_cli_a(v):
-    for line in v.split("\n"):
-        i = line.find("redis-cli")
-        if i >= 0 and _REDIS_A_RE.search(line, i):
+    for line in _CONTINUATION_RE.sub(" ", v).split("\n"):
+        m = _REDIS_CMD_RE.search(line)
+        if m and _REDIS_A_RE.search(line, m.start()):
             return True
     return False
+
+
 # Schemeless userinfo: u:pw@host after the start or a space, =, /, , or ; (--db=u:pw@h,
 # u:pw@h:5432/db). Not an image with a digest (repo/name:tag@sha256:...). A function and not
 # one regex: the password may hold = , ; so a regex would rescan it from each delimiter.
@@ -402,7 +473,7 @@ def _value_shape(v):
     v = str(v)
     return bool(URL_USERINFO_RE.search(v) or AUTH_WORD_RE.search(v) or PW_ASSIGN_RE.search(v)
                 or CRED_SHORT_RE.search(v) or TOKEN_SHAPE_RE.search(v) or _schemeless_userinfo(v)
-                or LINE_CRED_RE.search(v) or HADOOP_CRED_RE.search(v)  # cold review of e33a362, AG-1
+                or LINE_CRED_RE.search(v) or _hadoop_pair(v)  # cold review of e33a362, AG-1
                 or _redis_cli_a(v))  # cold review of e33a362, AG-3
 
 
@@ -421,7 +492,7 @@ _OLD_FIELDS = ("env", "args", "command")  # read by the older, named rules in b_
 
 
 def _has_redis_cli(items):
-    return any(isinstance(x, str) and x.rsplit("/", 1)[-1] == "redis-cli" for x in items)
+    return any(isinstance(x, str) and x.rsplit("/", 1)[-1] in _REDIS_NAMES for x in items)
 
 
 def _paired_user(items, i, redis=None):
@@ -480,9 +551,14 @@ def b_findings(doc):
       - any other string: a credential-shaped flag or a value shape; a list of
         strings: the bare -u or --user then user:password pair; a dict with name
         and value keys (an httpHeader): a credential-shaped name with a literal value;
-      - the pod spec's other fields (volumes, hostAliases, ...): the value shape only.
+      - the pod spec's other fields (volumes, hostAliases, ...): the value shape, and (cold review of
+        d7c7dfd, AK-5) the KEYS under any volume's csi.volumeAttributes and flexVolume.options, name-checked
+        like an env name (CRED_NAME_RE; a match is a finding, path only);
+      - a StatefulSet's spec.volumeClaimTemplates[].metadata annotations and labels: the value shape and
+        the same key check as the object's metadata, with no META_KEY_EXEMPT.
     Any object: the annotations and labels of the object, and of a pod template, get
-    the value-shape test (cold review of 6ebfe84, follow-up to I-1: an annotation can
+    the value-shape test and the key check (META_KEY_EXEMPT holds only on a pod template's annotations,
+    AK-8; it cannot tell a sha256 from a raw 64-hex key under those two exact names) (cold review of 6ebfe84, follow-up to I-1: an annotation can
     hold a URL with userinfo). A Secret reference (valueFrom) is not a literal and is
     skipped."""
     out = []
@@ -496,8 +572,9 @@ def b_findings(doc):
             # cold review of 6e1fac5, F4a; owner decision round 8: the KEY is name-checked like an env
             # name; only the two exact strings of META_KEY_EXEMPT are skipped
             for k, kv in (md.get(part) or {}).items():
-                # AG-6: the exemption is for an annotation with a 64-hex value, never a label
-                exempt = (part == "annotations" and k in META_KEY_EXEMPT
+                # AG-6: the exemption is for an annotation with a 64-hex value, never a label; AK-8: and
+                # only on a pod TEMPLATE's annotations, never on an object's own metadata
+                exempt = (where == "template.metadata" and part == "annotations" and k in META_KEY_EXEMPT
                           and isinstance(kv, str) and META_VALUE_RE.fullmatch(kv))
                 if not exempt and CRED_NAME_RE.search(str(k)):
                     out.append("%s.%s.%s (key)" % (where, part, k))
@@ -509,7 +586,22 @@ def b_findings(doc):
                 out.append("data.%s (key)" % k)
             elif isinstance(v, str) and _value_shape(v):
                 out.append("data.%s (value shape)" % k)
+    if doc.get("kind") == "StatefulSet":  # AK-5: the claim templates carry metadata of their own
+        for i, vct in enumerate((doc.get("spec") or {}).get("volumeClaimTemplates") or []):
+            md = (vct.get("metadata") or {}) if isinstance(vct, dict) else {}
+            for part in ("annotations", "labels"):
+                base = "volumeClaimTemplates[%d].metadata.%s" % (i, part)
+                _walk(md.get(part) or {}, base, out, False)
+                for k in md.get(part) or {}:
+                    if CRED_NAME_RE.search(str(k)):
+                        out.append("%s.%s (key)" % (base, k))
     for ps in _pod_specs(doc):
+        for i, vol in enumerate(ps.get("volumes") or []):  # AK-5: the keys of two free-form maps
+            for src, field in (("csi", "volumeAttributes"), ("flexVolume", "options")):
+                m = ((vol.get(src) or {}).get(field) or {}) if isinstance(vol, dict) else {}
+                for k in m if isinstance(m, dict) else ():
+                    if CRED_NAME_RE.search(str(k)):
+                        out.append("podSpec.volumes[%d].%s.%s.%s (key)" % (i, src, field, k))
         for cname in _CONTAINER_LISTS:
             for c in ps.get(cname) or []:
                 where = "%s[%s]" % (cname, c.get("name"))
@@ -1071,8 +1163,11 @@ _WORD_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 
 def _safe_word(v):
     """A field manager or operation is free text that any client can set. It is
-    printed only if it looks like a name."""
-    ok = isinstance(v, str) and _WORD_RE.match(v) and not TOKEN_SHAPE_RE.search(v) and not _value_shape(v)
+    printed only if it looks like a name (the whole string: fullmatch, so a trailing newline is
+    withheld; cold review of d7c7dfd, AK-6).
+    EQUIVALENT MUTANT (AK-4): the TOKEN_SHAPE_RE term below changes no result, because _value_shape
+    already contains TOKEN_SHAPE_RE; it is kept as a second, visible guard."""
+    ok = isinstance(v, str) and _WORD_RE.fullmatch(v) and not TOKEN_SHAPE_RE.search(v) and not _value_shape(v)
     return v if ok else "<manager name withheld>"  # cold review of e33a362, AG-5
 
 
