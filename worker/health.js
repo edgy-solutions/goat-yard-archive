@@ -15,7 +15,8 @@
 // State is kept in D1 (FEEDBACK_DB, tables from migrations/0006). Slack hears only of a change:
 //   down       after DOWN_AFTER failed rounds in a row, saying which part, since when, and the last error;
 //   reminder   each hour while a part stays down;
-//   recovered  on the first good round after a down notice, with how long it was down; when that leaves every
+//   recovered  on the UP_AFTER-th good round in a row after a down notice (never while WINDOW_DOWN of the last
+//              WINDOW rounds failed), with how long it was down; when that leaves every
 //              part working, one more line reminds Chris to send the "it is back" email by hand from Kit, with
 //              the number of people on the back_online list (BACK_ONLINE below);
 //   daily      one line at 8 am Central (the 8 o'clock round), all well or not, with the last 24 hours' counts.
@@ -60,12 +61,16 @@
 export const PARTS = ["search", "scans"];
 export const NAMES = { search: "Search", scans: "Page scans" };
 export const DOWN_AFTER = 2;
+export const WINDOW = 12;        // rounds kept per part: one hour at */5
+export const WINDOW_DOWN = 4;    // a part is down when this many of the last WINDOW rounds failed, even if never in a row
+export const UP_AFTER = 2;       // good rounds in a row before a down part is up again
 export const REMIND_MS = 60 * 60 * 1000;
 export const TIMEOUT_MS = 30000;   // #8 bounds itself at 20 s; Lane A1 asked for a 30 s limit on the fetch
 export const KEEP_ROUNDS_MS = 8 * 24 * 60 * 60 * 1000;
 export const DAILY_HOUR = 8;
 const ZONE = "America/Chicago";
-const BODY_MAX = 4096;
+export const BODY_MAX = 65536;
+export const CUT_NOTE = `reply longer than ${BODY_MAX} bytes; not read`;
 
 // ---- Words ----
 
@@ -96,10 +101,14 @@ export function central(iso) {
 
 // ---- One check ----
 
+// signal: aborted when the time is up, so the fetch it is given to is cancelled, not left running.
 function timeout(ms) {
   let t;
-  const p = new Promise((_, reject) => { t = setTimeout(() => reject(new Error("timeout")), ms); });
-  return { p, clear: () => clearTimeout(t) };
+  const ctl = new AbortController();
+  const p = new Promise((_, reject) => {
+    t = setTimeout(() => { reject(new Error("timeout")); ctl.abort(); }, ms);
+  });
+  return { p, clear: () => clearTimeout(t), signal: ctl.signal };
 }
 
 async function firstBytes(res, n) {
@@ -253,17 +262,22 @@ export async function checkPart(part, env, fetcher, nowIso, ms = TIMEOUT_MS) {
   const t = timeout(ms);
   const start = Date.now();
   try {
-    const res = await Promise.race([fetcher(new Request(url, { headers })), t.p]);
+    const res = await Promise.race([fetcher(new Request(url, { headers, signal: t.signal })), t.p]);
     if (part === "search") {
-      const body = new TextDecoder().decode(await Promise.race([firstBytes(res, BODY_MAX), t.p]));
-      const key = readKey(body);
-      if (res.status !== 200) return { ok: false, detail: searchFailure(res.status, body), key };
+      // One byte more than BODY_MAX is asked for, to tell a reply that was cut from one that just fits.
+      const raw = await Promise.race([firstBytes(res, BODY_MAX + 1), t.p]);
+      const cut = raw.length > BODY_MAX;
+      const body = new TextDecoder().decode(cut ? raw.subarray(0, BODY_MAX) : raw);
+      // A cut reply has no reading of the key or the age: those are absent, not zero or missing-as-fine.
+      const key = cut ? null : readKey(body);
+      const note = cut ? "; " + CUT_NOTE : "";
+      if (res.status !== 200) return { ok: false, detail: searchFailure(res.status, body) + note, key };
       const expect = env.HEALTH_SEARCH_EXPECT || "";
-      if (expect && !body.includes(expect)) return { ok: false, detail: "it answered 200 but without the expected text", key };
-      const age = resultAge(body);
+      if (expect && !body.includes(expect)) return { ok: false, detail: "it answered 200 but without the expected text" + note, key };
+      const age = cut ? null : resultAge(body);
       if (age !== null && age >= AGE_MAX_S)
         return { ok: false, detail: `it answered with a stored result ${Math.floor(age)} s old (the limit is ${AGE_MAX_S} s)`, key };
-      return { ok: true, detail: null, ms: Date.now() - start, key };
+      return { ok: true, detail: cut ? CUT_NOTE : null, ms: Date.now() - start, key };
     } else {
       if (res.status !== 200 && res.status !== 206) return { ok: false, detail: `it answered ${res.status} instead of the picture` };
       const b = await Promise.race([firstBytes(res, 16), t.p]);
@@ -281,28 +295,49 @@ export async function checkPart(part, env, fetcher, nowIso, ms = TIMEOUT_MS) {
 // ---- State ----
 
 export function fresh() {
-  return { status: "up", fail_streak: 0, failing_since: null, last_detail: null, told: "up", told_at: null, told_since: null };
+  return {
+    status: "up", fail_streak: 0, ok_streak: 0, recent: "", failing_since: null, last_detail: null,
+    told: "up", told_at: null, told_since: null,
+  };
 }
 
 // The next state of one part after one round. Pure.
+// recent: the last WINDOW rounds, "1" good and "0" failed, newest last. A part goes down after DOWN_AFTER failed
+// rounds in a row, or when WINDOW_DOWN of the last WINDOW failed (so fail, ok, fail, ok... is caught); a down part
+// is up again only after UP_AFTER good rounds in a row with fewer than WINDOW_DOWN failures in the window (so
+// fail, fail, ok repeated cannot post a down line and a recovered line every few rounds).
 export function step(prev, result, nowIso) {
   const s = { ...fresh(), ...prev };
-  if (result.ok) return { ...s, status: "up", fail_streak: 0, failing_since: null, last_detail: null };
-  const streak = s.fail_streak + 1;
-  return {
-    ...s,
-    fail_streak: streak,
-    failing_since: s.fail_streak > 0 && s.failing_since ? s.failing_since : nowIso,
-    last_detail: result.detail,
-    status: streak >= DOWN_AFTER ? "down" : s.status,
-  };
+  const recent = ((typeof s.recent === "string" ? s.recent : "") + (result.ok ? "1" : "0")).slice(-WINDOW);
+  const windowFails = recent.split("0").length - 1;
+  const failStreak = result.ok ? 0 : (Number(s.fail_streak) || 0) + 1;
+  const okStreak = result.ok ? (Number(s.ok_streak) || 0) + 1 : 0;
+  let status = s.status;
+  if (status === "down") {
+    if (okStreak >= UP_AFTER && windowFails < WINDOW_DOWN) status = "up";
+  } else if (failStreak >= DOWN_AFTER || windowFails >= WINDOW_DOWN) {
+    status = "down";
+  }
+  const out = { ...s, status, fail_streak: failStreak, ok_streak: okStreak, recent };
+  if (!result.ok) {
+    // The time the current trouble began: set at the first failed round, kept while the part is down, cleared when it is up.
+    out.failing_since = s.failing_since || nowIso;
+    out.last_detail = result.detail;
+  } else if (status === "up") {
+    out.failing_since = null;
+    out.last_detail = null;
+  }
+  return out;
 }
 
 // What Slack should hear about one part now, or null. Pure.
 export function notice(s, nowIso) {
   if (s.status === "down" && s.told !== "down") return "down";
   if (s.status === "up" && s.told === "down") return "recovered";
-  if (s.status === "down" && s.told === "down" && Date.parse(nowIso) - Date.parse(s.told_at) >= REMIND_MS) return "reminder";
+  // No "still down" while the latest round was good: the part is on its way back (waiting for UP_AFTER good rounds
+  // and a clear window), and the reminder would say it is not working when the last check passed.
+  if (s.status === "down" && s.told === "down" && !(Number(s.ok_streak) > 0) &&
+      Date.parse(nowIso) - Date.parse(s.told_at) >= REMIND_MS) return "reminder";
   return null;
 }
 
@@ -314,10 +349,17 @@ export function told(s, kind, nowIso) {
   return s;
 }
 
+// "2 checks in a row failed", or, when it went down through the window rule, how many of the recent checks failed.
+function downCount(s) {
+  if (s.fail_streak >= DOWN_AFTER) return `${s.fail_streak} checks in a row failed`;
+  const recent = typeof s.recent === "string" ? s.recent : "";
+  return `${recent.split("0").length - 1} of the last ${recent.length} checks failed`;
+}
+
 export function line(part, kind, s, nowIso) {
   const name = NAMES[part];
   if (kind === "down")
-    return `DOWN: ${name} is not working, since ${when(s.failing_since)} (${s.fail_streak} checks in a row failed). ` +
+    return `DOWN: ${name} is not working, since ${when(s.failing_since)} (${downCount(s)}). ` +
       `Last check: ${s.last_detail}.`;
   if (kind === "reminder")
     return `STILL DOWN: ${name} has not worked since ${when(s.told_since)}, for ${duration(Date.parse(nowIso) - Date.parse(s.told_since))}. ` +
@@ -341,18 +383,20 @@ export function dailyLine(states, counts, search, key) {
 
 // ---- Store (D1) ----
 
-const COLS = ["status", "fail_streak", "failing_since", "last_detail", "told", "told_at", "told_since"];
+const COLS = ["status", "fail_streak", "ok_streak", "recent", "failing_since", "last_detail", "told", "told_at", "told_since"];
 
 async function loadStates(db) {
   const { results } = await db.prepare("SELECT part, " + COLS.join(", ") + " FROM health_state").all();
   const out = Object.fromEntries(PARTS.map((p) => [p, fresh()]));
-  for (const r of results || []) if (PARTS.includes(r.part)) out[r.part] = Object.fromEntries(COLS.map((c) => [c, r[c]]));
+  // fresh() under each row: a column that is null or missing (a row written before migration 0007) gets its default.
+  for (const r of results || [])
+    if (PARTS.includes(r.part)) out[r.part] = { ...fresh(), ...Object.fromEntries(COLS.filter((c) => r[c] != null).map((c) => [c, r[c]])) };
   return out;
 }
 
 function saveState(db, part, s) {
   return db.prepare(
-    "INSERT OR REPLACE INTO health_state (part, " + COLS.join(", ") + ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+    "INSERT OR REPLACE INTO health_state (part, " + COLS.join(", ") + ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
   ).bind(part, ...COLS.map((c) => s[c]));
 }
 
@@ -372,7 +416,7 @@ async function counts24(db, nowIso) {
   return out;
 }
 
-async function postSlack(env, text) {
+export async function postSlack(env, text) {
   if (!env.SLACK_DIAGNOSTICS_WEBHOOK_URL) return false;
   try {
     const r = await fetch(env.SLACK_DIAGNOSTICS_WEBHOOK_URL, {
@@ -479,7 +523,7 @@ export async function dailySearch(env, fetcher, ms = SEARCH_TIMEOUT_MS) {
   const t = timeout(ms);
   const start = Date.now();
   try {
-    const res = await Promise.race([fetcher(req), t.p]);
+    const res = await Promise.race([fetcher(new Request(req, { signal: t.signal })), t.p]);
     const b = await Promise.race([firstBytes(res, ANSWER_MAX + 1), t.p]);
     if (b.length > ANSWER_MAX) return { ok: false, detail: "it answered, but the reply was over 1 MB" };
     const detail = answerFailure(res.status, new TextDecoder().decode(b));
@@ -573,6 +617,28 @@ async function searchStep(env, fetcher, nowIso) {
     await putMeta(db, "daily_search", JSON.stringify(rec));
   }
   return { ran, told, rec };
+}
+
+// ---- A round that could not run ----
+
+const slackText = (x) => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+export function monitorFailedLine(err) {
+  const name = err && err.name ? err.name : "Error";
+  const msg = String(err && err.message !== undefined ? err.message : err).replace(/\s+/g, " ").trim().slice(0, 120);
+  return `MONITOR FAILED: the site check could not run (${slackText(name)}: ${slackText(msg)}). Search and page scans are not being checked.`;
+}
+
+// No stored state, because the store may be what failed: post only in the first 5 minutes of the hour (UTC),
+// which is once an hour at */5. Pure.
+export function monitorFailedDue(scheduledTime) {
+  const t = Number(scheduledTime);
+  const d = new Date(Number.isFinite(t) && t > 0 ? t : Date.now());
+  return d.getUTCMinutes() < 5;
+}
+
+export async function reportMonitorFailure(env, err, scheduledTime) {
+  if (monitorFailedDue(scheduledTime)) await postSlack(env, monitorFailedLine(err));
 }
 
 // ---- One round ----

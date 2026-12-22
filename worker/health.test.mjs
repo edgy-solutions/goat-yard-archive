@@ -2,13 +2,13 @@
 //   node --test worker/health.test.mjs   (run the file by name; count the tests)
 // Every outside service is a fake: no network call is made. The database is SQLite in memory with the real
 // migrations applied (D1 is SQLite), behind a small adapter with D1's prepare/bind/run/all/first/batch.
-import { test, beforeEach, afterEach } from "node:test";
+import { test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import {
   checkPart, step, notice, told, fresh, line, dailyLine, central, when, duration, runRound,
-  DOWN_AFTER, REMIND_MS, PARTS, KIT_BASE, backOnlineCount, backLine,
+  DOWN_AFTER, WINDOW, WINDOW_DOWN, UP_AFTER, TIMEOUT_MS, BODY_MAX, monitorFailedDue, REMIND_MS, PARTS, KIT_BASE, backOnlineCount, backLine,
   answerFailure, dailySearch, searchDue, searchRecord, searchLine, searchDaily, DAILY_SEARCH_AT, SEARCH_TIMEOUT_MS,
   readKey, keyLevel, keyRecord, keyNotice, keyLine, keyDaily, KEY_WARN_PCT, AGE_MAX_S, resultAge,
 } from "./health.js";
@@ -205,15 +205,29 @@ test("state: reminder exactly each hour after the last word to Slack; recovered 
   assert.equal(notice(s, at(65)), "reminder");
   s = told(s, "reminder", at(65));
   assert.equal(notice(step(s, { ok: false, detail: "x" }, at(120)), at(120)), null);
-  const r = step(s, { ok: true }, at(130));
-  assert.equal(notice(r, at(130)), "recovered");
-  assert.equal(notice(told(r, "recovered", at(130)), at(135)), null);
+  const r1 = step(s, { ok: true }, at(121));
+  assert.equal(notice(r1, at(121)), null, "one good round is not enough (UP_AFTER)");
+  const r = step(r1, { ok: true }, at(123));
+  assert.equal(notice(r, at(123)), "recovered");
+  assert.equal(notice(told(r, "recovered", at(123)), at(130)), null);
+});
+
+test("state: no reminder while the latest round was good and the window has not cleared", () => {
+  let s = fresh();
+  for (let i = 0; i < 12; i++) s = step(s, { ok: false, detail: "x" }, at(i * 5));
+  s = told(s, "down", at(55));
+  s = step(s, { ok: true }, at(120));
+  s = step(s, { ok: true }, at(125));
+  assert.equal(s.status, "down", "the window still holds WINDOW_DOWN failures");
+  assert.equal(notice(s, at(125)), null, "no reminder after a good round");
+  s = step(s, { ok: false, detail: "x" }, at(130));
+  assert.equal(notice(s, at(130)), "reminder", "a failed round brings the reminder back");
 });
 
 test("state: a part that recovers before Slack heard it was down says nothing", () => {
   let s = step(step(fresh(), { ok: false, detail: "x" }, at(0)), { ok: false, detail: "x" }, at(5));
-  s = step(s, { ok: true }, at(10));     // the down notice was never told
-  assert.equal(notice(s, at(10)), null);
+  s = step(step(s, { ok: true }, at(10)), { ok: true }, at(15));     // the down notice was never told
+  assert.equal(notice(s, at(15)), null);
 });
 
 test("lines say which part, since when, how long, and the last error", () => {
@@ -246,13 +260,16 @@ test("round timeline: up, one failure, down, quiet, hourly reminder, recovered",
   const remind = await round(70, searchDown);
   assert.deepEqual(remind.posts, ["STILL DOWN: Search has not worked since Sun, Dec 20, 9:05 PM CST, for 1 h 5 min. Last check: the cluster is unreachable (it answered 502)."]);
   assert.deepEqual((await round(75, searchDown)).posts, []);
-  const back = await round(80, ok);
-  assert.deepEqual(back.posts, ["RECOVERED: Search works again, as of Sun, Dec 20, 10:20 PM CST. It was down from Sun, Dec 20, 9:05 PM CST, for 1 h 15 min.\n" +
+  // Recovery needs UP_AFTER good rounds in a row and fewer than WINDOW_DOWN failures among the last WINDOW rounds:
+  // 15 rounds failed, so the window is clear enough only at the 9th good round, minute 120.
+  for (let m = 80; m < 120; m += 5) assert.deepEqual((await round(m, ok)).posts, [], `minute ${m}`);
+  const back = await round(120, ok);
+  assert.deepEqual(back.posts, ["RECOVERED: Search works again, as of Sun, Dec 20, 11:00 PM CST. It was down from Sun, Dec 20, 9:05 PM CST, for 1 h 55 min.\n" +
     'Send the "it is back" email from Kit by hand: 3 people are on the back_online list.']);
   assert.equal(kit.calls.length, 2, "Kit is asked only for the recovered notice");
-  assert.deepEqual((await round(85, ok)).posts, []);
+  assert.deepEqual((await round(125, ok)).posts, []);
   const rows = env.FEEDBACK_DB.db.prepare("SELECT COUNT(*) AS n, SUM(ok) AS good FROM health_rounds").get();
-  assert.deepEqual([rows.n, rows.good], [36, 18 + 3]);   // 18 rounds x 2 parts; scans always good, search good 3 times
+  assert.deepEqual([rows.n, rows.good], [52, 26 + 11]);   // 26 rounds x 2 parts; scans always good, search good 11 times
 });
 
 test("round: Slack failing on the down notice is retried next round, not lost", async () => {
@@ -454,12 +471,15 @@ test("it is back: the line, with one person, many, and an unknown number", () =>
 test("it is back: no reminder while another part is still down; it comes with the last recovery", async () => {
   await round(0, allDown);
   assert.equal((await round(5, allDown)).posts.length, 1);
-  const half = await round(10, { search: "ok", scans: allDown.scans });
+  assert.equal((await round(10, { search: "ok", scans: allDown.scans })).posts.length, 0, "one good round is not recovery");
+  const half = await round(15, { search: "ok", scans: allDown.scans });
   assert.equal(half.posts.length, 1);
   assert.match(half.posts[0], /^RECOVERED: Search works again/);
   assert.doesNotMatch(half.posts[0], /it is back/);
   assert.equal(kit.calls.length, 0, "Kit is not asked while a part is down");
-  const all = await round(15, ok);
+  // Scans failed 4 times (minutes 0..15): it is not up again while all 4 are in the window of 12 rounds, so not before minute 60.
+  for (let m = 20; m < 60; m += 5) assert.equal((await round(m, ok)).posts.length, 0, `minute ${m}`);
+  const all = await round(60, ok);
   assert.deepEqual(all.posts[0].split("\n").map((l) => l.slice(0, 30)),
     ["RECOVERED: Page scans works ag", 'Send the "it is back" email fr']);
   assert.equal(kit.calls.length, 2);
@@ -470,12 +490,13 @@ test("it is back: a recovered post that Slack refused is sent again with the rem
   await round(5, searchDown);
   slack.ok = false;
   await round(10, ok);
+  await round(15, ok);
   slack.ok = true;
-  const again = await round(15, ok);
+  const again = await round(20, ok);
   assert.equal(again.posts.length, 1);
   assert.match(again.posts[0], /^RECOVERED: Search works again[^\n]*\nSend the "it is back" email from Kit by hand: 3 people are on the back_online list\.$/);
   assert.equal(kit.calls.length, 4);
-  assert.deepEqual((await round(20, ok)).posts, []);
+  assert.deepEqual((await round(25, ok)).posts, []);
 });
 
 // ---- The daily real search (Chris, ruling 5009ec68b3f5cd8a: "once a day at a fixed hour, through the site check,
@@ -831,4 +852,178 @@ test("key: pure parts: the record keeps what was told; the notice follows the le
   assert.equal(keyRecord(null, null, at(0)), null);
   assert.equal(keyNotice(keyRecord(null, { state: "unreachable", used_pct: null, warn: false }, at(0))), null);
   assert.equal(keyLine("nothing", r1, at(0)), "");
+});
+
+// ---- Flapping, the silent monitor, long replies, timeouts (ruling 3d7d4f849b6d51f6, item 2) ----
+
+// Steps one part through rounds ("0" failed, "1" good), telling Slack each notice as runRound does.
+function drive(pattern, start = fresh()) {
+  let st = start;
+  const kinds = [];
+  [...pattern].forEach((c, i) => {
+    st = step(st, { ok: c === "1", detail: "it answered 502" }, at(i * 5));
+    const k = notice(st, at(i * 5));
+    if (k) { kinds.push(k); st = told(st, k, at(i * 5)); }
+  });
+  return { st, kinds };
+}
+
+test("flapping: the constants, and the state a part starts with", () => {
+  assert.deepEqual([WINDOW, WINDOW_DOWN, UP_AFTER], [12, 4, 2]);
+  const f = fresh();
+  assert.deepEqual([f.ok_streak, f.recent], [0, ""]);
+});
+
+test("flapping: fail, fail, ok repeated 8 times is one down notice and no recovered", () => {
+  const { kinds, st } = drive("001".repeat(8));
+  assert.deepEqual(kinds.filter((k) => k !== "reminder"), ["down"]);
+  assert.equal(st.status, "down");
+  assert.ok(st.recent.length <= WINDOW);
+});
+
+test("flapping: fail, ok alternating for 12 rounds goes down by the window rule, and the line says how many failed", () => {
+  const { kinds, st } = drive("01".repeat(6));
+  assert.deepEqual(kinds, ["down"]);
+  assert.equal(st.status, "down");
+  assert.ok(st.fail_streak < DOWN_AFTER);
+  assert.match(line("search", "down", st, at(55)), /\(\d+ of the last 12 checks failed\)\. Last check: it answered 502\.$/);
+  assert.equal(st.last_detail, "it answered 502");
+  assert.notEqual(st.failing_since, null);
+});
+
+test("flapping: after down, ok, ok with fewer than WINDOW_DOWN failures in the window is recovered", () => {
+  const { kinds, st } = drive("00" + "1".repeat(9));
+  // 2 failures, then the window holds 2 of them while the good rounds count up
+  assert.deepEqual(kinds, ["down", "recovered"]);
+  assert.equal(st.status, "up");
+  assert.deepEqual([st.failing_since, st.last_detail], [null, null]);
+  const two = drive("000", fresh());
+  const r = drive("11", two.st);
+  assert.deepEqual(r.kinds, ["recovered"]);
+});
+
+test("flapping: ok, ok while WINDOW_DOWN or more of the window failed is not recovered", () => {
+  const down = drive("0000");
+  assert.equal(down.st.status, "down");
+  const r = drive("1111", down.st);
+  assert.deepEqual(r.kinds, []);
+  assert.equal(r.st.status, "down");
+  assert.ok(r.st.ok_streak >= UP_AFTER);
+  assert.ok(r.st.recent.split("0").length - 1 >= WINDOW_DOWN);
+  // once the failures leave the window it is recovered
+  assert.deepEqual(drive("1".repeat(8), r.st).kinds, ["recovered"]);
+});
+
+test("flapping: a state without ok_streak or recent (the 608d204 shape) steps correctly", () => {
+  const old = { status: "down", fail_streak: 3, failing_since: at(0), last_detail: "x", told: "down", told_at: at(10), told_since: at(0) };
+  const a = step(old, { ok: true }, at(15));
+  assert.deepEqual([a.status, a.ok_streak, a.recent], ["down", 1, "1"]);
+  const b = step(a, { ok: true }, at(20));
+  assert.equal(notice(b, at(20)), "recovered");
+  const c = step({ status: "up", fail_streak: 1, failing_since: at(0), last_detail: "x", told: "up", told_at: null, told_since: null }, { ok: false, detail: "y" }, at(5));
+  assert.deepEqual([c.status, c.recent], ["down", "0"]);
+});
+
+test("flapping: a stored row with null ok_streak or recent loads with the defaults; the columns round-trip", async () => {
+  const db = env.FEEDBACK_DB.db;
+  db.exec("INSERT INTO health_state (part, status, fail_streak, told) VALUES ('search', 'up', 1, 'up')");
+  await round(0, searchDown);
+  const row = db.prepare("SELECT status, fail_streak, ok_streak, recent FROM health_state WHERE part = 'search'").get();
+  assert.deepEqual({ ...row }, { status: "down", fail_streak: 2, ok_streak: 0, recent: "0" });
+  await round(5, ok);
+  const row2 = db.prepare("SELECT ok_streak, recent FROM health_state WHERE part = 'search'").get();
+  assert.deepEqual({ ...row2 }, { ok_streak: 1, recent: "01" });
+});
+
+test("migration 0007 adds the two columns and does not edit 0006", () => {
+  const dir = new URL("../migrations/", import.meta.url);
+  const m = readFileSync(new URL("0007_site_check_window.sql", dir), "utf8");
+  assert.match(m, /ADD COLUMN ok_streak INTEGER NOT NULL DEFAULT 0/);
+  assert.match(m, /ADD COLUMN recent TEXT NOT NULL DEFAULT ''/);
+});
+
+test("scheduled(): when the round cannot run, one MONITOR FAILED line at minutes 0 to 4 of the hour, none at 5; the error is rethrown", async () => {
+  delete env.FEEDBACK_DB;
+  const hour = Date.parse("2026-12-21T04:00:00Z");
+  for (const m of [0, 1, 4, 5, 30, 59]) {
+    const before = slack.posts.length;
+    await assert.rejects(
+      worker.scheduled({ scheduledTime: hour + m * 60000 }, env, { waitUntil() {} }),
+      /no FEEDBACK_DB binding/);
+    const posted = slack.posts.slice(before);
+    if (m < 5) {
+      assert.equal(posted.length, 1, `minute ${m}`);
+      assert.equal(posted[0], "MONITOR FAILED: the site check could not run (Error: site check: no FEEDBACK_DB binding). Search and page scans are not being checked.");
+    } else assert.deepEqual(posted, [], `minute ${m}`);
+  }
+  assert.equal(monitorFailedDue(hour + 4 * 60000 + 59999), true);
+  assert.equal(monitorFailedDue(hour + 5 * 60000), false);
+});
+
+test("scheduled(): the MONITOR FAILED line is one line, cut at 120 characters, and Slack-escaped; no webhook is no post", async () => {
+  env.FEEDBACK_DB = { prepare() { throw Object.assign(new TypeError("bad <b>\nline</b> & " + "x".repeat(300)), {}); } };
+  await assert.rejects(worker.scheduled({ scheduledTime: Date.parse("2026-12-21T04:02:00Z") }, env, { waitUntil() {} }), TypeError);
+  assert.equal(slack.posts.length, 1);
+  assert.doesNotMatch(slack.posts[0], /\n|<b>/);
+  assert.match(slack.posts[0], /^MONITOR FAILED: the site check could not run \(TypeError: bad &lt;b&gt; line&lt;\/b&gt; &amp; x+\)\. Search and page scans are not being checked\.$/);
+  assert.ok(slack.posts[0].length < 120 + 200);
+  slack.posts.length = 0;
+  delete env.SLACK_DIAGNOSTICS_WEBHOOK_URL;
+  await assert.rejects(worker.scheduled({ scheduledTime: Date.parse("2026-12-21T04:02:00Z") }, env, { waitUntil() {} }), TypeError);
+  assert.deepEqual(slack.posts, []);
+});
+
+test("search check: a reply over BODY_MAX is counted by its status, says it was not read, and gives no age or key", async () => {
+  assert.equal(BODY_MAX, 65536);
+  const note = "reply longer than 65536 bytes; not read";
+  const filler = " ".repeat(70000);
+  const good = '{"status":"search ok","age_s":9999,"openrouter":{"keys":{"signed_in":{"state":"ok","used_pct":95}}}}' + filler;
+  const r = await checkPart("search", env, fetcher({ search: () => new Response(good, { status: 200 }) }), at(0));
+  assert.deepEqual([r.ok, r.detail, r.key], [true, note, null]);
+  const bad = await checkPart("search", env, fetcher({ search: () => new Response(filler, { status: 502 }) }), at(0));
+  assert.deepEqual([bad.ok, bad.detail, bad.key], [false, "the cluster is unreachable (it answered 502); " + note, null]);
+  // exactly BODY_MAX bytes is not a cut reply
+  const exact = '{"status":"search ok","age_s":9999}';
+  const fit = await checkPart("search", env, fetcher({ search: () => new Response(exact + " ".repeat(BODY_MAX - exact.length), { status: 200 }) }), at(0));
+  assert.equal(fit.ok, false);
+  assert.match(fit.detail, /stored result 9999 s old/);
+});
+
+test("search check: each of 502, 521, 522, 523, 524 and 530 says the cluster is unreachable", async () => {
+  for (const st of [502, 521, 522, 523, 524, 530]) {
+    const r = await checkPart("search", env, fetcher({ search: () => new Response("x", { status: st }) }), at(0));
+    assert.equal(r.detail, `the cluster is unreachable (it answered ${st})`);
+  }
+});
+
+test("timeout: TIMEOUT_MS is 30000; a check with no ms of its own gives up at 30 seconds, and the fetch is aborted", async () => {
+  assert.equal(TIMEOUT_MS, 30000);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let signal;
+    const hang = async (req) => { signal = req.signal; return new Promise(() => {}); };
+    const p = checkPart("search", env, hang, at(0));
+    await Promise.resolve();
+    assert.equal(signal.aborted, false);
+    mock.timers.tick(29999);
+    assert.equal(signal.aborted, false);
+    mock.timers.tick(1);
+    const r = await p;
+    assert.deepEqual([r.ok, r.detail], [false, "no answer within 30 seconds"]);
+    assert.equal(signal.aborted, true);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("timeout: the scan check's and the daily search's fetch is aborted too, with the same words", async () => {
+  for (const [name, run, words] of [
+    ["scans", (f) => checkPart("scans", env, f, at(0), 50), "no answer within 0 seconds"],
+    ["daily", (f) => dailySearch({ ...env, HEALTH_DAILY_SEARCH_QUERY: "q" }, f, 50), "no answer within 0 seconds"],
+  ]) {
+    let signal;
+    const r = await run(async (req) => { signal = req.signal; return new Promise(() => {}); });
+    assert.deepEqual([r.ok, r.detail], [false, words], name);
+    assert.equal(signal.aborted, true, name);
+  }
 });

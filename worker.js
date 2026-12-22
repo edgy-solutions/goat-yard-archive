@@ -10,7 +10,7 @@
 // TUNNEL_HOST is set in wrangler.jsonc and points at the public hostname
 // the cloudflared tunnel exposes for the home cluster's ingress.
 import { handleFeedback } from "./worker/feedback.js";
-import { runRound } from "./worker/health.js";
+import { runRound, reportMonitorFailure } from "./worker/health.js";
 
 const worker = {
   async fetch(request, env, ctx) {
@@ -31,7 +31,13 @@ const worker = {
 
   async scheduled(controller, env, ctx) {
     const at = new Date(controller.scheduledTime || Date.now()).toISOString();
-    await runRound(env, (request) => worker.fetch(request, env, ctx), at);
+    try {
+      await runRound(env, (request) => worker.fetch(request, env, ctx), at);
+    } catch (err) {
+      // The check itself could not run (no database, migration not applied, a bug): say so, at most once an hour.
+      try { await reportMonitorFailure(env, err, controller.scheduledTime); } catch { /* the original error is the one to show */ }
+      throw err;
+    }
   },
 };
 
