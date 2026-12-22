@@ -32,7 +32,15 @@ TPL = os.path.join(HERE, "goat-yard-archive", "templates")
 API = os.path.join(TPL, "api-deployment.yaml")
 UI = os.path.join(TPL, "frontend-deployment.yaml")
 SUITE = os.path.join(HERE, "test_image_helper.py")
-GREEN = "31/31 passed"
+# Derived from the suite, never typed: a typed "31/31" went stale when the
+# suite grew to 33, and this script then refused to run at all ("not green
+# BEFORE mutating") while the suite itself was green.
+with open(SUITE, encoding="utf-8") as _f:
+    _m = re.search(r"^    EXPECTED_TEST_COUNT = (\d+)$", _f.read(), re.M)
+if not _m:
+    raise SystemExit("cannot find EXPECTED_TEST_COUNT in %s" % SUITE)
+N_TESTS = int(_m.group(1))
+GREEN = "%d/%d passed" % (N_TESTS, N_TESTS)
 
 CFG_LINE = ('        checksum/config: {{ include (print $.Template.BasePath '
             '"/configmap.yaml") . | sha256sum }}\n')
@@ -98,8 +106,9 @@ MUTATIONS = [
      "naming the real ConfigMap the population empties, and a check over an "
      "empty set passes on nothing -- this row is what says it would not"),
 
-    (SUITE, "EXPECTED_TEST_COUNT = 31", "EXPECTED_TEST_COUNT = 30",
-     "expected 30 tests, collected 31", "abort",
+    (SUITE, "EXPECTED_TEST_COUNT = %d" % N_TESTS,
+     "EXPECTED_TEST_COUNT = %d" % (N_TESTS - 1),
+     "expected %d tests, collected %d" % (N_TESTS - 1, N_TESTS), "abort",
      "the pinned count is the guard on the guard"),
 ]
 

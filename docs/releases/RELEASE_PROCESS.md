@@ -54,6 +54,10 @@ render is evidence; a commit message is a claim about one.
 cd charts && <python> test_image_helper.py    # exit 0, N/N, no UNRUN
 ```
 
+This one command also runs `test_gyatest_parity.py` (gya-test level with live
+apart from `goat-yard-archive/test-differences.yaml`): a stale or undeclared
+difference fails step 3.
+
 `UNRUN` with exit 2 is not a pass. It means a precondition (helm, the vendored
 subchart, PyYAML) is absent and nothing was checked.
 
