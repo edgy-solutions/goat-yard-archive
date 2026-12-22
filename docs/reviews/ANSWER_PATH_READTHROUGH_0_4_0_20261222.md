@@ -31,7 +31,8 @@ Added 2026-12-22T15:12Z (Tue Dec 22 09:12:04 CST 2026), after the release rehear
 - **Still failing on the stack (rehearsal 6f73875):** F1, F4, F5, F6, F7, F8 and the three F3 reads.
   - #33 (a450916) changes how bot.py marks Scripture sentences. F7 still fails on the stack, with the same reason (`no_gill_quote_for_citation`).
 - **The register now accepts either shape of code.**
-  - A precondition detects the shape: the pre-#30 sentence, or `CITATION_CHECK_FAILED`; the old badge order, or the evidence-first order. Exactly one shape must be found.
+  - The badge: a precondition detects the old badge order or the evidence-first order. Exactly one must be found.
+  - The bot (since the cold review of 7a28918): no shape is required. The backend's F2 precondition reads behaviour (the absent label leaves no citation; the control's present label leaves one), and the F2 checks read bot's real answer, so any fix of the text is judged by what the visitor would be sent. The page renders every text bot.py's code could send. If bot.py's code has neither "Verification Failed" nor `CITATION_CHECK_FAILED`, the page half passes with a diagnostic and leaves the judgement to the backend half.
   - The bot shape is read from code, not comments: by ast in the backend, and with bot.py's full-line comments removed on the page. #30's own comment quotes the old sentence; the cold review of 1a921d4 showed that a raw-text read refuses #30 once that comment is on one line.
   - On #30's shape, page F2 renders the text of `CITATION_CHECK_FAILED` read from bot.py, so it passes on the real text.
   - On this branch alone, F2 and the badge test still fail, because the faults are present. On the stack they pass, and the run says "fixed on this tree by #30".
@@ -41,7 +42,7 @@ Added 2026-12-22T15:12Z (Tue Dec 22 09:12:04 CST 2026), after the release rehear
 ## Tests
 
 - `backend/test_answer_path_faults.py` (standalone; run it from `backend/`).
-  - 13 preconditions must pass, or the file exits 2.
+  - 13 preconditions must pass, or the file exits 2. An uncaught exception also exits 2, never 1.
   - 12 checks. On this branch, 12 fail. On the 0.4.0 stack, 10 fail and F2's two pass. Exit 1 means "at least one fault is still there"; exit 2 means a precondition failed or the check count moved.
 - `frontend/test/answerPathFaults.test.mjs` (`node --test`, Node 22.18 or later).
   - 3 PRECONDITION tests pass.
@@ -125,6 +126,7 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
   - F4 expects the stored label in the answer;
   - F5 mirrors main.py's `refused` rule;
   - F6 expects `_norm_sid` to keep the "?";
-  - F8 accepts any use of the limit context.
+  - F8 accepts a text that no longer says both phrases, or a return that uses the limit context (directly, or through a local one step back).
+- **Two page-side false fails are known.** A docstring or log string in bot.py that holds "Verification Failed", or a `#` comment inside `CITATION_CHECK_FAILED`'s parentheses that quotes a word, fails page F2 on a correct tree. The backend half reads by ast and is not affected.
 - **F6's reach and F7's status are open questions**, as above.
 - **Coverage is partial.** It covers what one read-through and eight repros reached. It is not a proof that nothing else is wrong. The sign-in flow, the reader view and the Hebrew and Greek rendering were not read.

@@ -13,12 +13,25 @@ frontend/test/answerPathFaults.test.mjs.
 PRECONDITIONS run first. If one fails the file exits 2: a check must never pass
 (or fail) on a source line that is no longer there.
 
-Exit: 0 = every fault fixed, 1 = at least one check fails, 2 = a precondition failed.
+Exit: 0 = every fault fixed, 1 = at least one check fails, 2 = a precondition failed or the file
+itself crashed (an uncaught exception exits 2, never 1, so a crash cannot read as "faults present").
 """
 import ast
 import os
 import re
 import sys
+import traceback
+
+
+def _crash_exits_2(kind, value, tb):
+    traceback.print_exception(kind, value, tb)
+    print("REGISTER CRASHED: exit 2; no fault check can be read.")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(2)
+
+
+sys.excepthook = _crash_exits_2
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -127,8 +140,9 @@ handler = [n for n in ast.walk(ast.parse(MAIN_SRC))
 pre("main.py has custom_rate_limit_handler", len(handler) == 1)
 handler_text = " ".join(c.value for c in ast.walk(handler[0])
                         if isinstance(c, ast.Constant) and isinstance(c.value, str)) if handler else ""
-pre("the handler's text contains 'ten inquiries'", "ten inquiries" in handler_text)
-pre("the handler's text contains 'signing in'", "signing in" in handler_text)
+# The handler must still have text to read; its WORDING is not a precondition, because rewording it is
+# one of F8's two fixes (a cold review of 7a28918 showed a reworded handler exited 2 here).
+pre("the handler has at least one string constant", bool(handler_text.strip()))
 pre("App.tsx has the reasoning-panel regex (same as main.py's, ~838)",
     r"/(\[[A-Z0-9_]+_S\d+\])/g" in APP_SRC and r"/^\[([A-Z0-9_]+_S\d+)\]$/" in APP_SRC)
 # Read from bot.py's string constants (ast), never from raw text: a comment or docstring that quotes the old
@@ -139,19 +153,18 @@ def _bot_code_strings():
     doc = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
     return [n.value for n in ast.walk(tree)
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in doc]
+# The shape is reported, never required: the F2 checks read bot's REAL answer, so any fix of the text (the
+# #30 constant, another wording, main.py replacing it) is judged by what the visitor would be sent. A cold
+# review of 7a28918 showed a required shape made every other bot-side fix exit 2.
 _BOT_OLD = any("Verification Failed: Cited sources not found in context" in s for s in _bot_code_strings())
 _BOT_NEW = hasattr(bot, "CITATION_CHECK_FAILED")
-BOT_SHAPE = "pre-#30" if (_BOT_OLD and not _BOT_NEW) else "#30" if (_BOT_NEW and not _BOT_OLD) else None
-pre("bot.py has exactly one failure shape: the 'Verification Failed: Cited sources not found in context' literal (pre-#30) "
-    "or bot.CITATION_CHECK_FAILED (#30)",
-    BOT_SHAPE is not None, "old literal in source=%s, bot.CITATION_CHECK_FAILED present=%s" % (_BOT_OLD, _BOT_NEW))
-# F2: bot's real answer, label absent, is the replacement text
-if BOT_SHAPE == "#30":
-    _f2_ok = p_f2.answer == bot.CITATION_CHECK_FAILED
-else:
-    _f2_ok = p_f2.answer.startswith("Verification Failed") and "Missing:" in p_f2.answer
-pre("F2: bot's real answer for an absent label is the failure text (pre-#30: 'Verification Failed' + 'Missing:'; "
-    "#30: bot.CITATION_CHECK_FAILED)", _f2_ok, p_f2.answer)
+print("   INFO      bot.py shape: old literal in code=%s, bot.CITATION_CHECK_FAILED present=%s" % (_BOT_OLD, _BOT_NEW))
+# F2: the run reached the citation-failure branch. Read by behaviour, not by its text: the absent label
+# leaves no citation, where the control's present label leaves one.
+pre("F2: the absent label [NUMBERS_11_5_S01] leaves no citation, the control's present label leaves one",
+    p_f2.citations == [] and bool(p_f4_ctl.citations), (p_f2.citations, p_f4_ctl.citations))
+pre("F2: bot's real answer for the absent label is a non-empty string", isinstance(p_f2.answer, str) and p_f2.answer.strip(),
+    p_f2.answer)
 # F4: control, the stored spelling verifies
 pre("F4: control, the stored label [NUMBERS_10_5_S01] verifies a verbatim quote",
     p_f4_ctl.quote_failures == [] and "[NUMBERS_10_5_S01]" in p_f4_ctl.answer, p_f4_ctl.quote_failures)
@@ -171,6 +184,10 @@ pre("F6: ingest.py still builds the label as the COPY does (lines 342 and 394)",
     and make_label("GENESIS 1:?") == GEN_LABEL)
 # F7: control, a Gill quote alone verifies
 pre("F7: control, a Gill quote alone verifies", p_f7_ctl.quote_failures == [], p_f7_ctl.quote_failures)
+_SEARCH = [n for n in ast.parse(MAIN_SRC).body
+           if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "search"]
+pre("main.py has exactly one top-level function named search (F2's main.py route is read inside it)",
+    len(_SEARCH) == 1, len(_SEARCH))
 if pre_failures:
     print("PRECONDITION FAILED: %s. Exit 2; no fault check can be read." % ", ".join(pre_failures))
     sys.exit(2)
@@ -178,8 +195,12 @@ print("preconditions: all passed\n")
 
 # main.py:1260 is the one place the API touches the failure sentence. If a fix makes that block
 # replace `answer`, the visitor no longer gets bot's sentence, whatever bot returns.
+# Scoped to the `search` handler: an `if "Verification Failed" in answer:` anywhere else in main.py does
+# not change what search sends (cold review of 7a28918, N6).
+
+
 def _main_replaces_failure_answer():
-    for n in ast.walk(ast.parse(MAIN_SRC)):
+    for n in ast.walk(_SEARCH[0]):
         if isinstance(n, ast.If) and any(isinstance(c, ast.Constant) and isinstance(c.value, str)
                                          and "Verification Failed" in c.value for c in ast.walk(n.test)):
             for b in n.body:
@@ -207,7 +228,7 @@ check("F2: the answer sent to a visitor carries no 'Verification Failed'",
       MAIN_REPLACES or "Verification Failed" not in p_f2.answer, p_f2.answer)
 check("F2: the answer sent to a visitor carries no 'Missing:'",
       MAIN_REPLACES or "Missing:" not in p_f2.answer, p_f2.answer)
-if BOT_SHAPE == "#30":
+if p_f2.answer == getattr(bot, "CITATION_CHECK_FAILED", None):
     print("   NOTE  F2 is fixed on this tree by #30 (62a0b5e): bot answers CITATION_CHECK_FAILED")
 
 # ==============================================================================================
@@ -280,8 +301,22 @@ check("F7: a Gill quote plus a KJV scripture_quote phrase verifies (quote_failur
 # and the anonymous RATE_LIMIT. Same text at frontend/src/visibleText.ts SEARCH_ERROR_SENTENCE.rate_limit,
 # shown for every 429. Read by ast because main.py cannot be imported (no fastapi).
 # ==============================================================================================
+# "Varies" is read from what the handler RETURNS: the names in its return statements, plus the names
+# assigned into a local that a return uses (one step). An unused local called `limit` does not count
+# (cold review of 7a28918, N5). A deeper flow (a helper's helper) would read as not varying.
 fn = handler[0]
-names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
+
+
+def _names(node):
+    return ({n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+            | {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)})
+
+
+returns = [n for n in ast.walk(fn) if isinstance(n, ast.Return) and n.value is not None]
+names = set().union(*[_names(r.value) for r in returns]) if returns else set()
+for a in ast.walk(fn):
+    if isinstance(a, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in a.targets):
+        names |= _names(a.value)
 uses_context = bool(names & {"user_id", "state", "limit", "getenv", "environ", "detail"})
 check("F8: the 429 text varies with who was limited or the configured limit, or does not say "
       "'signing in' and 'ten inquiries' to everyone",
