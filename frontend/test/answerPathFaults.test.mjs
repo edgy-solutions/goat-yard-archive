@@ -74,8 +74,17 @@ const BADGE_ORDER_NEW = ['{(response.evidence?.length ?? 0) === 0 ? (', 'No Pass
 // (cold review of d587196, I6: `✓ Verified Source {/* No Passage Quoted */}` passed the order).
 // `//` line comments too (cold review of a2ff9a1, I-3: a badge order in a `//` comment passed). Only a `//`
 // at a line start or after whitespace is a comment here, so `https://` and `\/\/` in a regex are kept.
-const APP_CODE = APP.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^:])\/\/.*$/gm, '$1');
+// A `//` line comment is cut where it is not after a `:` (`https://` is kept) and not inside a double-quoted
+// string or attribute on its line (an even count of `"` before it; cold review of a81dc2e, N-4). Stated: a `//`
+// inside a single-quoted or template string is still cut; JSX text holds apostrophes, so `'` is not counted.
+const stripSlashComments = (s) => s.split('\n').map((l) => {
+    for (let k = l.indexOf('//'); k >= 0; k = l.indexOf('//', k + 1)) {
+        if (l[k - 1] === ':') continue;
+        if ((l.slice(0, k).match(/"/g) || []).length % 2 === 0) return l.slice(0, k);
+    }
+    return l;
+}).join('\n');
+const APP_CODE = stripSlashComments(APP.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '').replace(/\/\*[\s\S]*?\*\//g, ''));
 function orderFound(order) {
     let at = APP_CODE.indexOf(order[0]);
     if (at < 0) return false;
@@ -181,6 +190,8 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
     const i = vf.findIndex((l) => /^\s*if "Verification Failed:" in answer:/.test(l));
     if (i >= 0) {
         const ind = vf[i].match(/^\s*/)[0].length;
+        const open_ = (s, a, z) => s.split(a).length - s.split(z).length;
+        let depth = 0;  // brackets left open by the block's earlier lines: a call over several lines (a81dc2e, N-1)
         for (let j = i + 1; j < vf.length; j++) {
             if (vf[j].trim() === '') continue;
             if (vf[j].match(/^\s*/)[0].length <= ind) break;
@@ -197,8 +208,9 @@ test('F2: the visible text has no "Verification Failed", no "Missing:", no "[\'\
             // A `=` inside an open bracket is a keyword argument (`log_it(x, answer=answer)`), not an assignment
             // (cold review of 7a671bf, N-3).
             const lhs = vf[j].match(/^([^=#]*?)(?<![=!<>+\-*/%&|^:])=(?!=)/)?.[1];
-            const open_ = (s, a, z) => s.split(a).length - s.split(z).length;
-            const inBracket = lhs !== undefined && (open_(lhs, '(', ')') > 0 || open_(lhs, '[', ']') > 0 || open_(lhs, '{', '}') > 0);
+            const opens = (s) => open_(s, '(', ')') + open_(s, '[', ']') + open_(s, '{', '}');
+            const inBracket = lhs !== undefined && depth + opens(lhs) > 0;
+            depth += opens(vf[j].replace(/#.*$/, ''));
             if (lhs !== undefined && !inBracket && /\banswer\b/.test(lhs)) {
                 t.diagnostic(`main.py line ${j + 1} assigns answer from an expression the page cannot evaluate; the backend half runs the block`);
                 return;
@@ -239,8 +251,8 @@ function srcFiles(dir) {
 }
 // Comments are stripped, and only a property READ counts (`.field` or `?.field`): a type declaration
 // (`field?: boolean`) or a mention in a comment is not a read.
-const ALL_SRC = srcFiles(here('../src')).map((f) => readFileSync(f, 'utf8')).join('\n')
-    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+const ALL_SRC = stripSlashComments(srcFiles(here('../src')).map((f) => readFileSync(f, 'utf8')).join('\n')
+    .replace(/\/\*[\s\S]*?\*\//g, ''));
 for (const f of ['answer_unavailable', 'unsupported_query', 'range_verses_without_commentary']) {
     test(`F3: frontend/src reads ${f}`, () => {
         assert.ok(new RegExp(`\\.${f}\\b`).test(ALL_SRC), `${f} is set by the backend and never read by the page`);
