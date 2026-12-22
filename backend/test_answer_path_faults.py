@@ -74,6 +74,33 @@ builtins copy also stops `open`, `compile`, `exec`, `eval`, `globals`, `vars`, `
 STATED: this file defends against shapes of a fix, not against code written to attack it. A block that reaches the
 register's own objects (for example through a stand-in's `__globals__`) can still forge a result.
 N-1. A `return` inside the failure block still exits 2 (the block runs as module code); the message now says so.
+
+Cold review of a9b43cd (round 12; same direction rule):
+I-1. The child picks its pipe's fd BELOW the open-file soft limit (RLIMIT_NOFILE): in 200..999 when at least 64
+numbers there are below the limit, else in 3..limit-1. It tries another number when one is open or `dup2` refuses it
+(up to 200 tries). If none is free it ends with status 4 and the parent names the limit (exit 2; raise `ulimit -n`).
+Before this, under `ulimit -n 256` most runs exited 2 whatever main.py held. Under a low limit the number is easier
+to guess; the inode check and the nonce still apply.
+I-2. First argument of a counted form, now an allow-list of shapes: the class RateLimitExceeded (counted); an int
+literal other than 429 (ignored, N-2); a class-shaped name (CapWords: a capital first, a lower-case letter, no `_`)
+bound exactly once by a plain `from M import Name`; a builtin exception class that main.py never binds (N-5); an
+attribute `module.sub.Class` whose root is bound exactly once by a plain `import`, whose middle parts are lower-case
+module names and whose last part is class-shaped. Anything else exits 2: the int 429, an enum value such as
+`http.HTTPStatus.TOO_MANY_REQUESTS.value` (which passed F8 in a9b43cd), and any constant-shaped or lower-case name.
+STATED: a class-shaped name that main.py imports but that holds a status code (`from M import TooMany`, where M sets
+TooMany = 429) is read as a class.
+N-3. STATED: text read from a handler parameter or from app state (`request.app.state.msg`, set by main.py to the old
+text) reads as no literal, so as reworded: F8 passes while the visitor sees the old text. This file reads the
+handler's literals; it does not follow values through the request, app state or settings. Same family as round 10's
+"context that does not tell who was limited still counts".
+N-4. A method named like a dynamic builtin (`r.eval(...)`, `session.exec(...)`) still makes every read def unsure
+(exit 2, the safe direction). The message names a method with a leading dot (".eval") and says this file reads names,
+not what they are bound to. A bare reference (`f = setattr`, then `f(...)`) now counts as well as a call; before
+this, that route put the old handler's code back and passed F8.
+N-5. A handler for a builtin exception class that main.py does not rebind (`ValueError`, `Exception`) no longer exits 2.
+N-6. STATED, widened: code in the block can reach the child's frames (a `with` whose `__exit__` receives a traceback:
+`tb.tb_frame.f_back`), and so the nonce, the fd and `os`, without naming any register object. Code written to attack
+this file can forge a result through frames as well as through a stand-in's `__globals__`.
 """
 import ast
 import os
@@ -308,6 +335,16 @@ def _all_bindings(tree):
     return out
 
 
+_CLASS_SHAPED = re.compile(r"[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*")   # CapWords: fullmatch only
+_MODULE_SHAPED = re.compile(r"[a-z_][a-z0-9_]*")                    # a lower-case module name: fullmatch only
+
+
+def _builtin_exception_class(name):
+    import builtins
+    v = getattr(builtins, name, None)
+    return isinstance(v, type) and issubclass(v, BaseException)
+
+
 def _unread_routes(tree):
     """[(what, line)] for each way main.py sets exception handlers that this file does not read. An allow-list (cold
     review of e83469d, I-1, N-2): the only counted forms are a top-level call statement `X.add_exception_handler(...)`
@@ -315,8 +352,9 @@ def _unread_routes(tree):
     reference such as `_add = app.add_exception_handler`, a `functools.partial`) is a route this file does not read;
     so is a counted form inside a loop, comprehension, `if`, `with`, `try` or function body, a star import, a
     RateLimitExceeded bound any way but one plain `from M import RateLimitExceeded`, and a first argument that is not
-    the class, an int status code (ignored: N-2) or a name bound exactly once by a plain `from M import Name` (or an
-    attribute whose root is a name bound exactly once by a plain `import`)."""
+    one of the allowed shapes (round 12, cold review of a9b43cd, I-2, N-5): the class, an int literal other than 429
+    (ignored: N-2), a class-shaped name bound exactly once by a plain `from M import Name`, a builtin exception class
+    main.py never binds, or `module.sub.Class` whose root is bound exactly once by a plain `import`."""
     binds, found = _all_bindings(tree), []
     counted = {}   # id(func Attribute node) -> first-argument node (or None) of a counted form
 
@@ -368,21 +406,26 @@ def _unread_routes(tree):
                 "exception is an HTTPException (round 11, R7: not judged offline)", node)
         elif _is_rle(first) or (isinstance(first, ast.Constant) and type(first.value) is int):
             pass   # the class (counted), or a status code other than 429 (ignored, N-2)
-        elif isinstance(first, (ast.Name, ast.Attribute)) and not any(
-                ch.islower() for ch in (first.id if isinstance(first, ast.Name) else first.attr)):
-            add("a registration whose first argument %s is constant-shaped (it may be a status code such as 429; "
-                "round 11, R7)" % ast.unparse(first), node)
         elif isinstance(first, ast.Name):
-            if binds.get(first.id) != ["from"]:
+            if first.id not in binds and _builtin_exception_class(first.id):
+                pass   # a builtin exception class main.py never binds (round 12, N-5)
+            elif not _CLASS_SHAPED.fullmatch(first.id):
+                add("a registration whose first argument %s is not class-shaped (CapWords); it may be a status code "
+                    "such as 429 (round 12, cold review of a9b43cd, I-2)" % first.id, node)
+            elif binds.get(first.id) != ["from"]:
                 add("a registration whose first argument %s is not bound exactly once by a plain `from M import %s`"
                     % (first.id, first.id), node)
         elif isinstance(first, ast.Attribute):
-            root = first
+            parts, root = [], first
             while isinstance(root, ast.Attribute):
+                parts.insert(0, root.attr)
                 root = root.value
             if not (isinstance(root, ast.Name) and binds.get(root.id) == ["import"]):
                 add("a registration whose first argument %s has a root not bound exactly once by a plain `import`"
                     % ast.unparse(first), node)
+            elif not (_CLASS_SHAPED.fullmatch(parts[-1]) and all(_MODULE_SHAPED.fullmatch(x) for x in parts[:-1])):
+                add("a registration whose first argument %s is not shaped module.Class; it may be a status code such "
+                    "as 429 (round 12, cold review of a9b43cd, I-2)" % ast.unparse(first), node)
         else:
             add("a registration whose first argument (%s) is not a bare class name" % ast.unparse(first), node)
     return sorted(set(found), key=lambda x: x[1])
@@ -508,6 +551,7 @@ import json as _json
 import select as _select
 import signal as _signal
 import time as _time
+import resource as _resource
 
 
 def _module_bindings(tree):
@@ -892,9 +936,14 @@ def _in_child(work):
     sys.stderr.flush()
     # Cold review of e83469d, I-3: the parent's nonce lives in this local only (never a module global); the child
     # writes it back, and the parent accepts exactly one JSON object holding it. The child moves the pipe's write end
-    # to a random fd in 200..999 before the block runs, keeps the number in a local, and ends with status 3 if the
-    # pipe's inode changed during the block or its own write fails.
+    # to a random fd before the block runs, keeps the number in a local, and ends with status 3 if the pipe's inode
+    # changed during the block or its own write fails. Round 12 (cold review of a9b43cd, I-1): the fd is below the
+    # open-file soft limit (200..999 when 64 or more of those are below it, else 3..limit-1); a number that is open or
+    # that dup2 refuses is skipped, up to 200 tries; none free ends the child with status 4, named by the parent.
     nonce = os.urandom(16).hex()
+    soft = _resource.getrlimit(_resource.RLIMIT_NOFILE)[0]
+    fd_hi = 1000 if soft == _resource.RLIM_INFINITY or soft > 1000 else soft
+    fd_lo = 200 if fd_hi - 200 >= 64 else 3
     rfd, wfd = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -903,13 +952,21 @@ def _in_child(work):
             os.close(rfd)
             spare = os.dup(wfd)
             out_fd = None
-            while out_fd is None:
-                cand = 200 + int.from_bytes(os.urandom(2), "big") % 800
+            for _try in range(200 if fd_hi > fd_lo else 0):
+                cand = fd_lo + int.from_bytes(os.urandom(2), "big") % (fd_hi - fd_lo)
                 try:
                     os.fstat(cand)      # open already: try another
+                    continue
                 except OSError:
+                    pass
+                try:
                     os.dup2(spare, cand)
-                    out_fd = cand
+                except OSError:
+                    continue
+                out_fd = cand
+                break
+            if out_fd is None:
+                os._exit(4)             # no free fd below the open-file limit: the parent names it
             os.close(spare)
             os.close(wfd)
             ino = os.fstat(out_fd).st_ino
@@ -949,6 +1006,10 @@ def _in_child(work):
         how = "exited with status %d" % os.WEXITSTATUS(status)
     else:
         how = "ended in a way this file cannot name"
+    if how == "exited with status 4":
+        return None, ("the child process that runs main.py's block found no free file descriptor in %d..%d below the "
+                      "open-file soft limit (%s), so it could not move its result pipe; raise `ulimit -n`"
+                      % (fd_lo, fd_hi - 1, "unlimited" if soft == _resource.RLIM_INFINITY else soft))
     try:  # exactly ONE JSON object and nothing else on the pipe (two objects, or text round one, do not parse)
         text = buf.decode("utf-8")
         msg, end = _json.JSONDecoder().raw_decode(text)
@@ -1182,6 +1243,9 @@ fn = ast.Module(body=FNS, type_ignores=[])
 # `setattr(name, ...)`; and EVERY read def is unsure when main.py calls `globals`, `vars`, `setattr`, `exec` or `eval`
 # at all (a fix that uses one of these exits 2: the register cannot say what the name is afterwards). A star import is
 # closed by the precondition (`_unread_routes`). Stated: this reads shapes of a fix, not code written to attack it.
+# Round 12 (cold review of a9b43cd, N-4): a bare reference to one of these names counts as well as a call (`_sa =
+# setattr; _sa(h, "__code__", old.__code__)` passed F8 before); a METHOD of the same name (`r.eval(...)`) also counts,
+# and is named with a leading dot: this reads names, not what they are bound to (exit 2, the safe direction).
 _DYNAMIC_CALLS = ("globals", "vars", "setattr", "exec", "eval")
 
 
@@ -1197,12 +1261,13 @@ def _dynamic_scan(tree):
                 touched.add(root.id)
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Del):
             touched.add(n.id)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in _DYNAMIC_CALLS:
+            dyn.append(n.id)   # a call or a bare reference (round 12, N-4)
         if isinstance(n, ast.Call):
-            fname = n.func.id if isinstance(n.func, ast.Name) else n.func.attr if isinstance(n.func, ast.Attribute) else None
-            if fname in _DYNAMIC_CALLS:
-                dyn.append(fname)
-                if fname == "setattr" and n.args and isinstance(n.args[0], ast.Name):
-                    touched.add(n.args[0].id)
+            if isinstance(n.func, ast.Attribute) and n.func.attr in _DYNAMIC_CALLS:
+                dyn.append("." + n.func.attr)   # a method of that name: named as one (round 12, N-4)
+            if isinstance(n.func, ast.Name) and n.func.id == "setattr" and n.args and isinstance(n.args[0], ast.Name):
+                touched.add(n.args[0].id)
     return touched, dyn
 
 
@@ -1475,7 +1540,8 @@ check("F8: the 429 text varies with who was limited or the configured limit, or 
       "'signing in' and 'ten inquiries' to everyone",
       _F8_OK,
       ("read by a def that may not be what runs (rebound, decorated, stored to, deleted, or bound in the handler%s): %s; "
-       % ("; main.py calls %s, so a fix that uses one exits 2" % "/".join(sorted(set(_DYN))) if _DYN else "",
+       % ("; main.py uses %s (this file reads names, not what they are bound to; a leading dot is a method), so "
+          "a fix that uses one exits 2" % "/".join(sorted(set(_DYN))) if _DYN else "",
           ", ".join(_DEFS_UNSURE)) if _DEFS_UNSURE else "")
       + ("" if text_read or _F8_OK else "the 429 text could not be read here; ")
       + "composed=%s branched=%s 429 text read=%s (returns: %d) context names in handler: %s"
