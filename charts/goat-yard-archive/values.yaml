@@ -56,7 +56,13 @@ cloudflared:
     tag: "latest"
     pullPolicy: IfNotPresent
   replicaCount: 2
-  token: "" # Set via --set cloudflared.token=...
+  # The tunnel token is read from a Secret that the operator creates and rotates (0.4.0).
+  # The chart never holds the token and never makes this Secret. When enabled, the chart
+  # refuses to render without existingSecret, and refuses a `token` value if one is passed.
+  # The pod will not start until that Secret and key exist.
+  tunnelToken:
+    existingSecret: ""
+    secretKey: TUNNEL_TOKEN
   # Inherits global nodeSelector/tolerations if not set, or specific:
   nodeSelector: {}
   tolerations: []
