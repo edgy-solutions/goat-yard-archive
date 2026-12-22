@@ -41,7 +41,7 @@ rules:
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["configmaps"]
-    resourceNames: ["gya-frontend-minio", "litellm-config"]
+    resourceNames: ["litellm-config"]
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["services"]
