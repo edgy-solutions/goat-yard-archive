@@ -1,0 +1,662 @@
+"""Offline tests for tools/parity_test_live.py.
+
+Fixtures are built from the REAL renders of both sites (the chart test's
+_render_one, with its LIVE and TEST release lists), split by namespace and kind
+into kubectl-List JSON files laid out for --from-dir, then given managedFields,
+ReplicaSets and Pods with made-up image digests. Nothing here contacts a
+cluster: where kubectl is needed, a fake kubectl script on a temporary PATH
+stands in. Run under `unshare -rn` so a stray real call has no network.
+
+    python -B tools/test_parity_test_live.py
+"""
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import traceback
+
+try:
+    import yaml
+except ImportError:  # named as a precondition in __main__
+    yaml = None
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(_HERE)
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+P = _load("parity_test_live", os.path.join(_HERE, "parity_test_live.py"))
+CHART = P._load_chart_test()
+
+PLANTED = "PLANTED0123456789ABCDEF0123456789"
+T_HELM = "2026-12-01T00:00:00Z"
+T_LATER = "2026-12-10T00:00:00Z"
+T_EARLIER = "2026-11-01T00:00:00Z"
+LIVE_CTX, TEST_CTX = "ctx-live-x", "ctx-test-y"
+# --------------------------------------------------------------------------
+# fixtures
+
+_RENDERS = {}
+_PROBE = {"tunnel_token_rendered": False}
+
+
+_CRED = re.compile(r"(PASS|SECRET|TOKEN|KEY|CREDENTIAL)", re.I)
+
+
+def _is_tunnel(d):
+    # Test-local rule, independent of the script's detectors: an object that
+    # carries a credential in plain view is dropped here, before anything is
+    # stored. Wider than the script needs and never narrower than B.
+    if "cloudflared" in json.dumps(d.get("metadata", {})).lower() or "--token" in json.dumps(d):
+        return True
+    if d.get("kind") == "ConfigMap" and any(_CRED.search(k) for k in d.get("data") or {}):
+        return True
+    for c in (((d.get("spec") or {}).get("template") or {}).get("spec") or {}).get("containers") or []:
+        if any("value" in e and "valueFrom" not in e and _CRED.search(e.get("name", ""))
+               for e in c.get("env") or []):
+            return True
+    return False
+
+
+def _renders():
+    """{site: {namespace: [rendered doc]}} from the committed chart, without the tunnel."""
+    if not _RENDERS:
+        for site, rel in (("live", CHART.LIVE), ("test", CHART.TEST)):
+            by_ns = {}
+            for release, ns, values in rel:
+                for d in CHART._render_one(release, ns, values):
+                    if _is_tunnel(d):
+                        if "--token" in json.dumps(d):
+                            _PROBE["tunnel_token_rendered"] = True
+                        continue
+                    by_ns.setdefault(ns, []).append(d)
+            _RENDERS[site] = by_ns
+    return _RENDERS
+
+
+def _site_items(by_ns, plan):
+    """{ns: {resource: [item]}} for the objects the script reads, with a helm
+    managedFields entry on each."""
+    out = {}
+    for ns, docs in by_ns.items():
+        res = {r: [] for r in P.RESOURCES}
+        for d in copy.deepcopy(docs):
+            if d["kind"] not in P.COMPARED_KINDS:
+                continue
+            if d["metadata"]["name"] not in plan.get(ns, {}).get(P.KIND_RES[d["kind"]], []):
+                continue
+            d["metadata"]["namespace"] = ns
+            d["metadata"]["managedFields"] = [
+                {"manager": "helm", "operation": "Update", "time": T_HELM, "fieldsType": "FieldsV1"}]
+            res[P.KIND_RES[d["kind"]]].append(d)
+        out[ns] = res
+    return out
+
+
+def find(site, resource, name):
+    for res in site.values():
+        for it in res[resource]:
+            if it["metadata"]["name"] == name:
+                return it
+    raise KeyError(name)
+
+
+def write_fixture(tmp, edit=None, missing=(), forbidden=()):
+    """One file per object. missing/forbidden: (site, ns, resource, name) tuples."""
+    r = _renders()
+    live = _site_items(r["live"], P.read_plan(CHART, "live")[0])
+    test = _site_items(r["test"], P.read_plan(CHART, "test")[0])
+    if edit:
+        edit(live, test)
+    for site, items in (("live", live), ("test", test)):
+        for ns, res in items.items():
+            for resource, lst in res.items():
+                d = os.path.join(tmp, site, ns, resource)
+                os.makedirs(d, exist_ok=True)
+                for it in lst:
+                    name = it["metadata"]["name"]
+                    if (site, ns, resource, name) in missing:
+                        continue
+                    if (site, ns, resource, name) in forbidden:
+                        open(os.path.join(d, name + ".forbidden"), "w").close()
+                        continue
+                    with open(os.path.join(d, name + ".json"), "w", encoding="utf-8") as f:
+                        json.dump(it, f)
+    return tmp
+
+
+def run_main(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = P.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+def offline(edit=None, **kw):
+    with tempfile.TemporaryDirectory() as tmp:
+        write_fixture(tmp, edit, **kw)
+        return run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX, "--from-dir", tmp])
+
+
+_FAKE = """#!%s
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(sys.argv) + "\\n")
+mode = os.environ.get("FAKE_MODE", "serve")
+ns = a[a.index("-n") + 1]
+res, name = a[a.index("get") + 1].split("/", 1)
+if mode == "forbid":
+    print("PAYLOADLEAK-stdout")
+    sys.stderr.write("Error from server (Forbidden): %%s is forbidden: SNTL-ff\\nSECONDLINE-xyz\\n" %% res)
+    sys.exit(1)
+if mode == "garbage":
+    print("{not json PAYLOADLEAK-garbage")
+    sys.exit(0)
+site = "test" if ns == "gya-test" else "live"
+base = os.path.join(os.environ["FAKE_DIR"], site, ns, res, name)
+if os.path.exists(base + ".forbidden"):
+    sys.stderr.write("Error from server (Forbidden): %%s is forbidden: SNTL-ff\\n" %% res)
+    sys.exit(1)
+if not os.path.exists(base + ".json"):
+    sys.stderr.write('Error from server (NotFound): %%s "%%s" not found\\n' %% (res, name))
+    sys.exit(1)
+sys.stdout.write(open(base + ".json").read())
+"""
+
+
+@contextlib.contextmanager
+def fake_kubectl(mode="serve", fixture_dir=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(bindir)
+        k = os.path.join(bindir, "kubectl")
+        with open(k, "w", encoding="utf-8") as f:
+            f.write(_FAKE % sys.executable)
+        os.chmod(k, os.stat(k).st_mode | stat.S_IXUSR)
+        log = os.path.join(tmp, "argv.log")
+        saved = {k_: os.environ.get(k_) for k_ in ("PATH", "FAKE_LOG", "FAKE_MODE", "FAKE_DIR")}
+        os.environ.update(PATH=bindir + os.pathsep + os.environ.get("PATH", ""),
+                          FAKE_LOG=log, FAKE_MODE=mode, FAKE_DIR=fixture_dir or "")
+        try:
+            yield log
+        finally:
+            for k_, v in saved.items():
+                if v is None:
+                    os.environ.pop(k_, None)
+                else:
+                    os.environ[k_] = v
+
+
+def served_run(mode="serve", edit=None, **kw):
+    """main() through the real fetch path, against a fake kubectl."""
+    with tempfile.TemporaryDirectory() as fx:
+        write_fixture(fx, edit, **kw)
+        with fake_kubectl(mode, fx) as log:
+            res = run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX])
+            argvs = []
+            if os.path.exists(log):
+                with open(log, encoding="utf-8") as f:
+                    argvs = [json.loads(l) for l in f if l.strip()]
+    return res + (argvs,)
+
+
+def statuses(out):
+    sect = out.split("\nRUNNING DIGESTS")[0]
+    return sorted(set(re.findall(
+        r"(declared:\S+|UNDECLARED|UNCHECKABLE:\S+|STALE:\S+|MISSING:\S+|UNREAD-BY-DESIGN|same-after-normalize:\d+)", sect)))
+
+
+def line_with(out, text):
+    hit = [l for l in out.splitlines() if text in l]
+    assert hit, "no output line carries %r" % text
+    return hit[0]
+
+
+# --------------------------------------------------------------------------
+# tests
+
+def test_a_committed_state_is_level_apart_from_the_cluster_entries():
+    """The committed render of both sites, served as a cluster, is level: every
+    field difference is declared (the tunnel is not read). The run still exits 1, and only for the
+    cluster list: test-minio-memory-request names a path (resources.requests.memory)
+    that does not differ in a render, so it is STALE; the two Secret keys and the
+    free-text daily limit cannot be checked without Secret access, so they are
+    UNCHECKABLE, not passes. Nothing is UNDECLARED and nothing drifts."""
+    code, out, err = offline()
+    assert err == "", err
+    assert code == 1, (code, out)
+    got = [s for s in statuses(out) if not s.startswith("same-after-normalize")]
+    assert got == sorted([
+        "declared:candidate#8", "declared:candidate#9", "UNREAD-BY-DESIGN",
+        "UNCHECKABLE:test-secret-extra-langfuse-public-key",
+        "UNCHECKABLE:test-secret-extra-slack-bot-token",
+        "UNCHECKABLE:test-daily-limit",
+        "STALE:test-minio-memory-request"]), got
+    assert "undeclared=0" in out and "drift=0" in out and "missing=0" in out and "unread=9" in out, out
+    # the ConfigMap that holds the declared label and address entries is unread
+    # (both detectors fire), so those entries are not checked in this run
+    assert "UNREAD-BY-DESIGN" in line_with(out, "ConfigMap/gya-frontend-config")
+    assert "same-after-normalize:0" not in line_with(out, "release-instance-label")
+    assert "same-after-normalize:0" not in line_with(out, "release-label-minio")
+
+
+def test_b_a_changed_image_on_test_only_is_undeclared():
+    def edit(live, test):
+        c = find(test, "deployments.apps", "gya-frontend-minio")["spec"]["template"]["spec"]["containers"][0]
+        c["image"] = c["image"] + "-changed"
+    code, out, _ = offline(edit)
+    assert code == 1
+    row = line_with(out, "Deployment/gya-frontend-minio")
+    assert "UNDECLARED" in row and "-changed" in row, row
+    assert "undeclared=1" in out, out
+    # The declared candidate path is matched by object and path, not by value:
+    # a different api tag on test stays declared. Pin that, so it is not mistaken for a bug.
+
+    def edit_api(live, test):
+        c = find(test, "deployments.apps", "gya-frontend-api")["spec"]["template"]["spec"]["containers"][0]
+        c["image"] = c["image"] + "-changed"
+    _, out2, _ = offline(edit_api)
+    assert "undeclared=0" in out2, out2
+
+
+def test_c_a_later_non_helm_write_is_drift_and_a_status_write_is_not():
+    def late(live, test):
+        find(test, "deployments.apps", "gya-frontend-api")["metadata"]["managedFields"].append(
+            {"manager": "kubectl-edit", "operation": "Update", "time": T_LATER})
+    code, out, _ = offline(late)
+    assert code == 1 and "drift=1" in out, out
+    row = line_with(out, "manager=kubectl-edit")
+    assert "site=test" in row and "Deployment/gya-frontend-api" in row and "operation=Update" in row, row
+
+    def status_only(live, test):
+        find(test, "deployments.apps", "gya-frontend-api")["metadata"]["managedFields"].append(
+            {"manager": "kube-controller-manager", "operation": "Update", "subresource": "status",
+             "time": T_LATER})
+    _, out2, _ = offline(status_only)
+    assert "drift=0" in out2 and "kube-controller-manager" not in out2, out2
+
+    def earlier(live, test):
+        find(live, "deployments.apps", "gya-frontend-api")["metadata"]["managedFields"].append(
+            {"manager": "kubectl-edit", "operation": "Update", "time": T_EARLIER})
+    _, out3, _ = offline(earlier)
+    assert "drift=0" in out3, out3
+
+    def never_helm(live, test):
+        find(live, "services", "gya-frontend-api")["metadata"]["managedFields"] = [
+            {"manager": "kubectl-edit", "operation": "Update", "time": T_EARLIER}]
+    _, out4, _ = offline(never_helm)
+    assert "drift=1" in out4 and "site=live" in line_with(out4, "manager=kubectl-edit"), out4
+
+
+def test_d_no_pod_or_replicaset_is_read_and_digests_are_not_reported():
+    code, out, err, argvs = served_run()
+    assert "running image digests: not read (the role has no pod access, by design)" in out, out
+    assert argvs and not any(("pods" in a[a.index("get") + 1] or "replicasets" in a[a.index("get") + 1])
+                             for a in argvs), argvs
+    assert "imageID" not in out
+    assert not [r for r in ("pods", "replicasets") if r in P.RESOURCES]
+
+
+def test_e_values_off_the_allow_list_are_never_printed():
+    def edit(live, test):
+        find(test, "configmaps", "gya-frontend-minio").setdefault("data", {})["PLANT_CONF"] = PLANTED
+        c = find(test, "deployments.apps", "gya-frontend-api")["spec"]["template"]["spec"]["containers"][0]
+        c.setdefault("env", []).append({"name": "PLANT_ENV", "value": PLANTED})
+    with tempfile.TemporaryDirectory() as tmp:
+        write_fixture(tmp, edit)
+        planted_files = [os.path.join(dp, f) for dp, _, fs in os.walk(tmp) for f in fs
+                         if PLANTED in open(os.path.join(dp, f), encoding="utf-8").read()]
+        assert planted_files, "the probe cannot see its own plant: no fixture carries it"
+        code, out, err = run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX,
+                                   "--from-dir", tmp])
+    assert code == 1
+    assert PLANTED not in out and PLANTED not in err and PLANTED[:12] not in out + err
+    assert "(hidden)" in line_with(out, ".data.PLANT_CONF")
+    assert "(hidden)" in line_with(out, ".env[PLANT_ENV].value")
+    assert "UNDECLARED" in line_with(out, ".data.PLANT_CONF")
+
+
+def test_f_the_argv_builder_refuses_secrets_cloudflared_and_unknown_resources():
+    for bad in ("secrets", "Secret", "secret", "SECRETS", "ingresses", "nodes", "pods",
+                "replicasets.apps", ""):
+        try:
+            P.build_argv("c", "gya-frontend", bad, "x")
+        except ValueError:
+            continue
+        raise AssertionError("build_argv accepted %r" % bad)
+    # An allowed resource whose context, namespace or name spells secret in any
+    # case: only the argv check catches it, not the allow-list.
+    for ctx, ns, name in (("my-secret-ctx", "gya-frontend", "x"), ("c", "Secrets-ns", "x"),
+                          ("c", "n", "SECRETname")):
+        try:
+            P.build_argv(ctx, ns, "configmaps", name)
+        except ValueError:
+            continue
+        raise AssertionError("build_argv accepted %r %r %r" % (ctx, ns, name))
+    for ctx, ns, name in (("c", "n", "gya-frontend-cloudflared"), ("c", "n", "CloudFlared-x"),
+                          ("cloudflared-ctx", "n", "x")):
+        try:
+            P.build_argv(ctx, ns, "deployments.apps", name)
+        except ValueError:
+            continue
+        raise AssertionError("build_argv accepted cloudflared in %r %r %r" % (ctx, ns, name))
+    try:
+        P.build_argv("c", "n", "configmaps", "")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a read without a name was accepted")
+    for r in P.RESOURCES:
+        assert "secret" not in " ".join(P.build_argv("c", "n", r, "x")).lower()
+    assert not any("secret" in r for r in P.RESOURCES)
+    code, out, err, argvs = served_run()
+    assert argvs, "the dry listing built no argv"
+    assert not any(w in a.lower() for argv in argvs for a in argv for w in ("secret", "cloudflared")), argvs
+
+
+def test_g_a_kubectl_failure_exits_2_naming_the_resource_not_the_payload():
+    code, out, err, _ = served_run("forbid")
+    assert code == 2, (code, out, err)
+    assert "live/gya-backend/services/" in err and "SNTL-ff" in err, err
+    assert "SECONDLINE" not in out + err and "PAYLOADLEAK" not in out + err, (out, err)
+    assert "DIFFERENCES" not in out, "a fault printed a table"
+    code, out, err, _ = served_run("garbage")
+    assert code == 2 and "services/" in err and "PAYLOADLEAK" not in out + err, (code, out, err)
+    # an empty saved directory is NotFound for every object: MISSING rows, not a fault
+    with tempfile.TemporaryDirectory() as tmp:
+        code, out, err = run_main(["--live-context", "a", "--test-context", "b", "--from-dir", tmp])
+    assert code == 1 and "missing=" in out, (code, out)
+
+
+def test_h_every_argv_carries_its_context_and_namespace():
+    code, out, err, argvs = served_run()
+    assert code == 1 and "undeclared=0" in out, (code, out, err)
+    want_n = sum(len(v) for site in ("live", "test")
+                 for per in P.read_plan(CHART, site)[0].values() for v in per.values())
+    assert len(argvs) == want_n and want_n > 10, (len(argvs), want_n)
+    for a in argvs:
+        assert os.path.basename(a[0]) == "kubectl"
+        ns = a[a.index("-n") + 1]
+        want = TEST_CTX if ns == "gya-test" else LIVE_CTX
+        assert a[a.index("--context") + 1] == want, a
+        res, name = a[a.index("get") + 1].split("/", 1)
+        assert res in P.RESOURCES and name
+        assert "--show-managed-fields" in a and a[a.index("-o") + 1] == "json"
+        assert "config" not in a and "use-context" not in a, a
+    assert {a[a.index("-n") + 1] for a in argvs} == {"gya-frontend", "gya-backend", "gya-test"}
+    # through the fake, the result equals the offline read of the same fixtures
+    assert out == offline()[1]
+
+
+def _rbac_docs():
+    path = os.path.join(_HERE, "parity-reader-rbac.yaml")
+    text = open(path, encoding="utf-8").read()
+    return text, [d for d in yaml.safe_load_all(text) if d]
+
+
+def test_i_the_rbac_file_is_get_only_by_name_and_names_no_secret():
+    text, docs = _rbac_docs()
+    roles = [d for d in docs if d["kind"] == "Role"]
+    binds = [d for d in docs if d["kind"] == "RoleBinding"]
+    assert sorted(r["metadata"]["namespace"] for r in roles) == ["gya-backend", "gya-frontend"]
+    assert sorted(b["metadata"]["namespace"] for b in binds) == ["gya-backend", "gya-frontend"]
+    assert len(docs) == 4, len(docs)
+    resources = set()
+    for r in roles:
+        assert r["metadata"]["name"] == "gya-parity-reader"
+        for rule in r["rules"]:
+            assert rule["verbs"] == ["get"], rule
+            assert rule.get("resourceNames"), "a rule without resourceNames reads every object: %s" % rule
+            resources |= set(rule["resources"])
+    assert resources == {"deployments", "configmaps", "services"}, resources
+    for b in binds:
+        assert b["subjects"] == [{"kind": "User", "name": "gya-parity-reader-REPLACE-ME",
+                                  "apiGroup": "rbac.authorization.k8s.io"}], b["subjects"]
+        assert b["roleRef"]["name"] == "gya-parity-reader"
+    flat = json.dumps(docs).lower()
+    for bad in ("secret", '"*"', "pods", "replicasets", "exec", "cloudflared", "list"):
+        assert bad not in flat, bad
+    assert "2026-12-22a" in text and "decision 5" in text
+
+
+def test_j_a_flag_key_that_differs_prints_both_values():
+    def edit(live, test):
+        # the committed ConfigMap that carries this flag is unread, so the flag is
+        # planted on a readable one
+        find(live, "configmaps", "gya-frontend-minio").setdefault("data", {})["GYA_DEBUG_STAGES"] = "0"
+        find(test, "configmaps", "gya-frontend-minio").setdefault("data", {})["GYA_DEBUG_STAGES"] = "1"
+    code, out, _ = offline(edit)
+    cells = line_with(out, ".data.GYA_DEBUG_STAGES").split()
+    assert cells[2:] == ["0", "1", "UNDECLARED"], cells
+    assert "ConfigMap/gya-frontend-minio" in cells[0]
+    assert code == 1
+
+
+def test_k_a_spec_that_does_not_load_exits_2():
+    with tempfile.TemporaryDirectory() as tmp:
+        write_fixture(os.path.join(tmp, "fx"))
+        bad = os.path.join(tmp, "bad.yaml")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("key: [unclosed\n")
+        code, out, err = run_main(["--live-context", "a", "--test-context", "b",
+                                   "--from-dir", os.path.join(tmp, "fx"), "--spec", bad])
+    assert code == 2 and "does not load" in err and "unclosed" not in out + err, (code, err)
+
+
+def test_l_no_read_list_entry_names_cloudflared_or_a_secret_and_no_fixture_holds_a_token():
+    assert _renders() and _PROBE["tunnel_token_rendered"], \
+        "the probe cannot see: the render carries no --token for the exclusion to hide"
+    for site in ("live", "test"):
+        names, unread, _ = P.read_plan(CHART, site)
+        flat = [(ns, r, n) for ns, per in names.items() for r, lst in per.items() for n in lst]
+        assert len(flat) > 5, flat
+        for ns, r, n in flat:
+            assert "cloudflared" not in (ns + r + n).lower() and "secret" not in (ns + r + n).lower(), (ns, r, n)
+    live_unread = P.read_plan(CHART, "live")[1]
+    assert "Deployment/gya-frontend-cloudflared" in live_unread, live_unread
+    assert "Deployment/gya-frontend-cloudflared" not in P.read_plan(CHART, "test")[1]
+    with tempfile.TemporaryDirectory() as tmp:
+        write_fixture(tmp)
+        for dp, _, fs in os.walk(tmp):
+            for f in fs:
+                assert "cloudflared" not in os.path.join(dp, f).lower(), f
+                assert "--token" not in open(os.path.join(dp, f), encoding="utf-8").read(), f
+
+
+def _plan_from_rbac(docs):
+    back = {("apps", "deployments"): "deployments.apps", ("apps", "statefulsets"): "statefulsets.apps",
+            ("", "configmaps"): "configmaps", ("", "services"): "services"}
+    got = {}
+    for d in docs:
+        if d["kind"] != "Role":
+            continue
+        for rule in d["rules"]:
+            for g in rule["apiGroups"]:
+                for r in rule["resources"]:
+                    got.setdefault(d["metadata"]["namespace"], {}).setdefault(back[(g, r)], []).extend(
+                        rule["resourceNames"])
+    return {ns: {r: sorted(v) for r, v in per.items()} for ns, per in got.items()}
+
+
+def test_m_the_rbac_names_equal_the_live_read_list():
+    _, docs = _rbac_docs()
+    plan = P.read_plan(CHART, "live")[0]
+    assert _plan_from_rbac(docs) == {ns: per for ns, per in plan.items() if per}, \
+        "the role and the script's live read list differ"
+    assert set(plan) == {"gya-frontend", "gya-backend"}
+
+
+def test_n_notfound_is_missing_and_forbidden_is_a_fault():
+    gone = ("live", "gya-frontend", "services", "gya-frontend-ui")
+    code, out, err = offline(missing={gone})
+    assert code == 1 and err == "", (code, err)
+    assert "MISSING:live" in line_with(out, "Service/gya-frontend-ui") and "missing=1" in out, out
+    assert "undeclared=0" in out, "a missing object must not also be reported as a one-sided difference"
+    code, out, err = offline(forbidden={gone})
+    assert code == 2 and "services/gya-frontend-ui" in err and "Forbidden" in err and "DIFFERENCES" not in out, (code, err)
+    # the same through kubectl's own error text
+    code, out, err, _ = served_run(missing={gone})
+    assert code == 1 and "missing=1" in out, (code, out, err)
+    code, out, err, _ = served_run(forbidden={gone})
+    assert code == 2 and "services/gya-frontend-ui" in err, (code, err)
+    t_gone = ("test", "gya-test", "configmaps", "gya-frontend-minio")
+    code, out, _ = offline(missing={t_gone})
+    assert "MISSING:test" in line_with(out, "ConfigMap/gya-frontend-minio") and code == 1
+
+
+def test_o_the_cloudflared_row_is_unread_by_design_and_prints_no_field():
+    code, out, err = offline()
+    row = line_with(out, "gya-frontend-cloudflared")
+    assert "UNREAD-BY-DESIGN" in row and "Deployment/gya-frontend-cloudflared" in row, row
+    assert sum("cloudflared" in l.lower() for l in out.splitlines()) == 1, out
+    assert "unread=9" in out and "undeclared=0" in out and "missing=0" in out and "drift=0" in out
+    low = (out + err).lower()
+    for bad in ("--token", "image", "args", "command", "tunnel run", "cloudflare/"):
+        assert bad not in row.lower(), bad
+    assert "--token" not in low and "cloudflare/" not in low
+    # it does not move the exit code: the same render without the row exits the same way
+    assert code == 1 and "stale=1" in out
+
+
+# --------------------------------------------------------------------------
+# the two detectors
+
+LIVE_UNREAD = {"ConfigMap/gya-frontend-config", "ConfigMap/gya-backend-config",
+               "Deployment/gya-frontend-cloudflared", "Deployment/litellm",
+               "Deployment/gya-backend-postgres"}
+TEST_UNREAD = LIVE_UNREAD - {"Deployment/gya-frontend-cloudflared"}
+
+
+def _plain_docs(releases):
+    return [d for r, ns, v in releases for d in CHART._render_one(r, ns, v)
+            if d.get("kind") in P.COMPARED_KINDS]
+
+
+def _a_keys(releases):
+    hit, changed = P.detect_a(CHART, releases)
+    return set(hit), changed
+
+
+def test_p_the_unread_set_per_site_and_what_stays_readable():
+    for site, want in (("live", LIVE_UNREAD), ("test", TEST_UNREAD)):
+        names, unread, changed = P.read_plan(CHART, site)
+        assert set(unread) == want, (site, sorted(unread))
+        assert set(unread.values()) == {"AB"}, unread
+        assert changed == [], "a sentinel changed which objects render: %s" % changed
+        readable = sorted("%s/%s" % (P.KIND_OF[r], n) for per in names.values()
+                          for r, lst in per.items() for n in lst)
+        assert not set(readable) & set(unread)
+        assert len(readable) == 11, readable
+        print("  %s unread: %s" % (site, sorted(unread)))
+        print("  %s readable: %s" % (site, readable))
+
+
+def test_q_a_the_sentinel_render_alone_catches_the_unread_set():
+    for site, rel, want in (("live", CHART.LIVE, LIVE_UNREAD), ("test", CHART.TEST, TEST_UNREAD)):
+        a, changed = _a_keys(rel)
+        b = P.detect_b(_plain_docs(rel))
+        assert a == want, (site, "A", sorted(a))
+        # a channel's miss is reported, not hidden
+        print("  %s: A-only (A not B): %s; B-only (B not A): %s" % (site, sorted(a - b), sorted(b - a)))
+
+
+def test_q_b_the_structural_detector_alone_catches_the_unread_set():
+    for site, rel, want in (("live", CHART.LIVE, LIVE_UNREAD), ("test", CHART.TEST, TEST_UNREAD)):
+        b = P.detect_b(_plain_docs(rel))
+        assert b == want, (site, "B", sorted(b))
+
+
+@contextlib.contextmanager
+def scratch_chart(env_name, value_expr):
+    """A copy of the chart with one extra inline env entry on the ui Deployment."""
+    saved = CHART._CHART
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = os.path.join(tmp, "goat-yard-archive")
+        shutil.copytree(saved, dst)
+        with open(os.path.join(dst, "values.yaml"), "a", encoding="utf-8") as f:
+            f.write('\nfoo:\n  password: ""\n  conf: ""\n')
+        t = os.path.join(dst, "templates", "frontend-deployment.yaml")
+        text = open(t, encoding="utf-8").read()
+        anchor = "          imagePullPolicy: {{ .Values.ui.image.pullPolicy }}\n"
+        assert text.count(anchor) == 1
+        text = text.replace(anchor, anchor + "          env:\n            - name: %s\n              value: {{ %s | quote }}\n"
+                            % (env_name, value_expr))
+        open(t, "w", encoding="utf-8").write(text)
+        CHART._CHART = dst
+        try:
+            yield
+        finally:
+            CHART._CHART = saved
+
+
+UI = "Deployment/gya-frontend-ui"
+
+
+def _ui_caught():
+    a, _ = _a_keys(CHART.LIVE)
+    b = P.detect_b(_plain_docs(CHART.LIVE))
+    return UI in a, UI in b
+
+
+def test_r_chart_mutations_split_the_two_detectors():
+    assert _ui_caught() == (False, False), "the ui Deployment is unread before any mutation"
+    with scratch_chart("FOO_CONF", ".Values.foo.password"):
+        assert _ui_caught() == (True, False), "(i) a credential-valued leaf under a plain env name"
+    with scratch_chart("X_TOKEN", ".Values.foo.conf"):
+        assert _ui_caught() == (False, True), "(ii) a credential env name fed by a plain leaf"
+    with scratch_chart("X_TOKEN", ".Values.foo.password"):
+        assert _ui_caught() == (True, True), "(iii) both"
+    assert _ui_caught() == (False, False)
+
+
+def test_s_no_sentinel_text_reaches_stdout_or_stderr():
+    hit, _ = P.detect_a(CHART, CHART.LIVE)
+    assert hit, "the probe cannot see: no sentinel reached any object"
+    code, out, err = offline()
+    assert P.SENTINEL_PREFIX not in out + err, "a sentinel was printed"
+    assert "detector A+B" in out
+
+
+if __name__ == "__main__":
+    if yaml is None:
+        print("PRECONDITION: PyYAML is not importable; nothing was checked")
+        sys.exit(2)
+    p = subprocess.run(["helm", "version", "--short"], capture_output=True, text=True)
+    if p.returncode != 0:
+        print("PRECONDITION: helm is not on PATH; nothing was checked")
+        sys.exit(2)
+    EXPECTED_TEST_COUNT = 20
+    tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
+    if len(tests) != EXPECTED_TEST_COUNT:
+        print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
+              % (EXPECTED_TEST_COUNT, len(tests)))
+        sys.exit(1)
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print("  ok    %s" % name)
+        except KeyboardInterrupt:
+            raise
+        except BaseException:
+            failed += 1
+            print("  FAIL  %s" % name)
+            traceback.print_exc()
+    print("")
+    print("%d/%d passed" % (len(tests) - failed, len(tests)))
+    sys.exit(1 if failed else 0)
