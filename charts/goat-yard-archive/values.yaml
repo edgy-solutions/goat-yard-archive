@@ -267,6 +267,15 @@ litellm:
   # configured AND the API sends it. Turning it off by itself stops the pod
   # from starting.
   permitWeakOrUnsetMasterKey: true
+  # Two copies, one in each power group and never on one node (required pod
+  # anti-affinity on power-group and on the hostname), replaced one at a time,
+  # with a PodDisruptionBudget of one. LiteLLM here keeps no database and no state
+  # between requests, so two copies behind the one Service are safe. With 1,
+  # no anti-affinity and no budget are rendered.
+  replicas: 2
+  # Seconds before a pod on an unreachable or not-ready node is evicted and
+  # replaced (Kubernetes' default is 300).
+  nodeLossTolerationSeconds: 30
   # A plain string entry is round-robin, as before. A map entry
   # {url: ..., order: N} sets a priority: the proxy sends every request to the
   # lowest order that is not cooled down, and on failure moves to the next
