@@ -101,6 +101,23 @@ N-5. A handler for a builtin exception class that main.py does not rebind (`Valu
 N-6. STATED, widened: code in the block can reach the child's frames (a `with` whose `__exit__` receives a traceback:
 `tb.tb_frame.f_back`), and so the nonce, the fd and `os`, without naming any register object. Code written to attack
 this file can forge a result through frames as well as through a stand-in's `__globals__`.
+
+Cold review of 62e2509 (round 13; same direction rule):
+F-1. Round 12 counted a bare NAME `setattr`, but the same code swap spelled another way still passed F8: `from builtins
+import setattr as _sa`, `builtins.setattr` not called, `getattr(builtins, 'setattr')`, `object.__setattr__(h,
+'__code__', ...)` and `h.__setattr__(...)`. Each put the old handler's code back. Rather than add these one by one,
+every read def is now unsure (exit 2) when main.py has ANY of the following:
+- an attribute of a dynamic name (`x.setattr`, `x.eval`), called or not;
+- an attribute that reaches a function's or module's inside: `__setattr__`, `__delattr__`, `__getattribute__`,
+  `__code__`, `__dict__`, `__globals__`, `__builtins__`, `__closure__`, `__defaults__`, `__kwdefaults__`;
+- an import of the `builtins` module, or an import of a dynamic name (`from M import setattr`);
+- the names `__builtins__` or `__import__`;
+- a string equal to a dynamic name, to one of those attribute names, or to "builtins" (a getattr or import route).
+STATED: a name built at run time from pieces (`"set" + "attr"`) is code written to attack this file, and is not seen.
+F-2. An edit of the builtins module (`builtins.ValueError = 429`, `__builtins__.ValueError = 429`,
+`sys.modules['builtins']...`) is closed by F-1's rule: each needs `builtins` as a name, a string or an import.
+F-3. A dotted class registration whose root is bound only by plain imports (`import starlette.exceptions` and `import
+starlette.status`, both binding `starlette`) is accepted; before, the second import made it exit 2.
 """
 import ast
 import os
@@ -354,7 +371,7 @@ def _unread_routes(tree):
     RateLimitExceeded bound any way but one plain `from M import RateLimitExceeded`, and a first argument that is not
     one of the allowed shapes (round 12, cold review of a9b43cd, I-2, N-5): the class, an int literal other than 429
     (ignored: N-2), a class-shaped name bound exactly once by a plain `from M import Name`, a builtin exception class
-    main.py never binds, or `module.sub.Class` whose root is bound exactly once by a plain `import`."""
+    main.py never binds, or `module.sub.Class` whose root is bound only by plain `import` statements (round 13)."""
     binds, found = _all_bindings(tree), []
     counted = {}   # id(func Attribute node) -> first-argument node (or None) of a counted form
 
@@ -420,8 +437,9 @@ def _unread_routes(tree):
             while isinstance(root, ast.Attribute):
                 parts.insert(0, root.attr)
                 root = root.value
-            if not (isinstance(root, ast.Name) and binds.get(root.id) == ["import"]):
-                add("a registration whose first argument %s has a root not bound exactly once by a plain `import`"
+            # round 13 (cold review of 62e2509, F-3): `import a.b` and `import a.c` both bind `a` to package a
+            if not (isinstance(root, ast.Name) and binds.get(root.id) and set(binds[root.id]) == {"import"}):
+                add("a registration whose first argument %s has a root not bound only by plain `import` statements"
                     % ast.unparse(first), node)
             elif not (_CLASS_SHAPED.fullmatch(parts[-1]) and all(_MODULE_SHAPED.fullmatch(x) for x in parts[:-1])):
                 add("a registration whose first argument %s is not shaped module.Class; it may be a status code such "
@@ -1247,10 +1265,17 @@ fn = ast.Module(body=FNS, type_ignores=[])
 # setattr; _sa(h, "__code__", old.__code__)` passed F8 before); a METHOD of the same name (`r.eval(...)`) also counts,
 # and is named with a leading dot: this reads names, not what they are bound to (exit 2, the safe direction).
 _DYNAMIC_CALLS = ("globals", "vars", "setattr", "exec", "eval")
+# Round 13 (cold review of 62e2509, F-1, F-2): the routes to the same swap that do not name one of the five.
+_DUNDER_ROUTES = ("__setattr__", "__delattr__", "__getattribute__", "__code__", "__dict__", "__globals__",
+                  "__builtins__", "__closure__", "__defaults__", "__kwdefaults__")
+_DYNAMIC_NAMES = ("__builtins__", "__import__")
+_DYNAMIC_STRINGS = frozenset(_DYNAMIC_CALLS + _DUNDER_ROUTES + ("builtins",))
 
 
 def _dynamic_scan(tree):
-    """(names stored to / deleted / setattr'd, list of dynamic-call names found) in main.py's whole tree."""
+    """(names stored to / deleted / setattr'd, list of dynamic routes found) in main.py's whole tree. A dynamic route
+    is a dynamic name, an attribute of one or of a function's or module's inside, an import of builtins or of a
+    dynamic name, or a string naming one of those (round 13)."""
     touched, dyn = set(), []
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)):
@@ -1261,11 +1286,23 @@ def _dynamic_scan(tree):
                 touched.add(root.id)
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Del):
             touched.add(n.id)
-        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in _DYNAMIC_CALLS:
-            dyn.append(n.id)   # a call or a bare reference (round 12, N-4)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in _DYNAMIC_CALLS + _DYNAMIC_NAMES:
+            dyn.append(n.id)   # a call or a bare reference (round 12, N-4; round 13: __builtins__, __import__)
+        if isinstance(n, ast.Attribute) and n.attr in _DYNAMIC_CALLS + _DUNDER_ROUTES:
+            dyn.append("." + n.attr)   # called or not, any context (round 12, N-4; round 13, F-1)
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.split(".")[0] == "builtins":
+                    dyn.append("import builtins")   # round 13, F-1, F-2
+        if isinstance(n, ast.ImportFrom):
+            if (n.module or "").split(".")[0] == "builtins":
+                dyn.append("from builtins import")   # round 13, F-1
+            for a in n.names:
+                if a.name in _DYNAMIC_CALLS + _DYNAMIC_NAMES:
+                    dyn.append("an import of " + a.name)   # round 13, F-1
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in _DYNAMIC_STRINGS:
+            dyn.append("the string %r" % n.value)   # a getattr or import route (round 13, F-1, F-2)
         if isinstance(n, ast.Call):
-            if isinstance(n.func, ast.Attribute) and n.func.attr in _DYNAMIC_CALLS:
-                dyn.append("." + n.func.attr)   # a method of that name: named as one (round 12, N-4)
             if isinstance(n.func, ast.Name) and n.func.id == "setattr" and n.args and isinstance(n.args[0], ast.Name):
                 touched.add(n.args[0].id)
     return touched, dyn
@@ -1540,7 +1577,7 @@ check("F8: the 429 text varies with who was limited or the configured limit, or 
       "'signing in' and 'ten inquiries' to everyone",
       _F8_OK,
       ("read by a def that may not be what runs (rebound, decorated, stored to, deleted, or bound in the handler%s): %s; "
-       % ("; main.py uses %s (this file reads names, not what they are bound to; a leading dot is a method), so "
+       % ("; main.py uses %s (this file reads names, not what they are bound to; a leading dot is an attribute), so "
           "a fix that uses one exits 2" % "/".join(sorted(set(_DYN))) if _DYN else "",
           ", ".join(_DEFS_UNSURE)) if _DEFS_UNSURE else "")
       + ("" if text_read or _F8_OK else "the 429 text could not be read here; ")
