@@ -62,7 +62,7 @@ Used the system Python: no (uv venv python and node only). Deleted anything: no.
 | 1 should-fix: false fail on a fix in get_verse_text | Taken. The check now goes through `get_verse_text`, the function behind the hover, with a made-up verse map. Mutant: the same space-insert in get_verse_text exits 0. A fix on the page would still leave the check red; the file now says so. |
 | 2 should-fix: partial fixes pass | Taken. 14 cases: the 8 non-"2Chron." census forms word for word (comma after the book, "i.21", a verse list, trailing periods), except "2Tim, i. 19.", given as chapter ii because 2 Timothy 1 has 18 verses; and 1Sam., 1Kgs., 1John, (comma), 3John, 1Pet., 1Thess. Mutants: four glued BOOK_MAP keys, dot-only space-insert, Samuel only, digit dropped each exit 1. A fix that hard-codes all 14 strings would still pass; no example-based check can rule that out. |
 | 3 note: book-code PRE is weak | Replaced. The PREs are now: the page's pattern (read from TextWithVerses.tsx) underlines every reference whole; every spaced form finds its verse through get_verse_text; an unknown reference answers 404; BOOK_MAP holds the spaced keys. The key format ("2SA 11:27") is the one bible_api's own comment names for kjv_fast_lookup.json; the real index is not read here. |
-| 4 note: 7,067 does not reproduce | Taken. Recounted by Lane A1 with the page's pattern read from source: OCR 5,894 (12 glued), vision plain 7,076 (0 glued), vision _normalized 7,161 (0 glued). The file and the read-through now say 7,076, and the read-through names the earlier figure as wrong. |
+| 4 note: 7,067 does not reproduce | First taken wrongly; corrected after cold review CF (see below). 7,067 is right for the files ingest reads. |
 | 5 should-fix: comment overstates | Taken. The comment now says the 12 glued hits are in the OCR markdown, the reader's text has none in volumes 1 and 7, and a visitor meets the fault only through a model-written answer, whose rate is not measured. |
 | 6 note: audit hook incomplete | Taken. The hook also records socket.bind, socket.gethostbyname, os.system, os.exec, os.posix_spawn, os.spawn and os.fork, and any event now exits 2. unshare -rn stays the real guarantee. |
 | 7 note: hard-coded counts | Kept on purpose. A wrong count exits 2, which is the intent: a case added without updating the counts is not judged. |
@@ -72,4 +72,17 @@ Checks on the changed file, run by Lane A1 under `unshare -rn` on scratch copies
 - The rehearsal's bible_api and page (9c20456): exit 1, 4 PREs pass.
 - 11 mutants, all as intended. Exit 0: fix in normalize_reference; fix in get_verse_text. Exit 1: base; four BOOK_MAP keys; dot-only; digit dropped; Samuel only. Exit 2: a spaced key removed; a page pattern that needs the space; the pattern renamed; an unknown reference found.
 
-The changes made after CE have not had a cold review of their own yet. They go into the next joint cold review.
+The changes made after CE were cold-reviewed jointly with the F19 changes, as cold review CF (2026-12-23).
+
+## After cold review CF (Lane A1)
+
+| CF Part A item | Disposition |
+|---|---|
+| 1 should-fix: the vision count is wrong | Taken. Recounted by Lane A1 with the page's pattern as on release-0.4.0, file names matched whole: `pageN_imageN_normalized.md` 1,704 files, 7,067 underlines; plain `pageN_imageN.md` 1,726 files, 7,076; a loose `_normalized.md` suffix 1,744 files, 7,161 (it also takes 40 re-normalized copies). Ingest reads the normalized file first (pipeline/scripts/ingest.py:186-200), so 7,067 is the reader's figure, and the first figure was right. The disposition of item 4 above called it wrong; that was a mistake. The test comment and the read-through now say 7,067 and state the rule. With the rehearsal's pattern at 9c20456 the same three rules give 7,189, 7,198 and 7,278. Glued is 0 in every count. |
+| 2 note: a glued-only BOOK_MAP rekey exits 2 | Taken: the PRE "BOOK_MAP holds the spaced keys" is dropped (EXPECTED_PRES 4 to 3). The PRE that every spaced form finds its verse through get_verse_text already proves what it stood for. A correct fix that re-keys the table is now judged. |
+| 3 note: "2Tim, i. 19." still 404s after a fix | Stated in the test comment and the read-through: the census form names a verse that does not exist. |
+| 4 note: a page-side fix exits 1 | Already declared; unchanged. |
+
+Code change after CF: one PRE removed and the PRE count lowered. It goes to the next cold review.
+
+Checks after CF, run by Lane A1 under `unshare -rn` on scratch copies: branch exit 1, 3 PREs pass; the rehearsal's bible_api and page (9c20456) exit 1, 3 PREs pass; 12 mutants, all as intended. Exit 0: fix in normalize_reference; fix in get_verse_text; BOOK_MAP re-keyed to glued keys only with the lookup joined without spaces (CF's mY, which exited 2 before). Exit 1: base; four BOOK_MAP keys; dot-only; digit dropped; Samuel only. Exit 2: a spaced key removed (now caught by the spaced-form control); a page pattern that needs the space; the pattern renamed; an unknown reference found.

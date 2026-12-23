@@ -18,9 +18,10 @@
 # space is needed). The hover sends the underlined text to /api/verse/{ref}, that is get_verse_text, and shows
 # "Verse text not found": normalize_reference makes the book key "2sam", BOOK_MAP has only the spaced keys
 # ("2 sam"), the lookup key becomes "2SAM 11:27", and get_verse_text answers 404.
-# Reach, counted with the page's pattern over the markdown of volumes 1 and 7: 12 of the 5,894 underlines in the
-# OCR markdown are glued (8 without "2Chron."), and 0 of the 7,076 in the vision-model markdown (0 of 7,161 in its
-# _normalized files). The reader's text is cut from the vision-model markdown, so in these two volumes a visitor
+# Reach, counted with the page's pattern as on release-0.4.0 over the markdown of volumes 1 and 7: 12 of the 5,894
+# underlines in the OCR markdown are glued (8 without "2Chron."), and 0 of the 7,067 in the vision-model files that
+# ingest reads (pageN_imageN_normalized.md, preferred over pageN_imageN.md; 0 of 7,076 in the plain files). The
+# reader's text is cut from the vision-model markdown, so in these two volumes a visitor
 # meets the fault only if a model-written answer prints the glued form. How often an answer does that is NOT
 # measured. Found by cold reviews BQ-1, BR-2 and BS-3 of the fix PRs for F13, F14 and F15.
 #
@@ -39,13 +40,15 @@ import traceback
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 EXPECTED_CHECKS = 1
-EXPECTED_PRES = 4
+EXPECTED_PRES = 3
 results = {"pre": [], "check": []}
 events = []
 
 # (glued reference, spaced control, the keys a working lookup gives). The first eight are the glued underlines of
 # the OCR census without "2Chron.", word for word, except "2Tim, i. 19." (volume 7, page 99), whose chapter is
-# given as ii here: 2 Timothy 1 has 18 verses. The last six are 1- and 3-prefixed books not in the census.
+# given as ii here: 2 Timothy 1 has 18 verses. The census form itself still answers 404 after a fix, because it
+# names a verse that does not exist; this check does not cover it. The last six are 1- and 3-prefixed books not
+# in the census.
 CASES = [
     ("2Cor. xiii. 4.", "2 Cor. xiii. 4.", ["2CO 13:4"]),
     ("2Cor. x. 3, 4.", "2 Cor. x. 3, 4.", ["2CO 10:3", "2CO 10:4"]),
@@ -142,10 +145,8 @@ def main(workdir):
     pre("F20 control: every spaced reference finds its verse through get_verse_text", not wrong, "; ".join(wrong))
     got = lookup(bible_api, MISS)
     pre("F20 control: a reference no map knows answers 404", got == ("http", 404), got)
-    # The ten books of CASES are in the shipped BOOK_MAP under their spaced keys (the glued keys are absent today).
-    spaced_keys = ["2 cor", "2 sam", "1 cor", "2 tim", "1 sam", "1 kgs", "1 john", "3 john", "1 pet", "1 thess"]
-    pre("F20 control: BOOK_MAP holds the spaced keys", all(k in bible_api.BOOK_MAP for k in spaced_keys),
-        [k for k in spaced_keys if k not in bible_api.BOOK_MAP])
+    # No PRE on BOOK_MAP keys: the control above already proves the spaced forms work, and a correct fix may
+    # re-key the table (cold review CF, A2).
 
     bad = []
     for glued, spaced, _keys in CASES:
