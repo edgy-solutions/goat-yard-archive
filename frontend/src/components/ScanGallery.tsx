@@ -51,8 +51,14 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
             return;
         }
 
-        const sourceW = (originalDims ? originalDims.w : img.naturalWidth) || 2500;
+        // Box positions are in the pixels of the page picture as extracted.  Those pictures are 5400 high in every
+        // volume, but their width differs by volume (3360, 3424 or 3584) and, in volume 4, by page.  The picture
+        // served keeps that shape, so the width in box pixels follows from its own: a fixed width per volume put
+        // the boxes off the words on every volume whose pages are not that width.
         const sourceH = (originalDims ? originalDims.h : img.naturalHeight) || 3800;
+        const sourceW = (img.naturalWidth && img.naturalHeight)
+            ? img.naturalWidth * sourceH / img.naturalHeight
+            : ((originalDims ? originalDims.w : 0) || 2500);
 
         const scaleX = img.clientWidth / sourceW;
         const scaleY = img.clientHeight / sourceH;
