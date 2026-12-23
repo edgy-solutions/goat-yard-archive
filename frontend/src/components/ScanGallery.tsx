@@ -269,7 +269,9 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
                 if (!img) return;
 
                 const pageTop = element.offsetTop;
-                const sourceH = (originalDims ? originalDims.h : 3800); // fallback
+                // The image's own height, as the page's canvas uses; every
+                // scan measured is 5400 high, so that is the fallback.
+                const sourceH = (originalDims ? originalDims.h : img.naturalHeight) || 5400;
                 const scaleY = img.clientHeight / sourceH;
 
                 p.boxes.forEach(box => {
