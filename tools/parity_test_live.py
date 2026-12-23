@@ -1,8 +1,12 @@
 """What this tool gives up (accepted, ruling 20261222e):
 1. A changed value outside the field list is not seen. Only a field that was added or removed is seen.
+   Structure keeps every field path except .metadata other than labels and annotations, and .status;
+   annotation keys are read as names only, like labels.
 2. kubectl, the process, receives each whole object in memory on this machine. Only the template's fields
    leave it, and nothing else is printed or written.
-Also: a list item's merge key (an env name, a port) is shown. The field list is tools/PARITY_FIELD_LIST.md.
+Also: a list item's merge key (an env name, a container name, a port/protocol, a mount path) is shown;
+a list item keyed by anything else, and a set member, is named by a per-run digest.
+The field list is tools/PARITY_FIELD_LIST.md.
 
 Read-only parity check: is the running gya-test level with running live?
 
@@ -39,6 +43,8 @@ import argparse
 import datetime
 import importlib.util
 import json
+import hashlib
+import hmac
 import os
 import re
 import subprocess
@@ -63,8 +69,11 @@ SERVER_CREATED = {"ConfigMap/kube-root-ca.crt"}
 
 UNREAD_REASON = "not read, by design. N: the tunnel; R: the role does not name it"
 
-# Structure paths are kept under these prefixes, minus DROP_PATHS.
-KEEP_PREFIXES = (".spec", ".data", ".binaryData", ".metadata.labels")
+# Structure rule: every field path is kept (key names only, never values), except
+# (a) a path under .metadata that is not under one of these two prefixes,
+# (b) a path under .status, and (c) DROP_PATHS.
+# Annotation keys are read as structure only, exactly like labels.
+META_KEPT = (".metadata.labels", ".metadata.annotations")
 
 # Every entry is set or rewritten by the API server or a controller, not by
 # the chart, so it differs between two healthy sites.
@@ -79,6 +88,10 @@ DROP_PATHS = (
     ".spec.internalTrafficPolicy",                  # defaulted by the API server
     ".spec.sessionAffinity",                        # defaulted by the API server
 )
+
+# Per-run salt for the digest that names a list member or an unlisted merge key. Made once at
+# import; never printed, written or logged.
+RUN_SALT = os.urandom(32)
 
 KUBECTL_TIMEOUT = 60  # seconds; a hung kubectl is a fault (exit 2), not a pass
 
@@ -484,10 +497,12 @@ def parse_values(group, text, where):
         shape, path, value, names = got[:4]
         rule = got[4] if len(got) > 4 else FIELD_TABLE[group][shape]
         if path in vals:
-            raise bad
+            raise ReadFault("%s: the object repeats one listed field (a duplicate env name or port); "
+                            "not compared" % where)
         if any(n and not NAME_RE.fullmatch(n) for n in names):
-            withheld.append((path, "NAME"))
-        broken = None if rule_ok(rule, value) else rule
+            broken = "NAME"  # the value is withheld too, and counted once
+        else:
+            broken = None if rule_ok(rule, value) else rule
         if broken:
             withheld.append((path, broken))
         vals[path] = (value, broken)
@@ -496,6 +511,12 @@ def parse_values(group, text, where):
 
 # --------------------------------------------------------------------------
 # reading: the structure call (managedFields -> field paths, no values)
+
+def _digest(obj):
+    """12 hex digits of HMAC-SHA256 over the object's canonical JSON, keyed with RUN_SALT."""
+    blob = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hmac.new(RUN_SALT, blob, hashlib.sha256).hexdigest()[:12]
+
 
 def _merge_key(obj):
     if not isinstance(obj, dict) or not obj:
@@ -509,7 +530,7 @@ def _merge_key(obj):
     elif "devicePath" in obj:
         parts = [obj["devicePath"]]
     else:
-        parts = [obj[k] for k in sorted(obj)]
+        return "[(member %s)]" % _digest(obj)
     return "[%s]" % "/".join(str(p) for p in parts if p is not None)
 
 
@@ -522,7 +543,11 @@ def _step(key):
     if kind == "k":
         return _merge_key(json.loads(rest))
     if kind == "v":
-        return "[(member)]"  # never the member's text
+        try:
+            member = json.loads(rest)
+        except ValueError:
+            member = rest
+        return "[(member %s)]" % _digest(member)  # never the member's text
     if kind == "i" and rest.isdigit():
         return "[%s]" % rest
     raise ValueError
@@ -546,12 +571,21 @@ def _dropped(path):
     return False
 
 
+def _under(path, prefix):
+    return path == prefix or path.startswith((prefix + ".", prefix + "["))
+
+
 def _kept(path):
-    return any(path == k or path.startswith((k + ".", k + "[")) for k in KEEP_PREFIXES) and not _dropped(path)
+    if _under(path, ".status") or _dropped(path):
+        return False
+    if _under(path, ".metadata") and not any(_under(path, k) for k in META_KEPT):
+        return False
+    return True
 
 
 def struct_paths(mf):
-    """Field paths of everything but the status subresource, under KEEP_PREFIXES, minus DROP_PATHS."""
+    """Field paths of everything but the status subresource, minus .metadata other than labels and
+    annotations, minus DROP_PATHS (see META_KEPT)."""
     out = set()
     for e in mf:
         if e.get("subresource") != "status":
@@ -724,7 +758,7 @@ def _cluster_status(c, diffs):
     return "UNCHECKABLE:%s" % c["id"], set()
 
 
-_PATH_RE = re.compile(r"(?:\.[A-Za-z0-9._/-]{1,128}|\[[A-Za-z0-9._/-]{1,128}\]|\[\(member\)\])+")
+_PATH_RE = re.compile(r"(?:\.[A-Za-z0-9._/-]{1,128}|\[[A-Za-z0-9._/-]{1,128}\]|\[\(member [0-9a-f]{12}\)\])+")
 
 
 def _safe_path(p):

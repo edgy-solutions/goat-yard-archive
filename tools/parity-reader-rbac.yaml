@@ -16,8 +16,8 @@
 # Objects in which a credential sits in plain view are left out on purpose:
 # the tunnel Deployment (token in its args), litellm and the backend Postgres
 # Deployment (inline env values), and both config ConfigMaps. A `get` on any
-# of them would read a credential. The script finds them with two detectors
-# over the render and reports them as UNREAD-BY-DESIGN. The test site is read
+# of them would read a credential. The script reports any object this file does
+# not name as UNREAD-BY-DESIGN (letter R). The test site is read
 # with its own context and needs no entry here.
 #
 # Chris names the identity: replace gya-parity-reader-REPLACE-ME in both
