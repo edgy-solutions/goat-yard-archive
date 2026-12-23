@@ -56,6 +56,7 @@ const look = (s) => s.ev(`(()=>{
     });
     const img = host.querySelector('img');
     return { host: true, note: note ? note.textContent.trim() : null, inked, inkedTotal: inked.reduce((a, b) => a + b, 0),
+             canvases: host.querySelectorAll('canvas').length,
              imgSrc: img ? img.getAttribute('src') : null, imgOk: !!(img && img.complete && img.naturalWidth > 0) };
 })()`);
 
@@ -89,6 +90,9 @@ test('desktop: opening a passage whose page 42 scan fails shows the note with no
         await s.sleep(700);   // past the canvas's 300 ms fade
         v = await look(s);
         assert.equal(v.inkedTotal, 0, `highlight boxes from vol. 7 are still drawn over the "not available" note (${v.inkedTotal} pixels)`);
+        // No highlight layer at all over a failed scan, hidden or not: a hidden canvas still holds vol. 7's boxes, and
+        // the visible-ink check above cannot see it.
+        assert.equal(v.canvases, 0, `a highlight canvas (${v.canvases}) is still kept over the failed vol. 8 scan`);
     } finally {
         await s.close();
     }
