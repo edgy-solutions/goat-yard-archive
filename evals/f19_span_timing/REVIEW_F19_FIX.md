@@ -113,7 +113,32 @@ CD's. The finding (more failures and a slower new arm) is the same in both.
 
 The changes made after CD go into the next joint cold review with the other 0.4.0 changes, before the B4 run.
 
+## Cold review CF (on 7129b87, the changes made after CD; review in `cold_review_CF.md`, Part B)
+
+CF found no blocker. It reran all 15 cases with the expected exit codes and a leak count of 0, and reproduced the
+2,247 figure on the 5fe0804 script.
+
+| # | finding | disposition |
+|---|---|---|
+| B1 | the leak count has no positive control and looks for one literal (host:port) | fixed: the count looks for the bare host and the bare port (with word boundaries) separately, and a positive control, leak_control, gives the count a fixed text holding a URL, a split `('127.0.0.1', 18934)` pair and two numbers that only contain the port: it must give host 2, port 2, and does. Every other case counts 0 and 0. Not done: a case where the script itself leaks through an embedder (CF's suggestion); echo_addr is the nearest, and there the redaction holds |
+| B2 | strings the server sends back (model names, details) are written unredacted to run.json, summary.json and stdout | fixed: run.json, summary.json and the printed summary pass through `redact`, which now also replaces the bare host. New case echo_addr: the fake server puts its address in a model name and a details field; exit 0, count 0 |
+| B3 | a failed `git status` counts as a clean tree; the advice is wrong for a phantom "M" | fixed: a failed status refuses ("the tree's state is unknown"); the dirty refusal names `git update-index --refresh`. Untracked files are still not refused, only recorded by sha256 |
+| B4 | an empty address from the guard would make `redact` insert its label between every character | fixed: an empty address or hostname refuses (new case empty_guard, exit 2) |
+| B5 | a cap hit during key initialisation is reported as "did not all load" | fixed: the abort names the cap (new case cap_in_init, exit 2, "over the lock's max_embed_calls (3)") |
+| B6 | `times_note` is printed on clean runs | fixed: printed only when a run is degraded |
+| B7 | "Does NOT solve" should say what the redaction covers | added below |
+
+Harness after CF: 19 cases. The ones that should refuse do, exit 2 for the right reason: uncommitted, wrong_old,
+no_witness, dirty, empty_guard, no_server, cap, slow_canary, drop_digest, tags_500, canary_500, cap_in_canary,
+cap_in_init and change_version. ok and echo_addr exit 0, and ok_backlog5 and fail_embeds exit 1. leak_control is
+the positive control. The changes made after CF go to one more cold review before the B4 run.
+
 ## Does NOT solve
+
+- **What the redaction covers.** The address is replaced where it appears whole: the base URL, host:port and the
+  bare host. A form that splits or re-encodes it (an IPv6 form, a different case, a percent-encoded host) is not
+  replaced. The bare port is not replaced, since it would also hit counts and times. The harness counts host and
+  port separately, so a split form in the fake server's own address would show.
 
 - **The burst.** A question of 24 words now sends up to 46 embedding requests at once (39 for the longest
   question in the lock). A server or proxy that refuses or times out under that burst turns a span call that used

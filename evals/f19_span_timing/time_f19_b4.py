@@ -8,7 +8,8 @@ What it does, in order:
     at the lock's base commit, --new is that file at HEAD, and a device witness is given that holds the lock's
     strings. The witness is pasted by Chris and only checked for those strings (self-attested).
  2. Gets B4's address through the repository's endpoint guard (by id, never by address). The address is not
-    written to the record; the id is.
+    written to the record; the id is. Everything written or printed, including strings the server sends back
+    (model names, details), passes through redact(), which replaces the base URL, host:port and the bare host.
  3. Records the server version, the model digest and details, and the loaded models (start).
  4. A canary embed (a fixed text with a nonce) must reach the lock's rate floor, or the run aborts.
  5. Embeds the five thesaurus keys once; both versions use the same key vectors.
@@ -40,6 +41,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.parse
 import uuid
 
 import httpx
@@ -96,10 +98,14 @@ def check_code(root: str, base: str, old_path: str, new_path: str) -> dict:
         refuse("--old is not %s at the lock's base commit %s" % (target, base))
     if head_blob is None or new_blob != head_blob:
         refuse("--new is not %s as committed at HEAD" % target)
-    status = git(root, "status", "--porcelain", "--untracked-files=no") or ""
+    status = git(root, "status", "--porcelain", "--untracked-files=no")
+    if status is None:
+        # CF-B3: a failed status is not a clean tree.
+        refuse("git status failed; the tree's state is unknown")
     if status.strip():
         # CD-4: a run over changed tracked files would not be the committed code (git_head over a dirty tree).
-        refuse("tracked files are changed; commit or restore them first: %d path(s)" % len(status.splitlines()))
+        refuse("tracked files are changed; commit or restore them first (if git diff shows no change, run "
+               "git update-index --refresh): %d path(s)" % len(status.splitlines()))
     return {"base_commit": base, "head": git(root, "rev-parse", "HEAD"), "old_blob": old_blob,
             "new_blob": new_blob, "git_dirty": status.splitlines()}
 
@@ -113,9 +119,12 @@ _REDACT: list[tuple[str, str]] = []
 
 
 def redact(text: str) -> str:
-    """Replace B4's base URL and host:port by its id in any text this script writes or prints."""
+    """Replace B4's base URL, host:port and bare host by its id in any text this script writes or prints (CF-B2:
+    the records and the printed summary too, since they hold strings the server sends back). A bare port is left:
+    it would also hit any count or time equal to it, and it does not name the host."""
     for secret, label in _REDACT:
-        text = text.replace(secret, label)
+        if secret:
+            text = text.replace(secret, label)
     return text
 
 
@@ -252,7 +261,7 @@ def summarize(rec: dict, lock: dict, void: list) -> dict:
                       "new_min_max_s": [round(min(p["new"]), 4), round(max(p["new"]), 4)]})
     all_old = sum(sum(p["old"]) for p in per_q.values())
     all_new = sum(sum(p["new"]) for p in per_q.values())
-    return {
+    out = {
         "void": void, "question_slots": len(by),
         "old_vs_new_same": same_on, "old_vs_new_differ": diff_on,
         "old_vs_old_differ": aa_old_diff, "new_vs_new_differ": aa_new_diff,
@@ -264,9 +273,12 @@ def summarize(rec: dict, lock: dict, void: list) -> dict:
         "loaded_changed": rec["start"]["loaded"] != rec["end"]["loaded"],
         "witness_kind": "pasted by Chris for this session; checked only for the lock's strings (self-attested)",
         "scope": "B4 directly, not the LiteLLM proxy or E/F; the saving is what B4's own parallelism gives",
-        "times_note": "times include any degraded run; a run with degraded_runs > 0 exits 1 and its times are not a "
-                      "measured saving",
     }
+    if degraded["old"] or degraded["new"]:
+        # CF-B6: only when it applies.
+        out["times_note"] = ("times include the degraded runs; this run exits 1 and its times are not a measured "
+                             "saving")
+    return out
 
 
 async def main() -> int:
@@ -288,7 +300,11 @@ async def main() -> int:
     base = guard.endpoint_for_id(lock["endpoint_id"])
     label = "<%s>" % lock["endpoint_id"]
     host = base.split("://", 1)[-1].rstrip("/")
-    _REDACT.extend([(base.rstrip("/"), label), (host, label)])
+    hostname = urllib.parse.urlsplit(base).hostname or ""
+    if not host or not hostname:
+        # CF-B4: an empty address would make redact() useless.
+        refuse("the guard gave no usable address for %s" % lock["endpoint_id"])
+    _REDACT.extend([(base.rstrip("/"), label), (host, label), (hostname, label)])
 
     old = load_module(args.old, "qe_old")
     new = load_module(args.new, "qe_new")
@@ -310,6 +326,9 @@ async def main() -> int:
 
         # The same key vectors for both versions.
         await old.init_vector_thesaurus(b4.embed)
+        if b4.capped:
+            # CF-B5: init_vector_thesaurus swallows CapReached; say so rather than "did not all load".
+            abort(rec, "over the lock's max_embed_calls (%d)" % b4.max_calls)
         keys = {t: list(v) for t, v in old._KEY_EMBEDDINGS.items()}
         if set(keys) != set(old.THEOLOGICAL_THESAURUS):
             abort(rec, "the key embeddings did not all load (%d of %d)" % (len(keys), len(old.THEOLOGICAL_THESAURUS)))
@@ -345,7 +364,7 @@ async def main() -> int:
         rec["total_embed_calls"] = b4.calls
         rec["embed_errors"] = b4.errors
         with open(os.path.join(args.out, "run.json"), "w", encoding="utf-8") as f:
-            json.dump(rec, f, indent=1)
+            f.write(redact(json.dumps(rec, indent=1)))
 
     void = []
     if rec["end"]["version"] != rec["start"]["version"]:
@@ -354,8 +373,8 @@ async def main() -> int:
         void.append("model digest changed")
     summary = summarize(rec, lock, void)
     with open(os.path.join(args.out, "summary.json"), "w", encoding="utf-8") as f:
-        json.dump(summary, f, indent=1)
-    print(json.dumps(summary, indent=1))
+        f.write(redact(json.dumps(summary, indent=1)))
+    print(redact(json.dumps(summary, indent=1)))
     if void:
         return 2
     if summary["old_vs_new_differ"] or summary["degraded_runs"]["old"] or summary["degraded_runs"]["new"]:

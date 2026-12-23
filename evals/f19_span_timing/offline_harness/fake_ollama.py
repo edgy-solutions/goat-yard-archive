@@ -1,6 +1,7 @@
 """A fake Ollama on 127.0.0.1 for an offline run of time_f19_b4.py (inside unshare -rn only).
 
 argv: PORT MODE. MODE: ok | ok_backlog5 | slow_canary | drop_digest | change_version | fail_embeds | tags_500 | canary_500
+      | echo_addr (CF-B2: the address inside a model name and a details field the server returns)
 Embeddings are hash-derived (24 dims), so old and new see the same vector for the same text.
 Each /api/embed sleeps 5 ms (holding the request), so concurrent requests overlap.
 """
@@ -47,9 +48,15 @@ class H(BaseHTTPRequestHandler):
             models = [] if MODE == "drop_digest" else [
                 {"name": "qwen3-embedding:latest", "model": "qwen3-embedding:latest", "digest": "f" * 64,
                  "details": {"parameter_size": "fake"}}]
+            if MODE == "echo_addr":
+                models[0]["details"]["family"] = "via http://127.0.0.1:%d/api" % PORT
             return self.send({"models": models})
         if self.path == "/api/ps":
-            return self.send({"models": [{"name": "qwen3-embedding:latest", "digest": "f" * 64}]})
+            models = [{"name": "qwen3-embedding:latest", "digest": "f" * 64}]
+            if MODE == "echo_addr":
+                models += [{"name": "other@127.0.0.1:%d" % PORT, "digest": "e" * 64},
+                           {"name": "host 127.0.0.1 only", "digest": "d" * 64}]
+            return self.send({"models": models})
         self.send({"error": "no"}, 404)
 
     def do_POST(self):
