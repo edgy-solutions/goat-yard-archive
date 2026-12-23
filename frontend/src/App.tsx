@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import ScanGallery from './components/ScanGallery';
 import Header from './components/Header';
 import { useAuth } from '@clerk/clerk-react';
@@ -441,6 +441,23 @@ function App() {
     // Mobile State
     const [showMobileGallery, setShowMobileGallery] = useState(false);
 
+    // The floating search bar covers the bottom of the left pane. Its height changes with the width (the phone
+    // footer, the wrapped books line) and when the books list arrives, so it is measured, and the content above it
+    // is padded by exactly that much: the passage pane then ends where the bar begins instead of running under it.
+    const [searchBarHeight, setSearchBarHeight] = useState(96);
+    const searchBarObserver = useRef<ResizeObserver | null>(null);
+    const searchBarRef = useCallback((el: HTMLDivElement | null) => {
+        searchBarObserver.current?.disconnect();
+        searchBarObserver.current = null;
+        if (!el) return;
+        const measure = () => setSearchBarHeight(Math.ceil(el.getBoundingClientRect().height));
+        measure();
+        if (typeof ResizeObserver !== 'undefined') {
+            searchBarObserver.current = new ResizeObserver(measure);
+            searchBarObserver.current.observe(el);
+        }
+    }, []);
+
     // Navigation State
     const [view, setView] = useState<'chat' | 'about' | 'contact' | 'privacy' | 'terms'>('chat');
 
@@ -543,8 +560,8 @@ function App() {
                     onOpenContact={() => setView('contact')}
                 />
 
-                {/* Main Content Area - 50/50 split, with padding for search bar */}
-                <div className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 pb-24 flex flex-col">
+                {/* Main Content Area - 50/50 split, padded by the search bar's measured height */}
+                <div className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 flex flex-col" style={{ paddingBottom: searchBarHeight }}>
 
                     {/* Empty State */}
                     {!response && !loading && !error && (
@@ -925,7 +942,7 @@ function App() {
                 </div>
 
                 {/* Floating Search Bar - with gradient fade backdrop */}
-                <div className="absolute bottom-0 left-0 right-0 pointer-events-none z-20">
+                <div ref={searchBarRef} className="absolute bottom-0 left-0 right-0 pointer-events-none z-20">
                     {/* Minimal gradient fade - just enough to blend search bar edge */}
                     <div className="h-4 md:h-6 bg-gradient-to-t from-[#FAF9F5] to-transparent pointer-events-none"></div>
 

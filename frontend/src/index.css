@@ -166,6 +166,5 @@
     flex: 1;
     overflow-y: auto;
     padding: 1.5rem;
-    padding-bottom: 15rem;
-    /* Room for search bar */
+    /* No extra room at the end: the content wrapper is padded by the search bar's measured height (App.tsx). */
 }
