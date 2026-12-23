@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
-import { useUser } from '@clerk/clerk-react';
+import { useUser, useClerk } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
 
 export default function AnalyticsManager() {
     const { user, isSignedIn, isLoaded } = useUser();
+    const { signOut } = useClerk();
     const posthog = usePostHog();
     const [showConsentModal, setShowConsentModal] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [signingOut, setSigningOut] = useState(false);
+    const [signOutFailed, setSignOutFailed] = useState(false);
 
     useEffect(() => {
         // 1. Wait for Clerk to load
@@ -47,6 +50,8 @@ export default function AnalyticsManager() {
 
         // 3. ANONYMOUS STRATEGY (The "Visitor")
         else if (!isSignedIn) {
+            // Signed out (for instance from the consent box): the box has no one to ask.
+            setShowConsentModal(false);
             // Ensure we are NOT tracking anonymous users (as per your compromise)
             if (posthog.has_opted_in_capturing()) {
                 posthog.opt_out_capturing();
@@ -75,6 +80,19 @@ export default function AnalyticsManager() {
         }
     };
 
+    const handleSignOut = async () => {
+        setSigningOut(true);
+        setSignOutFailed(false);
+        try {
+            await signOut();
+            // The effect above closes the box once Clerk reports the visitor signed out.
+        } catch (err) {
+            console.error("Failed to sign out:", err);
+            setSignOutFailed(true);
+            setSigningOut(false);
+        }
+    };
+
     if (!showConsentModal) return null;
 
     // Force Consent Modal
@@ -87,7 +105,7 @@ export default function AnalyticsManager() {
                 <p className="text-[#5D4037] mb-6 leading-relaxed">
                     We have updated our <strong>Terms of Use</strong> and <strong>Privacy Policy</strong> to better protect your data and explain our use of AI.
                     <br /><br />
-                    To continue using Dr. Voluminous, you must acknowledge these updates.
+                    To stay signed in, you must acknowledge these updates. You can also sign out and keep using Dr. Voluminous without an account.
                 </p>
 
                 <div className="flex justify-center gap-4 text-sm mb-8">
@@ -98,11 +116,22 @@ export default function AnalyticsManager() {
 
                 <button
                     onClick={handleAccept}
-                    disabled={submitting}
+                    disabled={submitting || signingOut}
                     className="w-full bg-wood text-gold py-3 rounded font-bold uppercase tracking-wider hover:bg-[#2D1B18] transition-colors disabled:opacity-50 shadow-md"
                 >
                     {submitting ? "Saving..." : "I Agree & Continue"}
                 </button>
+                <button
+                    type="button"
+                    onClick={handleSignOut}
+                    disabled={submitting || signingOut}
+                    className="w-full mt-3 border border-[#8D6E63] text-[#5D4037] py-3 rounded font-bold uppercase tracking-wider hover:text-[#3E2723] hover:border-[#3E2723] transition-colors disabled:opacity-50"
+                >
+                    {signingOut ? "Signing out..." : "Sign out"}
+                </button>
+                {signOutFailed && (
+                    <p role="alert" className="mt-3 text-sm font-bold text-[#3E2723]">Could not sign out. Please try again.</p>
+                )}
             </div>
         </div>
     );

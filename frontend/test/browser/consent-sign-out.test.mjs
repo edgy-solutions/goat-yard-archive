@@ -1,0 +1,208 @@
+// What a visitor saw: a signed-in visitor whose account has no recorded consent got a full-screen "Update to Legal
+// Terms" box with one button, "I Agree & Continue", over the header: no Close, no Decline, no way to sign out, so a
+// visitor who did not agree could only close the tab.  The box must also offer "Sign out", which signs the visitor
+// out and closes the box (the visitor then uses the site signed out), and must say so if signing out fails.
+// Method: the real src/components/AnalyticsManager.tsx is built into a tiny page (test/browser/consent-signout/) with its
+// two imports (@clerk/clerk-react, posthog-js/react) pointed at stubs, and opened in headless Chrome over CDP with
+// no network and no port (the page's files are served from the build through request interception).  Presses are
+// real CDP mouse clicks (desktop) or touches (phone); keys are real CDP key events.
+//   node --test --test-concurrency=1 test/browser/consent-sign-out.test.mjs   (from frontend/; CHROME=<path> if needed)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
+import react from '@vitejs/plugin-react';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.join(here, 'consent-signout');
+const out = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-signout-dist-'));
+// Removed when the process exits normally or on a throw.  A process killed by a signal skips exit hooks and can
+// still leave it in the temp folder.
+process.on('exit', () => fs.rmSync(out, { recursive: true, force: true }));
+await build({
+    root, configFile: false, logLevel: 'error', plugins: [react()],
+    resolve: { alias: {
+        '@clerk/clerk-react': path.join(root, 'clerk-stub.js'),
+        'posthog-js/react': path.join(root, 'posthog-stub.js'),
+    } },
+    build: { outDir: out, emptyOutDir: true, minify: false },
+});
+
+const SITE = 'http://site.test';
+const CHROME = process.env.CHROME || '/usr/bin/google-chrome';
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const PHONE = { width: 390, height: 844, mobile: true };
+const DESKTOP = { width: 1366, height: 900, mobile: false };
+
+async function openPage({ size, query = '' }) {
+    if (!fs.existsSync(CHROME)) throw new Error(`no Chrome at ${CHROME}: set CHROME`);
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-signout-chrome-'));
+    const ch = spawn(CHROME, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+        '--disable-background-networking', '--user-data-dir=' + path.join(work, 'prof'), '--remote-debugging-pipe', 'about:blank'],
+        { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    let buf = '', id = 0;
+    const pend = new Map(), handlers = [], errors = [];
+    ch.stdio[4].on('data', (d) => {
+        buf += d; let i;
+        while ((i = buf.indexOf('\0')) >= 0) {
+            const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+            if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } else handlers.forEach((h) => h(m));
+        }
+    });
+    const raw = (method, params = {}, sessionId) => new Promise((r) => {
+        pend.set(++id, r);
+        ch.stdio[3].write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + '\0');
+    });
+    const tgt = (await raw('Target.createTarget', { url: 'about:blank' })).result.targetId;
+    const sid = (await raw('Target.attachToTarget', { targetId: tgt, flatten: true })).result.sessionId;
+    const send = async (method, params = {}) => {
+        const r = await raw(method, params, sid);
+        if (r.error) throw new Error(`${method}: ${r.error.message}`);
+        return r.result;
+    };
+    handlers.push(async (m) => {
+        if (m.sessionId !== sid) return;
+        if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+        if (m.method !== 'Fetch.requestPaused') return;
+        const { requestId, request } = m.params;
+        const u = new URL(request.url);
+        if (u.origin !== SITE) return send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+        let file = path.join(out, decodeURIComponent(u.pathname));
+        if (!file.startsWith(out) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(out, 'index.html');
+        return send('Fetch.fulfillRequest', {
+            requestId, responseCode: 200, body: fs.readFileSync(file).toString('base64'),
+            responseHeaders: [{ name: 'Content-Type', value: TYPES[path.extname(file)] || 'application/octet-stream' }],
+        });
+    });
+    await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.mobile });
+    if (size.mobile) await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const ev = async (x) => {
+        const r = await send('Runtime.evaluate', { expression: x, returnByValue: true, awaitPromise: true });
+        if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+        return r.result.value;
+    };
+    const loaded = new Promise((r) => handlers.push((m) => { if (m.sessionId === sid && m.method === 'Page.loadEventFired') r(); }));
+    await send('Page.navigate', { url: SITE + '/' + query });
+    await loaded;
+    for (let k = 0; k < 100 && !(await ev('document.getElementById("root").children.length>0')); k++) await sleep(50);
+    const press = async ({ x, y }) => {
+        if (size.mobile) {
+            await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+            await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        } else {
+            await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+            await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+        }
+        await sleep(300);
+    };
+    const key = async (k, code, vk, text) => {
+        await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key: k, code, windowsVirtualKeyCode: vk, ...(text ? { text } : {}) });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk });
+        await sleep(150);
+    };
+    const close = async () => {
+        try { await raw('Browser.close'); } catch { /* already gone */ }
+        await new Promise((r) => { if (ch.exitCode !== null) r(); else { ch.once('exit', r); setTimeout(r, 3000); } });
+        fs.rmSync(work, { recursive: true, force: true });
+    };
+    return { ev, sleep, press, key, close, errors, size };
+}
+
+// Everything the test needs to know about the box, from the page.
+const BOX = `(()=>{const h=[...document.querySelectorAll('h2')].filter(e=>e.textContent.trim()==='Update to Legal Terms');
+  const m=document.querySelector('.fixed.inset-0');
+  const bs=m?[...m.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect();
+    return {text:b.textContent.trim(),disabled:b.disabled,x:r.left+r.width/2,y:r.top+r.height/2,w:r.width,h:r.height,
+      inside:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight}}):[];
+  const a=m?m.querySelector('[role=alert]'):null;
+  return {headings:h.length,boxText:document.body.textContent.includes('Update to Legal Terms'),buttons:bs,
+    alert:a?a.textContent.trim():null,calls:window.__signOutCalls||0,ph:window.__ph||[]}})()`;
+
+async function withPage(size, query, fn) {
+    let s;
+    try {
+        s = await openPage({ size, query });   // inside try: a browser that fails to start still removes the temporary build
+        await fn(s);
+        assert.deepEqual(s.errors, [], 'the page threw errors');
+    } finally {
+        if (s) await s.close();
+    }
+}
+const waitFor = async (s, pred, ms = 3000) => {
+    let st;
+    for (let k = 0; k < ms / 100; k++) { st = await s.ev(BOX); if (pred(st)) return st; await s.sleep(100); }
+    return st;
+};
+const signOutButton = (st) => {
+    const found = st.buttons.filter((b) => b.text === 'Sign out');
+    assert.equal(found.length, 1, `expected exactly one "Sign out" button, found ${found.length} among ${JSON.stringify(st.buttons.map((b) => b.text))}`);
+    return found[0];
+};
+
+for (const [name, size] of [['desktop 1366x900', DESKTOP], ['phone 390x844', PHONE]]) {
+    test(`${name}: the box shows with exactly two buttons, both inside the screen and at least 24x24`, async () => {
+        await withPage(size, '', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            assert.equal(st.headings, 1, 'the "Update to Legal Terms" box did not show exactly once');
+            assert.deepEqual(st.buttons.map((b) => b.text), ['I Agree & Continue', 'Sign out'], 'the box does not have exactly the two buttons');
+            for (const b of st.buttons) {
+                assert.ok(b.inside, `button "${b.text}" is not inside the screen: ${JSON.stringify(b)}`);
+                assert.ok(b.w >= 24 && b.h >= 24, `button "${b.text}" is smaller than 24x24: ${b.w}x${b.h}`);
+            }
+        });
+    });
+
+    test(`${name}: pressing Sign out signs out once, the box closes, tracking is never switched on`, async () => {
+        await withPage(size, '', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const after = await waitFor(s, (x) => !x.boxText);
+            assert.equal(after.calls, 1, `signOut was called ${after.calls} times, expected 1`);
+            assert.equal(after.boxText, false, 'the box is still there after signing out');
+            assert.equal(after.ph.filter((c) => c === 'opt_in' || c === 'identify').length, 0, `tracking was switched on: ${JSON.stringify(after.ph)}`);
+            await s.sleep(500);
+            assert.equal((await s.ev(BOX)).boxText, false, 'the box came back');
+        });
+    });
+
+    test(`${name}: when signing out fails the box says so in an alert, stays, and both buttons work again`, async () => {
+        await withPage(size, '?fail=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const after = await waitFor(s, (x) => x.alert !== null && x.buttons.length === 2 && x.buttons.every((b) => !b.disabled));
+            assert.ok(after.alert && /Could not sign out/.test(after.alert), `no "Could not sign out" alert: ${JSON.stringify(after)}`);
+            assert.equal(after.headings, 1, 'the box did not stay');
+            assert.equal(after.buttons.length, 2, 'the box lost a button');
+            assert.deepEqual(after.buttons.map((b) => b.disabled), [false, false], 'a button is still disabled');
+            assert.equal(after.calls, 1, `signOut was called ${after.calls} times, expected 1`);
+        });
+    });
+
+    test(`${name}: keyboard: Tab reaches Sign out, Enter signs out and the box closes`, async () => {
+        await withPage(size, '', async (s) => {
+            await waitFor(s, (x) => x.headings > 0, 5000);
+            const focused = () => s.ev(`document.activeElement?document.activeElement.textContent.trim():null`);
+            let seen = [], hit = false;
+            for (let k = 0; k < 8 && !hit; k++) {
+                await s.key('Tab', 'Tab', 9);
+                const f = await focused();
+                seen.push(f);
+                hit = f === 'Sign out';
+            }
+            assert.ok(hit, `Tab never reached "Sign out"; focus visited ${JSON.stringify(seen)}`);
+            assert.equal(await s.ev(`document.activeElement.closest('.fixed.inset-0')!==null`), true, 'the focused Sign out is not inside the box');
+            await s.key('Enter', 'Enter', 13, '\r');
+            const after = await waitFor(s, (x) => !x.boxText);
+            assert.equal(after.calls, 1, `signOut was called ${after.calls} times, expected 1`);
+            assert.equal(after.boxText, false, 'the box did not close after Enter');
+        });
+    });
+}
