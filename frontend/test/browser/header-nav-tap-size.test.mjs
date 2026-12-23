@@ -1,8 +1,9 @@
 // What a visitor saw: the header's About and Contact buttons were bare text in a 12 px font with no padding, about
 // 16 px tall, so on a phone a thumb often missed them or hit the wrong one.  They are now at least 24 px tall (the
-// WCAG 2.2 minimum target size), the same height as the Sign In button beside them, and still no taller than the
-// title block, so the header bar does not grow.  Checked on a phone and a desktop.  The keyboard focus ring already
-// showed on main (Chrome's own); its test guards that the fix keeps it.
+// WCAG 2.2 minimum target size) and still no taller than the title block, so a one-row header bar does not grow.
+// Checked on a phone and a desktop.  The keyboard focus ring already showed on main (Chrome's own); its test guards
+// that the fix keeps it.  Not seen here: the Sign In button, because the harness refuses the sign-in script, so
+// nothing below compares the buttons with Sign In or checks the right-hand group's width.
 //   npx vite build --outDir <dist> && DIST=<dist> unshare --user --map-current-user --net node --test --test-concurrency=1 test/browser/header-nav-tap-size.test.mjs   (from frontend/)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,6 +25,19 @@ const done = async (s) => { await s.sleep(500); await s.close(); };
 
 // A colour with alpha 0 draws nothing: Tailwind's focus:outline-none is a 2 px TRANSPARENT outline.
 const visible = (c) => { const m = /rgba?\(([^)]*)\)/.exec(c || ''); if (!m) return c !== 'transparent'; const p = m[1].split(/[ ,\/]+/).filter(Boolean); return p.length < 4 || parseFloat(p[3]) > 0; };
+// A box-shadow string is not a ring by being there: focus:ring-0 leaves "0px 0px 0px 0px" shadows that draw nothing.
+// A shadow draws something only with a visible colour and a blur, a spread or an offset above zero.
+const shadowShows = (sh) => {
+    if (!sh || sh === 'none') return false;
+    const parts = []; let depth = 0, cur = '';
+    for (const ch of sh) { if (ch === '(') depth++; if (ch === ')') depth--; if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch; }
+    parts.push(cur);
+    return parts.some((p) => {
+        const colour = (/(rgba?\([^)]*\))/.exec(p) || [])[1] || 'rgb(0, 0, 0)';
+        const lengths = p.replace(/rgba?\([^)]*\)/, '').match(/-?[\d.]+px/g) || [];
+        return visible(colour) && lengths.some((l) => Math.abs(parseFloat(l)) > 0);
+    });
+};
 
 const tab = async (s) => {
     for (const type of ['rawKeyDown', 'keyUp'])
@@ -62,7 +76,7 @@ for (const [label, size] of [['phone', PHONE], ['desktop', DESKTOP]]) {
             for (const name of NAMES) {
                 const f = seen[name];
                 assert.ok(f, `${label}: Tab never reached "${name}"`);
-                const ring = (f.o !== 'none' && parseFloat(f.ow) > 0 && visible(f.oc)) || (f.sh && f.sh !== 'none');
+                const ring = (f.o !== 'none' && parseFloat(f.ow) > 0 && visible(f.oc)) || shadowShows(f.sh);
                 assert.ok(ring, `${label}: "${name}" shows no focus ring when reached with Tab (${JSON.stringify(f)})`);
             }
         } finally { await done(s); }
