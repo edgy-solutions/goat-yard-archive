@@ -178,9 +178,10 @@ const ENTITY_BANG = '&#33;';
 const ENTITY_SLASH = '&#92;';
 // Inside a code span or block Markdown makes no link, so the link written for a reference or footnote mark would
 // show as its raw text: read it back and show the same reference or footnote mark as outside code, and write back
-// the "!" or backslash that was turned into an entity just before it.
+// the "!" or backslash that was turned into an entity just before it.  The written address is URL-encoded, so it
+// holds no "[": stopping there keeps a long run of unclosed links from being re-read from every start.
 const CODE_LINK = new RegExp(
-    `(${ENTITY_BANG}|${ENTITY_SLASH})?(?:\\[([^\\]\\[]+)\\]\\(${VERSE_HREF}([^)\\s]*)\\)|\\[\\\\\\[(\\d+)\\\\\\]\\]\\(${FOOTNOTE_HREF}(\\d+)\\))`, 'g');
+    `(${ENTITY_BANG}|${ENTITY_SLASH})?(?:\\[([^\\]\\[]+)\\]\\(${VERSE_HREF}([^)\\s\\[]*)\\)|\\[\\\\\\[(\\d+)\\\\\\]\\]\\(${FOOTNOTE_HREF}(\\d+)\\))`, 'g');
 const restoreInCode = (text: string): React.ReactNode[] => {
     const out: React.ReactNode[] = [];
     let last = 0;
@@ -264,12 +265,21 @@ export const TextWithVerses: React.FC<TextWithVersesProps> = ({ text, renderMark
             // The reference pattern can take in the space before it: keep that space outside the link's words,
             // and keep the reference exactly as matched for the verse lookup, as before.
             const lead = match.match(/^\s*/)?.[0] || '';
-            marked += trimmed.slice(last, m.index) + lead;
-            last = (m.index ?? 0) + match.length;
-            const bang = marked.match(/(\\*)!$/);
-            const slashes = marked.match(/\\+$/);
-            if (bang && bang[1].length % 2 === 0) marked = marked.slice(0, -1) + ENTITY_BANG;
-            else if (slashes && slashes[0].length % 2 === 1) marked = marked.slice(0, -1) + ENTITY_SLASH;
+            const start = m.index ?? 0;
+            // Only the text since the previous link is read back, from its end: testing the whole answer so far
+            // with a regex anchored at $ re-read it at every reference.  The previous link ends in ")", so no run
+            // of backslashes reaches back past it.  A space before the reference ends the text with a space, so
+            // nothing is written as an entity then.
+            let gap = trimmed.slice(last, start);
+            last = start + match.length;
+            if (!lead) {
+                const bang = gap.endsWith('!');
+                let slashes = 0;
+                for (let i = gap.length - (bang ? 2 : 1); i >= 0 && gap[i] === '\\'; i--) slashes++;
+                if (bang && slashes % 2 === 0) gap = gap.slice(0, -1) + ENTITY_BANG;
+                else if (!bang && slashes % 2 === 1) gap = gap.slice(0, -1) + ENTITY_SLASH;
+            }
+            marked += gap + lead;
             const fn = match.match(/^\[\^(\d+)\]$/);
             marked += fn
                 ? `[\\[${fn[1]}\\]](${FOOTNOTE_HREF}${fn[1]})`
