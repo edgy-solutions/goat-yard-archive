@@ -43,9 +43,15 @@
     color: #2C241B;
 }
 
+/* The dark wood fill and pale gold words of the two main buttons: Send in "Write to us" and
+   "I Agree & Continue" in the consent box.  .bg-wood was dropped in an earlier clean-up while both
+   buttons still used it, which left them as bronze words with no fill on the cream form. */
+.bg-wood {
+    background-color: #3E2723;
+}
+
 .text-gold {
-    color: #B45309;
-    /* Darker Gold/Bronze for better contrast on cream */
+    color: #FFECB3;
 }
 
 /* ============================================
