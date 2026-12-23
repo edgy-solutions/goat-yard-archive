@@ -7,6 +7,7 @@ export default function AnalyticsManager() {
     const posthog = usePostHog();
     const [showConsentModal, setShowConsentModal] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [saveFailed, setSaveFailed] = useState(false);
 
     useEffect(() => {
         // 1. Wait for Clerk to load
@@ -58,6 +59,7 @@ export default function AnalyticsManager() {
     const handleAccept = async () => {
         if (!user) return;
         setSubmitting(true);
+        setSaveFailed(false);
         try {
             // Update unsafeMetadata to record consent
             await user.update({
@@ -70,6 +72,7 @@ export default function AnalyticsManager() {
             setShowConsentModal(false);
         } catch (err) {
             console.error("Failed to save consent:", err);
+            setSaveFailed(true);
         } finally {
             setSubmitting(false);
         }
@@ -95,6 +98,12 @@ export default function AnalyticsManager() {
                     <span className="text-[#D7CCC8]">|</span>
                     <a href="/?view=privacy" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Privacy Policy</a>
                 </div>
+
+                {saveFailed && (
+                    <p role="alert" className="text-red-800 text-sm mb-4">
+                        Your answer could not be saved. Check your connection and try again.
+                    </p>
+                )}
 
                 <button
                     onClick={handleAccept}
