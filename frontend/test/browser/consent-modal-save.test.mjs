@@ -17,8 +17,9 @@ import react from '@vitejs/plugin-react';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, 'consent');
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-dist-'));
-// Removed when the process exits, however it exits: a failed build, a harness import that throws, a filtered or
-// skipped test, or a browser close() that throws all leave no temporary folder behind.
+// Removed when the process exits normally or on a throw: a failed build, a harness import that throws, a filtered or
+// skipped test, a failed test or a browser close() that throws leave no temporary folder behind.  A process killed
+// by a signal (SIGINT, SIGTERM, a --test-timeout kill) skips exit hooks and can still leave it in the temp folder.
 process.on('exit', () => fs.rmSync(out, { recursive: true, force: true }));
 await build({
     root, configFile: false, logLevel: 'error', plugins: [react()],
