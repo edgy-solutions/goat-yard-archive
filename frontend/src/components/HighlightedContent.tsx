@@ -20,11 +20,15 @@ const HighlightedContent: React.FC<HighlightedContentProps> = ({
     footnotes = []
 }) => {
 
-    // Auto-scroll to highlighted sentence when activeIds changes
+    // Auto-scroll to highlighted sentence when the cited sentence changes
     // Scrolls only within the evidence container, positions near TOP
+    // Keyed on the ids' text, not the array: App passes a new array on every render, so keying on the array
+    // scrolled the pane back to the cited sentence whenever anything drew again (a letter typed in the search
+    // box, the Write to us form opened and closed), undoing the visitor's own scrolling.
+    const firstActiveId = activeIds.length > 0 ? activeIds[0] : '';
     useEffect(() => {
-        if (activeIds.length > 0) {
-            const targetId = activeIds[0].replace(/[\[\]]/g, ''); // Remove brackets if present
+        if (firstActiveId) {
+            const targetId = firstActiveId.replace(/[\[\]]/g, ''); // Remove brackets if present
             const element = document.getElementById(targetId);
             const container = document.getElementById('evidence-scroll-container');
 
@@ -45,7 +49,7 @@ const HighlightedContent: React.FC<HighlightedContentProps> = ({
                 });
             }
         }
-    }, [activeIds]);
+    }, [firstActiveId]);
 
     // Render Lemma (if active) OR just the Verse Ref (for Chapter headers)
     const lemmaNode = (lemma || verseRef) ? (
