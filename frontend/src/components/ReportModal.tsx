@@ -88,11 +88,12 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
 
                 <form onSubmit={handleSubmit} className="p-6 space-y-4">
                     <div>
-                        <label className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">What's wrong?</label>
-                        <div className="grid grid-cols-1 gap-2">
+                        <p id="report-type-question" className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">What's wrong?</p>
+                        <div role="radiogroup" aria-labelledby="report-type-question" className="grid grid-cols-1 gap-2">
                             {types.map(type => (
                                 <label key={type.id} className={`
                                     flex items-center p-3 rounded border cursor-pointer transition-all
+                                    has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[#8D6E63] has-[:focus-visible]:ring-offset-2
                                     ${issueType === type.id
                                         ? 'bg-[#5D4037] text-white border-[#3E2723] shadow-md'
                                         : 'bg-white text-[#5D4037] border-[#D7CCC8] hover:bg-[#D7CCC8]/20'
@@ -104,7 +105,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                                         value={type.id}
                                         checked={issueType === type.id}
                                         onChange={(e) => setIssueType(e.target.value)}
-                                        className="hidden"
+                                        className="sr-only"
                                     />
                                     <span className="text-sm font-serif">{type.label}</span>
                                 </label>
