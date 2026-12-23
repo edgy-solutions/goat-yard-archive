@@ -596,7 +596,10 @@ def _unread_routes(tree):
                     % (ast.unparse(first), _class_root_unsafe(tree, root.id, parts)), node)
         else:
             add("a registration whose first argument (%s) is not a bare class name" % ast.unparse(first), node)
-    return sorted(set(found), key=lambda x: x[1])
+    # Round 19 (Lane A1, from implementer AV's rerun): sorted by line, then text. Sorted by line alone, two
+    # clauses on one line kept the set's order, which follows the per-process string hash, so the reason's
+    # clause order changed between runs (the verdict never did).
+    return sorted(set(found), key=lambda x: (x[1], x[0]))
 
 
 _ROUTES = _unread_routes(ast.parse(MAIN_SRC))
@@ -1622,19 +1625,38 @@ def _returns_429(node):
     return False
 
 
+# Round 18 (cold review of 5e69003, AQ-1, AQ-2): a bare name is read as main.py's module-level string only when no
+# code on this read binds it: not the handler, not a delegate, not a helper open on the read (a local assignment, a
+# parameter, a loop or with target, a nested def, an import, a walrus, `global`). A helper that sets its own
+# `_LIMIT_MSG` to the old text and returns it, beside a module `_LIMIT_MSG` with the new text, read as the new text
+# (a false pass), and the reverse read as the old text (a false fail). Such a name is now unreadable, so F8 cannot
+# judge (exit 2) and the reason names it. Every scope on the read is checked, not only the one that holds the name:
+# this overmatches (exit 2), as the round-17 helper rule does.
+_SHADOWED = set()
+
+
+def _shadowed(name):
+    scopes = list(globals().get("FNS", [])) + [_TOP_FNS[h] for h in globals().get("_HELPERS_OPEN", [])]
+    if any(_binds_name(x, name) for x in scopes):
+        _SHADOWED.add(name)
+        return True
+    return False
+
+
 def _resolve_str(node):
     """The literal string a node holds: a string constant, a name main.py binds to a literal string, or
-    `m.NAME` for a backend module main.py imports. None otherwise."""
+    `m.NAME` for a backend module main.py imports. None otherwise, and None for a name that the code on this read
+    binds too (round 18, AQ-1)."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name) and node.id in globals().get("SUBST", {}):
         return SUBST[node.id]
     if isinstance(node, ast.Name) and isinstance(_MAIN_LITERALS.get(node.id), str):
-        return _MAIN_LITERALS[node.id]
+        return None if _shadowed(node.id) else _MAIN_LITERALS[node.id]
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
         m = _MAIN_LITERALS.get(node.value.id)
         if isinstance(m, (_Module, type(_json))) and isinstance(m.__dict__.get(node.attr), str):
-            return m.__dict__[node.attr]
+            return None if _shadowed(node.value.id) else m.__dict__[node.attr]
     return None
 
 
@@ -1681,8 +1703,15 @@ def _text_of(e, top=False):
             parts = args  # dict(detail="..."), str(...), json.dumps/loads(...) under any name: the text is in the arguments (N-3)
         elif isinstance(e.func, ast.Attribute) and _text_of(e.func.value) is not None:
             parts = [e.func.value] + args  # a method on readable text (`.format`, `.strip`)
-        elif top:
+        elif top and _plain_callee(e.func):
             parts = args  # the response itself: JSONResponse(status_code=429, content={...})
+        elif top:
+            # Round 18 (cold review of 5e69003, AQ-4): `return _limited(429, "new")` read only its arguments, while
+            # `_limited`'s own body put the old text in the response; a method on a call's result
+            # (`_resp(request).init_headers(...)`) did the same. Neither is read now (exit 2).
+            # Round 19 (AU-1 to AU-3): the reason states the allow-list, not only the round-18 cases.
+            return _refuse(_callee_root(e.func), "the 429 response is not built by a response class imported from "
+                           "fastapi or starlette and bound by nothing else, and only such a class's arguments are read")
         else:
             return None  # any other call (a helper outside main.py, `lookup(request)`): unreadable, fails closed (I-4)
     if parts is None:
@@ -1710,9 +1739,52 @@ def _refuse(name, why):
     return None
 
 
-def _binds_name(fn, name):
+# Round 19 (cold review of f482ea4, AU-1 to AU-3): round 18 declined only a callee rooted at a main.py top-level def,
+# so anything else was read as a response class: a JSONResponse subclass defined in main.py whose `__init__` or
+# `render` sends the old text, a staticmethod, a def nested in the handler, a local alias of a main.py function, a
+# function imported from another backend module, and `JSONResponse = _limited` at module level all passed F8 while the
+# visitor got the old text. The rule is now an allow-list: the response is read by its arguments only when its callee
+# is a name, or a dotted path from a name, that main.py binds ONLY by imports from fastapi or starlette (no relative
+# import), whose last part is a class name ending in "Response", and that no code on this read and nothing in main.py
+# binds otherwise. Anything else is declined and named (exit 2). Stated over-match: a correct fix that imports its
+# response class from anywhere else (a backend module that re-exports it) exits 2.
+_RESPONSE_PKGS = ("fastapi", "starlette")
+
+
+def _plain_callee(f):
+    """The response itself is read by its arguments only when its callee is a response class imported from fastapi
+    or starlette and bound by nothing else (round 19, AU-1 to AU-3; replaces round 18's deny-list)."""
+    attrs = []
+    while isinstance(f, ast.Attribute):
+        attrs.append(f.attr)
+        f = f.value
+    if not isinstance(f, ast.Name):
+        return False
+    imps = [(n, a) for n in ast.walk(_REG_TREE) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
+            if (a.asname or a.name.split(".")[0]) == f.id]
+    if not imps:
+        return False
+    for n, a in imps:
+        if isinstance(n, ast.ImportFrom) and (n.level or (n.module or "").split(".")[0] not in _RESPONSE_PKGS):
+            return False
+        if isinstance(n, ast.Import) and a.name.split(".")[0] not in _RESPONSE_PKGS:
+            return False
+        last = attrs[0] if attrs else (a.name if isinstance(n, ast.ImportFrom) else "")
+        if not last.endswith("Response"):
+            return False
+    scopes = [_REG_TREE] + list(globals().get("FNS", [])) + [_TOP_FNS[h] for h in globals().get("_HELPERS_OPEN", [])]
+    return not any(_binds_name(x, f.id, imports=False) for x in scopes)
+
+
+def _callee_root(f):
+    while isinstance(f, (ast.Attribute, ast.Call)):
+        f = f.value if isinstance(f, ast.Attribute) else f.func
+    return f.id if isinstance(f, ast.Name) else "a call"
+
+
+def _binds_name(fn, name, imports=True):
     """True when `name` is bound anywhere inside fn (nested scopes included): assignment, def, class, lambda or def
-    parameter, import, for/with/except target, walrus, global/nonlocal, match capture."""
+    parameter, import (unless imports=False), for/with/except target, walrus, global/nonlocal, match capture."""
     for x in ast.walk(fn):
         if isinstance(x, ast.Name) and isinstance(x.ctx, (ast.Store, ast.Del)) and x.id == name:
             return True
@@ -1720,7 +1792,8 @@ def _binds_name(fn, name):
             return True
         if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and x is not fn and x.name == name:
             return True
-        if isinstance(x, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name.split(".")[0]) == name for a in x.names):
+        if imports and isinstance(x, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name.split(".")[0]) == name
+                                                                            for a in x.names):
             return True
         if (isinstance(x, ast.ExceptHandler) and x.name == name) or (isinstance(x, (ast.Global, ast.Nonlocal)) and name in x.names):
             return True
@@ -1755,6 +1828,13 @@ def _helper_text(call, awaited=False):
            else "its name is bound inside the handler or a delegate" if any(_binds_name(x, f.name) for x in FNS)
            else "its name is bound inside the helper %s" % in_open[0] if in_open
            else "main.py stores an attribute named like it" if f.name in _TOUCHED
+           # Round 18 (cold review of 5e69003, AQ-3): a generator's text is what it yields, which this file does not
+           # read (`"".join(_limit_text(request))` read as ""); a helper with no `return` of a value gives no text
+           else "it yields" if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in _own_nodes(f))
+           # Round 19 (AU-6): `return None` is no value either (the visitor got null; it read as "")
+           else "it returns no value" if not any(isinstance(n, ast.Return) and n.value is not None
+                                                 and not (isinstance(n.value, ast.Constant) and n.value.value is None)
+                                                 for n in _own_nodes(f))
            else "it is async and not awaited" if isinstance(f, ast.AsyncFunctionDef) and not awaited
            else "it is awaited and not async" if awaited and not isinstance(f, ast.AsyncFunctionDef)
            else None)
@@ -1839,6 +1919,7 @@ ctx = _expand(CONTEXT, fn)
 handler_strs = [(n, s) for n in ast.walk(fn) for s in [_resolve_str(n)] if s is not None]
 phrase_consts = [n for n, s in handler_strs if _SIGNING_RE.search(_visible(s)) or _TEN_RE.search(_visible(s))]
 rets_429 = [r for r in ast.walk(fn) if isinstance(r, ast.Return) and r.value is not None and _returns_429(r)]
+_SHADOWED.clear()  # name only what the F8 read itself met (round 18)
 texts_429 = [_text_of(_delegate(r), top=True) for r in rets_429]
 text_read = bool(texts_429) and all(t is not None for t in texts_429)
 f8_text = " ".join(t for t in texts_429 if t)
@@ -1862,8 +1943,10 @@ check("F8: the 429 text varies with who was limited or the configured limit, or 
        % ("; main.py uses %s (this file reads names, not what they are bound to; a leading dot is an attribute), so "
           "a fix that uses one exits 2" % "/".join(sorted(set(_DYN))) if _DYN else "",
           ", ".join(_DEFS_UNSURE)) if _DEFS_UNSURE else "")
-      + ("" if text_read or _F8_OK else "the 429 text could not be read here%s; " % (
-          " (main.py helper not read: %s)" % "; ".join("%s, %s" % x for x in sorted(_REFUSED)) if _REFUSED else ""))
+      + ("" if text_read or _F8_OK else "the 429 text could not be read here%s%s; " % (
+          " (main.py helper not read: %s)" % "; ".join("%s, %s" % x for x in sorted(_REFUSED)) if _REFUSED else "",
+          " (a name main.py binds to a string is bound again in the code read: %s)" % ", ".join(sorted(_SHADOWED))
+          if _SHADOWED else ""))
       + "composed=%s branched=%s 429 text read=%s (returns: %d) context names in handler: %s"
       % (composed, branched, text_read, len(rets_429), names),
       could_not=not _F8_OK and (not text_read or bool(_DEFS_UNSURE)))
