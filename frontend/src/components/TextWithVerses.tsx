@@ -28,6 +28,7 @@ const SimpleTooltip: React.FC<{ content: string; children: React.ReactNode }> = 
     const [arrowLeft, setArrowLeft] = React.useState(0);
     const [placement, setPlacement] = React.useState<'top' | 'bottom'>('top');
     const triggerRef = React.useRef<HTMLDivElement>(null);
+    const tooltipId = React.useId();
 
     const handleMouseEnter = () => {
         if (triggerRef.current) {
@@ -74,16 +75,24 @@ const SimpleTooltip: React.FC<{ content: string; children: React.ReactNode }> = 
 
     return (
         <>
+            {/* Keyboard visitors reach the reference with Tab and see the same tooltip; Escape hides it, leaving focus. */}
             <span
                 ref={triggerRef}
+                tabIndex={0}
+                aria-describedby={isVisible ? tooltipId : undefined}
                 className="inline cursor-help border-b border-dotted border-gray-400"
                 onMouseEnter={handleMouseEnter}
                 onMouseLeave={() => setIsVisible(false)}
+                onFocus={handleMouseEnter}
+                onBlur={() => setIsVisible(false)}
+                onKeyDown={(e) => { if (e.key === 'Escape' && isVisible) { e.preventDefault(); e.stopPropagation(); setIsVisible(false); } }}
             >
                 {children}
             </span>
             {isVisible && createPortal(
                 <div
+                    id={tooltipId}
+                    role="tooltip"
                     className="fixed z-[99999] px-3 py-2 bg-gray-900 text-white text-xs rounded shadow-2xl min-w-[200px] max-w-[320px] pointer-events-none transition-opacity duration-200"
                     style={{
                         top: coords.top,
