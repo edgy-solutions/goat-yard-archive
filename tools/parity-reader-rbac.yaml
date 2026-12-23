@@ -1,0 +1,90 @@
+# Read-only role for tools/parity_test_live.py on the live cluster.
+#
+# Ruling 2026-12-22a, decision 5: "yes to a read-only role for the parity
+# script on live, with no Secret access". Applying this file is Chris's; this
+# lane does not apply it.
+#
+# By name, not by list. `list` cannot be limited by resourceNames, and pod and
+# ReplicaSet names are generated, so this role names every object it may `get`
+# and grants nothing else: no list, no pods, no replicasets, no secrets, no
+# wildcard, no pods/log, no exec. The names are the live read list of the
+# script (tools/parity_test_live.py); tools/test_parity_test_live.py checks
+# that they match. The script reads only names that are in BOTH its render and
+# this file (an object the render has but this file lacks is printed as
+# UNREAD-BY-DESIGN, letter R), so this file caps what can ever be read.
+#
+# Objects in which a credential sits in plain view are left out on purpose:
+# the tunnel Deployment (token in its args), litellm and the backend Postgres
+# Deployment (inline env values), and both config ConfigMaps. A `get` on any
+# of them would read a credential. The script reports any object this file does
+# not name as UNREAD-BY-DESIGN (letter R). The test site is read
+# with its own context and needs no entry here.
+#
+# Chris names the identity: replace gya-parity-reader-REPLACE-ME in both
+# bindings before applying.
+#
+# This is the conservative list, safe on BOTH chart shapes: the one where the
+# backend Postgres Deployment carries an inline password and the one where it
+# takes it from a stored Secret. It has no Postgres Deployment. Widening it
+# is Chris's decision, after live runs a chart where the object carries no
+# plain credential.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gya-parity-reader
+  namespace: gya-frontend
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["gya-frontend-api", "gya-frontend-minio", "gya-frontend-ui"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["litellm-config"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["gya-frontend-api", "gya-frontend-minio", "gya-frontend-minio-console", "gya-frontend-ui", "litellm-service"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gya-parity-reader
+  namespace: gya-frontend
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gya-parity-reader
+subjects:
+  # Chris names the identity.
+  - kind: User
+    name: gya-parity-reader-REPLACE-ME
+    apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gya-parity-reader
+  namespace: gya-backend
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["gya-backend-postgres"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gya-parity-reader
+  namespace: gya-backend
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gya-parity-reader
+subjects:
+  # Chris names the identity.
+  - kind: User
+    name: gya-parity-reader-REPLACE-ME
+    apiGroup: rbac.authorization.k8s.io
