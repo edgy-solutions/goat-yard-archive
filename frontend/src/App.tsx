@@ -516,6 +516,7 @@ function App() {
                 kind={reportContext?.kind ?? 'before_search'}
                 onClose={() => setReportModalOpen(false)}
                 onSubmit={handleReportSubmit}
+                hasContext={!!(reportContext?.query || reportContext?.traceId)}
             />
 
             {/* Modal Backdrop & Container */}
