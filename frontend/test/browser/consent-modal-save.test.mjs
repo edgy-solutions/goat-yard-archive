@@ -17,19 +17,17 @@ import react from '@vitejs/plugin-react';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, 'consent');
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-dist-'));
-try {
-    await build({
-        root, configFile: false, logLevel: 'error', plugins: [react()],
-        resolve: { alias: {
-            '@clerk/clerk-react': path.join(root, 'clerk-stub.js'),
-            'posthog-js/react': path.join(root, 'posthog-stub.js'),
-        } },
-        build: { outDir: out, emptyOutDir: true, minify: false },
-    });
-} catch (e) {
-    fs.rmSync(out, { recursive: true, force: true });   // a failed build leaves no temporary folder behind
-    throw e;
-}
+// Removed when the process exits, however it exits: a failed build, a harness import that throws, a filtered or
+// skipped test, or a browser close() that throws all leave no temporary folder behind.
+process.on('exit', () => fs.rmSync(out, { recursive: true, force: true }));
+await build({
+    root, configFile: false, logLevel: 'error', plugins: [react()],
+    resolve: { alias: {
+        '@clerk/clerk-react': path.join(root, 'clerk-stub.js'),
+        'posthog-js/react': path.join(root, 'posthog-stub.js'),
+    } },
+    build: { outDir: out, emptyOutDir: true, minify: false },
+});
 process.env.DIST = out;
 const { openSite, DESKTOP } = await import('./harness.mjs');
 
@@ -76,7 +74,6 @@ test('when saving the answer fails, the box says so in an alert and the button w
             'the test page is no longer there');
         assert.deepEqual(s.errors, [], 'the page threw errors');
     } finally {
-        if (s) await s.close();
-        fs.rmSync(out, { recursive: true, force: true });
+        try { if (s) await s.close(); } finally { fs.rmSync(out, { recursive: true, force: true }); }
     }
 });
