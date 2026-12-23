@@ -77,3 +77,31 @@ for (const size of [PHONE, DESKTOP]) {
         }
     });
 }
+
+// The second control: the visitor clicks a citation, scrolls the pane away, and clicks the same citation again to
+// get back to its sentence.  The fix must not key the scroll on the sentence's id alone, or this click does nothing.
+for (const size of [PHONE, DESKTOP]) {
+    const where = size.mobile ? 'phone' : 'desktop';
+    test(`${where}: clicking the same citation again brings its sentence back into view`, async () => {
+        const s = await openSite({ size, api: { ...BOOKS, '/api/search': () => [200, cannedAnswer(6)] } });
+        try {
+            await askAndWait(s, 'dogs');
+            const pillAt = (k) => s.ev(`(()=>{const b=[...document.querySelectorAll('.answer-pane-responsive button')]
+                .filter(b=>b.className.includes('cursor-pointer'))[${k}];if(!b)return null;b.scrollIntoView({block:'center'});
+                const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+            const inView = () => s.ev(`(()=>{const p=${PANE};const e=document.getElementById('MATTHEW_5_1_S03');if(!e)return 'no sentence element';
+                const a=p.getBoundingClientRect(),b=e.getBoundingClientRect();return b.top>=a.top-1&&b.top<a.bottom})()`);
+            await s.press(await pillAt(2));
+            await s.sleep(1200);
+            assert.equal(await inView(), true, 'the third cited sentence is not in view after its citation was first clicked');
+            await s.ev(`(()=>{const p=${PANE};p.scrollTop=p.scrollHeight})()`);
+            await s.sleep(300);
+            assert.equal(await inView(), false, 'scrolling the pane to the end did not take the sentence out of view');
+            await s.press(await pillAt(2));
+            await s.sleep(1500);
+            assert.equal(await inView(), true, 'the third cited sentence is not back in view after its citation was clicked again');
+        } finally {
+            await s.close();
+        }
+    });
+}

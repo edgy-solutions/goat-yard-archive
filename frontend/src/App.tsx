@@ -137,6 +137,13 @@ function App() {
 
     // Track the specifically selected citation sentence (e.g. S01)
     const [focusedSentenceId, setFocusedSentenceId] = useState<string | null>(null);
+    // The evidence pane scrolls to the cited sentence when the array it is given changes (HighlightedContent).
+    // Built afresh on every render, the array scrolled the pane back whenever anything drew again (a letter typed
+    // in the search box, Write to us opened and closed), undoing the visitor's own scrolling.  It is now built
+    // only when a citation is clicked, so a second click on the same citation still brings its sentence back.
+    const [citationClicks, setCitationClicks] = useState(0);
+    const activeIds = useMemo(() => (focusedSentenceId ? [focusedSentenceId] : []),
+        [focusedSentenceId, citationClicks]); // citationClicks: a new array per click
     const [visiblePage, setVisiblePage] = useState<number | null>(null);
 
     // Handle Deep Linking (e.g. ?view=privacy)
@@ -460,6 +467,7 @@ function App() {
         // If a specific sentence ID is provided (from clicking a [Sxx] button), focus it.
         // If undefined (generic click), clear focus so nothing is highlighted.
         setFocusedSentenceId(sentenceId || null);
+        setCitationClicks(c => c + 1);
         // Don't auto-show gallery on mobile - user must click "View Scan" button
         setShowMobileGallery(false);
 
@@ -875,7 +883,7 @@ function App() {
                                         citations={response.citations}
                                         lemma={activeEvidence.lemma}
                                         verseRef={activeEvidence.verse_ref}
-                                        activeIds={focusedSentenceId ? [focusedSentenceId] : []}
+                                        activeIds={activeIds}
                                         footnotes={activeEvidence.footnotes}
                                     />
 
