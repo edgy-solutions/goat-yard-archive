@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import ScanGallery from './components/ScanGallery';
 import Header from './components/Header';
 import { useAuth } from '@clerk/clerk-react';
@@ -491,8 +491,36 @@ function App() {
         }
     };
 
+    // The system Back button: an overlay or the mobile scan view is plain state, so it gets one history entry when it
+    // opens (Back then closes it instead of leaving the site) and its own Close button steps back over that entry.
+    // A page opened straight onto an overlay by ?view= has no such entry, and its Close just sets the state.
+    const layerOpen = view !== 'chat' || showMobileGallery;
+    const layerEntry = useRef(false);
+    const firstRun = useRef(true);
+    useEffect(() => {
+        const atLoad = firstRun.current;
+        firstRun.current = false;
+        if (!layerOpen) { layerEntry.current = false; return; }
+        if (atLoad || layerEntry.current) return;
+        window.history.pushState({ layer: true }, '');
+        layerEntry.current = true;
+    }, [layerOpen]);
+    useEffect(() => {
+        const onPop = () => {
+            layerEntry.current = false;
+            setView('chat');
+            setShowMobileGallery(false);
+        };
+        window.addEventListener('popstate', onPop);
+        return () => window.removeEventListener('popstate', onPop);
+    }, []);
+    const closeLayer = () => {
+        if (layerEntry.current) window.history.back();
+        else { setView('chat'); setShowMobileGallery(false); }
+    };
+
     // Close overlays
-    const closeOverlay = () => setView('chat');
+    const closeOverlay = closeLayer;
 
     // Memoize the pages so we don't re-trigger ScanGallery's auto-scroll on every render (like when visiblePage updates)
     const galleryPages = useMemo(() => getGalleryPages(activeEvidence), [activeEvidence]);
@@ -969,7 +997,7 @@ function App() {
 
                 {/* Mobile Back Button */}
                 <button
-                    onClick={() => setShowMobileGallery(false)}
+                    onClick={closeLayer}
                     className="md:hidden absolute top-4 left-4 z-[60] bg-white text-[#2C241B] px-4 py-2 rounded-full border border-[#D7CCC8] font-ui text-sm flex items-center gap-2 shadow-md hover:bg-[#FDFBF7] transition-colors"
                 >
                     ← Back to Chat
