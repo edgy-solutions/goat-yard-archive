@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useUser, useClerk } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
 
@@ -10,6 +10,9 @@ export default function AnalyticsManager() {
     const [submitting, setSubmitting] = useState(false);
     const [signingOut, setSigningOut] = useState(false);
     const [signOutFailed, setSignOutFailed] = useState(false);
+    // Which sign-out attempt is current.  Clerk reporting the visitor signed out ends every attempt so far, so a
+    // signOut() that rejects after that (even after the visitor has signed in again) is not shown as a failure.
+    const signOutAttempt = useRef(0);
 
     useEffect(() => {
         // 1. Wait for Clerk to load
@@ -44,9 +47,6 @@ export default function AnalyticsManager() {
                 if (posthog.has_opted_in_capturing()) {
                     posthog.opt_out_capturing();
                 }
-                // A box that opens again (signed in again without consent) starts without an old sign-out alert,
-                // even if an earlier signOut() rejected after Clerk had already reported the visitor signed out.
-                setSignOutFailed(false);
                 setShowConsentModal(true);
             }
         }
@@ -58,6 +58,7 @@ export default function AnalyticsManager() {
             setShowConsentModal(false);
             setSigningOut(false);
             setSignOutFailed(false);
+            signOutAttempt.current += 1;
             // Ensure we are NOT tracking anonymous users (as per your compromise)
             if (posthog.has_opted_in_capturing()) {
                 posthog.opt_out_capturing();
@@ -87,6 +88,7 @@ export default function AnalyticsManager() {
     };
 
     const handleSignOut = async () => {
+        const attempt = ++signOutAttempt.current;
         setSigningOut(true);
         setSignOutFailed(false);
         try {
@@ -94,6 +96,7 @@ export default function AnalyticsManager() {
             // The effect above closes the box once Clerk reports the visitor signed out.
         } catch (err) {
             console.error("Failed to sign out:", err);
+            if (signOutAttempt.current !== attempt) return;   // the visitor was signed out after all
             setSignOutFailed(true);
             setSigningOut(false);
         }

@@ -223,6 +223,62 @@ for (const [name, size] of [['desktop 1366x900', DESKTOP], ['phone 390x844', PHO
         });
     });
 
+    test(`${name}: signed out, signed in again, THEN the late signOut() rejection arrives: no alert, both buttons work`, async () => {
+        await withPage(size, '?flipfail=1&late=1500', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const out = await waitFor(s, (x) => !x.boxText);
+            assert.equal(out.boxText, false, 'signing out did not close the box');
+            await s.ev('window.__signBackIn()');   // well before the rejection, which comes 1500 ms after signing out
+            const again = await waitFor(s, (x) => x.headings > 0);
+            assert.equal(again.headings, 1, 'the box did not show again');
+            await s.sleep(1800);                   // now the rejection has arrived
+            const later = await s.ev(BOX);
+            assert.equal(later.alert, null, `a "Could not sign out" alert shows for a sign-out nobody is doing: ${later.alert}`);
+            assert.deepEqual(later.buttons.map((b) => [b.text, b.disabled]), [['I Agree & Continue', false], ['Sign out', false]], 'the buttons are not both working');
+        });
+    });
+
+    test(`${name}: while signing out, both buttons are disabled and the button says "Signing out..."`, async () => {
+        await withPage(size, '?slow=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const busy = await waitFor(s, (x) => x.buttons.some((b) => b.text === 'Signing out...'), 1000);
+            assert.deepEqual(busy.buttons.map((b) => [b.text, b.disabled]), [['I Agree & Continue', true], ['Signing out...', true]], 'while signing out the buttons are not both disabled');
+            const after = await waitFor(s, (x) => !x.boxText, 4000);
+            assert.equal(after.boxText, false, 'the box did not close once signing out finished');
+            assert.equal(after.updates, 0, 'signing out recorded consent');
+        });
+    });
+
+    test(`${name}: after a failed sign-out, pressing Sign out again clears the alert while it tries`, async () => {
+        await withPage(size, '?fail=1&slow=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const failed = await waitFor(s, (x) => x.alert !== null && x.buttons.every((b) => !b.disabled));
+            assert.ok(failed.alert, 'the first, failing sign-out showed no alert');
+            await s.press(signOutButton(failed));
+            const retry = await waitFor(s, (x) => x.buttons.some((b) => b.text === 'Signing out...'), 1000);
+            assert.equal(retry.alert, null, `the old alert stays up while signing out again: ${retry.alert}`);
+            const after = await waitFor(s, (x) => !x.boxText, 4000);
+            assert.equal(after.boxText, false, 'the second sign-out did not close the box');
+            assert.equal(after.calls, 2, `signOut was called ${after.calls} times, expected 2`);
+        });
+    });
+
+    test(`${name}: pressing I Agree & Continue records consent once, closes the box, and does not sign out`, async () => {
+        await withPage(size, '', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            const accept = st.buttons.find((b) => b.text === 'I Agree & Continue');
+            assert.ok(accept, 'no I Agree & Continue button');
+            await s.press(accept);
+            const after = await waitFor(s, (x) => !x.boxText);
+            assert.equal(after.boxText, false, 'the box did not close after accepting');
+            assert.equal(after.updates, 1, `user.update was called ${after.updates} times, expected 1`);
+            assert.ok(!after.calls, `accepting signed the visitor out (${after.calls} signOut calls)`);
+        });
+    });
+
     test(`${name}: keyboard: Tab reaches Sign out, Enter signs out and the box closes`, async () => {
         await withPage(size, '', async (s) => {
             await waitFor(s, (x) => x.headings > 0, 5000);
