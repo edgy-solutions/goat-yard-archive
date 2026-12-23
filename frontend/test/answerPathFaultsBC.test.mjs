@@ -106,23 +106,38 @@ const footLine = src.match(/^const FOOTNOTE_REF_REGEX = \/(.+)\/g;/m);
 const footRe = footLine ? new RegExp(footLine[1], 'g') : null;
 const combined = re && footRe ? new RegExp(`(${re.source})|(${footRe.source})`, 'g') : null;
 
-// sha256 of TextWithVerses.tsx lines 144-225 (LF, no final newline) at the commit the copy below was made from.
-const RENDER_REGION_SHA256 = 'd688dfb830c9fc9c4a18ce03eb8016aa7aa90b4d45f7a5f84a9cf2453d3690f8';
+// sha256 of TextWithVerses.tsx lines 144-293 (LF, no final newline) at the commit the copy below was made from.
+const RENDER_REGION_SHA256 = '565f10ab3eb0119163d2d960c783602d0507c65ec40ed29de83b0cbd73b66820';
 
-// COPY of TextWithVerses.tsx split (lines 156-158, 162-205): split by COMBINED, drop undefined and '',
-// classify each part (reference, footnote mark, plain); plain parts are trimmed and the empty ones dropped.
-// Returns the trimmed plain pieces in order: what each gets as its own ReactMarkdown.
+// COPY of TextWithVerses.tsx markdown path (lines 156-158, 207-258), after the F16 fix: split by
+// COMBINED, drop undefined and ''; each reference and footnote mark becomes a placeholder link whose mark the text
+// does not hold; the space a reference begins with stays in the text; a `!` just before a placeholder, unless
+// escaped by an odd number of backslashes, is written `&#33;`, and a lone backslash there `&#92;`; the whole
+// text is ONE ReactMarkdown source, trimmed. Returns that source as the one piece (none if it is empty): what ReactMarkdown gets. The `code`
+// renderer (reference put back inside code) is not copied here; the render diff in the F16 PR covers it.
 function markdownPieces(text) {
     if (!combined) return [];
     const parts = text.split(combined).filter((part) => part !== undefined && part !== '');
-    const pieces = [];
+    let mark = 'twv-token-';
+    while (text.includes(mark)) mark = 'x' + mark;
+    let source = '';
+    let n = 0;
     for (const part of parts) {
-        if (part.match(new RegExp(`^${re.source}$`))) continue; // reference
-        if (part.match(/^\[\^(\d+)\]$/)) continue; // footnote mark
-        const trimmed = part.trim();
-        if (trimmed) pieces.push(trimmed);
+        const token = new RegExp(`^${re.source}$`).test(part) || /^\[\^\d+\]$/.test(part);
+        if (!token) {
+            source += part;
+            continue;
+        }
+        const lead = part.match(/^\s*/)?.[0] || '';
+        source += lead;
+        const bang = source.match(/(\\*)!$/);
+        const slashes = source.match(/\\+$/);
+        if (bang && bang[1].length % 2 === 0) source = source.slice(0, -1) + '&#33;';
+        else if (slashes && slashes[0].length % 2 === 1) source = source.slice(0, -1) + '&#92;';
+        source += `[ref](#${mark}${n++})`;
     }
-    return pieces;
+    const trimmed = source.trim();
+    return trimmed ? [trimmed] : [];
 }
 
 test('PRECONDITION the component still splits with the COMBINED regex this file copies', () => {
@@ -152,10 +167,17 @@ test('PRECONDITION control: text with no reference is one piece, pairing kept', 
     assert.deepEqual(markdownPieces('*as in the text*'), ['*as in the text*']);
 });
 
-test('PRECONDITION control: a reference inside text really splits it into two pieces', () => {
+test('PRECONDITION control: a reference inside text really becomes a placeholder, not Markdown text', () => {
     const pieces = markdownPieces('*as in Matt. v. 3 and elsewhere*');
-    assert.equal(pieces.length, 2, JSON.stringify(pieces));
-    assert.ok(!pieces.some((p) => p.includes('Matt. v. 3')), JSON.stringify(pieces));
+    assert.deepEqual(pieces, ['*as in [ref](#twv-token-0) and elsewhere*']);
+    assert.deepEqual(markdownPieces('- Matt. v. 3 first'), ['- [ref](#twv-token-0) first']);
+    assert.deepEqual(markdownPieces('floor!Isa. xxi. 10. This'), ['floor&#33;[ref](#twv-token-0) This']);
+    assert.deepEqual(markdownPieces('floor![^2] This'), ['floor&#33;[ref](#twv-token-0) This']);
+    assert.deepEqual(markdownPieces('floor\\![^2] This'), ['floor\\![ref](#twv-token-0) This']);
+    assert.deepEqual(markdownPieces('floor\\\\![^2] This'), ['floor\\\\&#33;[ref](#twv-token-0) This']);
+    assert.deepEqual(markdownPieces('[x](#twv-token-0) [^2]'), ['[x](#twv-token-0) [ref](#xtwv-token-0)']);
+    assert.deepEqual(markdownPieces('back\\[^2] end'), ['back&#92;[ref](#twv-token-0) end']);
+    assert.deepEqual(markdownPieces('two\\\\[^2] end'), ['two\\\\[ref](#twv-token-0) end']);
 });
 
 // F16. An italic run that holds a reference or a footnote mark is cut into plain parts, each with one

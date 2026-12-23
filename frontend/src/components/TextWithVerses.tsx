@@ -157,9 +157,8 @@ export const TextWithVerses: React.FC<TextWithVersesProps> = ({ text, renderMark
 
     const parts = text.split(COMBINED_REGEX).filter(part => part !== undefined && part !== '');
 
-    return (
-        <>
-            {parts.map((part, index) => {
+    // A reference or a footnote mark as its element; null for plain text.
+    const renderToken = (part: string, index: number): React.ReactNode => {
                 // 1. Is it a Verse Ref?
                 if (part.match(new RegExp(`^${GILL_REF_REGEX.source}$`))) {
                     return (
@@ -194,34 +193,103 @@ export const TextWithVerses: React.FC<TextWithVersesProps> = ({ text, renderMark
                     );
                 }
 
-                // 3. Plain Text
-                if (renderMarkdown) {
-                    // Preserve leading/trailing whitespace that ReactMarkdown might strip
-                    const leadingSpace = part.match(/^(\s+)/)?.[1] || '';
-                    const trailingSpace = part.match(/(\s+)$/)?.[1] || '';
-                    const trimmedPart = part.trim();
+                return null;
+    };
 
-                    if (!trimmedPart) {
-                        // Part is only whitespace, render it directly
-                        return <span key={index}>{part}</span>;
-                    }
+    // 3. Markdown: ONE ReactMarkdown over the whole text, so an italic run that holds a reference or a footnote
+    // mark keeps its pair of `*` (F16; one ReactMarkdown per plain part cut the pair and showed bare asterisks).
+    // Each reference and footnote mark goes in as a placeholder link `[ref](#twv-token-N)`; the `a` renderer
+    // puts the element back. Markdown never reads the reference text itself, as before.
+    if (renderMarkdown) {
+        const isToken = (part: string) =>
+            new RegExp(`^${GILL_REF_REGEX.source}$`).test(part) || /^\[\^\d+\]$/.test(part);
+        // The placeholder's mark is one the text does not hold, so text such as `[x](#twv-token-0)` stays a link.
+        let mark = 'twv-token-';
+        while (text.includes(mark)) mark = 'x' + mark;
+        const tokens: string[] = [];
+        const rewritten: string[] = []; // per placeholder: the character written as an entity just before it, or ''
+        let source = '';
+        for (const part of parts) {
+            if (!isToken(part)) {
+                source += part;
+                continue;
+            }
+            // A reference can begin with one space (" Matt. v. 3"): that space stays in the Markdown text, so
+            // "- Matt. v. 3" is still a list item and "word *Matt. v. 3*" still pairs its `*`.
+            const lead = part.match(/^\s*/)?.[0] || '';
+            source += lead;
+            // A `!` just before the placeholder would make it an image (`![ref](...)`): write that `!` as `&#33;`,
+            // unless an odd number of backslashes already escapes it. A lone backslash just before it would escape
+            // its `[`: write that backslash as `&#92;`.
+            let before = '';
+            const bang = source.match(/(\\*)!$/);
+            const slashes = source.match(/\\+$/);
+            if (bang && bang[1].length % 2 === 0) {
+                source = source.slice(0, -1) + '&#33;';
+                before = '!';
+            } else if (slashes && slashes[0].length % 2 === 1) {
+                source = source.slice(0, -1) + '&#92;';
+                before = '\\';
+            }
+            rewritten.push(before);
+            tokens.push(part.slice(lead.length));
+            source += `[ref](#${mark}${tokens.length - 1})`;
+        }
+        // Inside a code span or block Markdown makes no link, so the placeholder would show as text: put the
+        // reference element back there too (and the character this code wrote as an entity just before it).
+        const restoreInCode = (s: string): React.ReactNode[] => {
+            const out: React.ReactNode[] = [];
+            let last = 0;
+            for (const m of s.matchAll(new RegExp(`(&#33;|&#92;)?\\[ref\\]\\(#${mark}(\\d+)\\)`, 'g'))) {
+                const part = tokens[Number(m[2])];
+                if (part === undefined) continue;
+                const ours = m[1] !== undefined && rewritten[Number(m[2])] === (m[1] === '&#33;' ? '!' : '\\');
+                out.push(s.slice(last, m.index) + (ours ? rewritten[Number(m[2])] : (m[1] ?? '')));
+                out.push(<React.Fragment key={out.length}>{renderToken(part, out.length)}</React.Fragment>);
+                last = (m.index ?? 0) + m[0].length;
+            }
+            out.push(s.slice(last));
+            return out;
+        };
 
-                    return (
-                        <span key={index}>
-                            {leadingSpace}
-                            <ReactMarkdown
-                                components={{
-                                    p: ({ node, ...props }) => <span {...props} />
-                                }}
-                            >
-                                {trimmedPart}
-                            </ReactMarkdown>
-                            {trailingSpace}
-                        </span>
-                    );
-                }
+        // Preserve leading/trailing whitespace that ReactMarkdown might strip
+        const leadingSpace = source.match(/^(\s+)/)?.[1] || '';
+        const trailingSpace = source.match(/(\s+)$/)?.[1] || '';
+        const trimmedSource = source.trim();
 
-                return <span key={index}>{part}</span>;
+        if (!trimmedSource) {
+            // Text is empty or only whitespace, render it directly
+            return source ? <span>{source}</span> : null;
+        }
+
+        return (
+            <span>
+                {leadingSpace}
+                <ReactMarkdown
+                    components={{
+                        p: ({ node, ...props }) => <span {...props} />,
+                        a: ({ node, href, children, ...props }) => {
+                            const token = href?.match(new RegExp(`^#${mark}(\\d+)$`));
+                            const part = token ? tokens[Number(token[1])] : undefined;
+                            if (part !== undefined) return <>{renderToken(part, 0)}</>;
+                            return <a href={href} {...props}>{children}</a>;
+                        },
+                        code: ({ node, children, ...props }) => (
+                            <code {...props}>{typeof children === 'string' ? restoreInCode(children) : children}</code>
+                        )
+                    }}
+                >
+                    {trimmedSource}
+                </ReactMarkdown>
+                {trailingSpace}
+            </span>
+        );
+    }
+
+    return (
+        <>
+            {parts.map((part, index) => {
+                return renderToken(part, index) ?? <span key={index}>{part}</span>;
             })}
         </>
     );
