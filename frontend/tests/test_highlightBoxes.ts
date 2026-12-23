@@ -169,7 +169,12 @@ function test_the_gallery_draws_and_scrolls_from_page_boxes_only(): void {
     const g = code(join(SRC, 'components', 'ScanGallery.tsx'));
     ok(g.indexOf('page.boxes.forEach') !== -1, 'draws page.boxes');
     ok(g.indexOf('p.boxes.forEach') !== -1, 'scrolls to p.boxes');
-    ok(!/\bscan\b/.test(g), 'the gallery does not read the raw scan field');
+    // A read of the raw field, not the word: words a visitor sees, such as
+    // "This page scan could not be loaded.", are page text, not a read.
+    // Caught: x.scan, x?.scan, x['scan'], { scan } or { scan: y }, and a
+    // scan={...} prop.
+    const readsScan = /\??\.\s*scan\b|\[\s*['"`]scan['"`]\s*\]|[{,]\s*scan\s*[,}:]|\bscan\s*=\s*\{/;
+    ok(!readsScan.test(g), 'the gallery does not read the raw scan field');
 }
 
 function test_the_threshold_has_exactly_one_home(): void {
