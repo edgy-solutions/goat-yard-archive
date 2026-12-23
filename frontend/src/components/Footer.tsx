@@ -51,11 +51,11 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
             <footer className="mt-auto w-full">
                 <div className="px-6 py-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs">
                     <span className="text-[#D7CCC8] text-center">
-                        Powered by <a href="https://www.edgy-solutions.com" className="text-[#E6D5AC] hover:text-white transition-colors underline decoration-[#B45309]/50">Edgy Solutions</a>
+                        Powered by <a href="https://www.edgy-solutions.com" target="_blank" rel="noopener noreferrer" className="text-[#E6D5AC] hover:text-white transition-colors underline decoration-[#B45309]/50">Edgy Solutions</a>
                     </span>
                     <span className="text-[#5D4037]">|</span>
                     <span className="text-[#D7CCC8] text-center">
-                        Text via <a href="https://standardbearer.org/" className="text-[#E6D5AC] hover:text-white transition-colors underline decoration-[#B45309]/50">Baptist Standard Bearer</a>
+                        Text via <a href="https://standardbearer.org/" target="_blank" rel="noopener noreferrer" className="text-[#E6D5AC] hover:text-white transition-colors underline decoration-[#B45309]/50">Baptist Standard Bearer</a>
                     </span>
                 </div>
             </footer>
@@ -95,11 +95,11 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
                 )}
                 <span className="text-[#5D4037]">|</span>
                 <span className="text-[#D7CCC8] text-center">
-                    Powered by <a href="https://www.edgy-solutions.com" className="text-[#E6D5AC] hover:text-white transition-colors underline decoration-[#B45309]/50">Edgy Solutions</a>
+                    Powered by <a href="https://www.edgy-solutions.com" target="_blank" rel="noopener noreferrer" className="text-[#E6D5AC] hover:text-white transition-colors underline decoration-[#B45309]/50">Edgy Solutions</a>
                 </span>
                 <span className="text-[#5D4037]">|</span>
                 <span className="text-[#D7CCC8] text-center">
-                    Text via <a href="https://standardbearer.org/" className="text-[#E6D5AC] hover:text-white transition-colors underline decoration-[#B45309]/50">Baptist Standard Bearer</a>
+                    Text via <a href="https://standardbearer.org/" target="_blank" rel="noopener noreferrer" className="text-[#E6D5AC] hover:text-white transition-colors underline decoration-[#B45309]/50">Baptist Standard Bearer</a>
                 </span>
             </div>
         </footer>
