@@ -1,0 +1,52 @@
+// What a signed-in visitor sees when their account has no recorded consent: a full-screen "Update to Legal
+// Terms" box.  When saving their answer fails (network, sign-in service), the button used to go back to
+// "I Agree & Continue" and nothing said it had failed, so the click seemed to do nothing.  The box must say
+// so in an alert, and the button must stay usable.
+// The real AnalyticsManager component is built into a tiny page (test/browser/consent/) with its two imports
+// (@clerk/clerk-react, posthog-js/react) pointed at stubs; the site's own build is not touched.
+//   npm run build && node --test --test-concurrency=1 test/browser/consent-modal-save.test.mjs   (from frontend/)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
+import react from '@vitejs/plugin-react';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.join(here, 'consent');
+const out = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-dist-'));
+await build({
+    root, configFile: false, logLevel: 'error', plugins: [react()],
+    resolve: { alias: {
+        '@clerk/clerk-react': path.join(root, 'clerk-stub.js'),
+        'posthog-js/react': path.join(root, 'posthog-stub.js'),
+    } },
+    build: { outDir: out, emptyOutDir: true, minify: false },
+});
+process.env.DIST = out;
+const { openSite, DESKTOP } = await import('./harness.mjs');
+
+test('when saving the answer fails, the box says so in an alert and the button works again', async () => {
+    const s = await openSite({ size: DESKTOP });
+    try {
+        const state = () => s.ev(`(()=>{const m=document.querySelector('.fixed.inset-0');if(!m)return null;
+            const b=m.querySelector('button');const a=m.querySelector('[role=alert]');
+            return {button:b.textContent.trim(),disabled:b.disabled,alert:a?a.textContent.trim():null,
+              alertVisible:a?a.getBoundingClientRect().height>0:false,calls:window.__updateCalls||0}})()`);
+        const before = await state();
+        assert.ok(before, 'the consent box did not show');
+        await s.press(await s.centreOf('.fixed.inset-0 button', 'I Agree & Continue'));
+        await s.sleep(500);
+        const st = await state();
+        assert.equal(st.calls, 1, 'the click did not try to save');
+        assert.deepEqual({ button: st.button, disabled: st.disabled }, { button: 'I Agree & Continue', disabled: false },
+            'the button is not usable again');
+        assert.ok(st.alertVisible && /could not be saved/.test(st.alert),
+            `after a failed save the box shows no error message: ${JSON.stringify(st)}`);
+    } finally {
+        await s.close();
+        fs.rmSync(out, { recursive: true, force: true });
+    }
+});
