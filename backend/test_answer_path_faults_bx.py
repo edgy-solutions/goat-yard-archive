@@ -22,8 +22,12 @@
 # not fixed and is judged by hand (BZ-5).
 #
 # Two watchdogs (cold review CA, CA-2): each expand_query run is cancelled after WATCHDOG_S, and the
-# whole process exits 2 after HARD_WATCHDOG_S whatever the code under test does (a hang with no await, or
-# code that swallows the cancellation), through SIGALRM and os._exit(2).
+# whole process exits 2 after HARD_WATCHDOG_S (a hang with no await, a busy loop, or code that swallows
+# the cancellation), through SIGALRM and os._exit(2). It does not cover a C call that never returns to
+# Python, or code that replaces or disarms SIGALRM (cold review CB, CB-3).
+#
+# Span order: PRE-5 frees the order of the span lengths, but not the order within the 3-word spans. A fix
+# that reorders the 3-word spans exits 2 on PRE-5 (cold review CB, CB-2).
 #
 # The round counts are measured with a fake embedder (each call sleeps 5 ms). The real per-call latency
 # of the embedding service was not measured.
@@ -36,9 +40,14 @@ import traceback
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 EXPECTED_CHECKS = 2
-EXPECTED_PRES = 6
+EXPECTED_PRES = 7
 WATCHDOG_S = 20
 HARD_WATCHDOG_S = 60
+
+
+def norm(t):
+    """Case-folded, trimmed of space and end punctuation (cold review CA, CA-3; CB, CB-1)."""
+    return t.lower().strip().rstrip("?.!").strip()
 results = {"pre": [], "check": []}
 events = []
 
@@ -91,16 +100,19 @@ def main():
         """Counts rounds: a round starts when a call starts while none is in flight.
 
         mapping: lower-cased text -> key index (BZ-7: a fix that case-folds spans still matches).
-        only_ok: if set, a call raises when ANY text it carries is not this text (lower-cased), so a
-        one-call batch holding the spans fails as a whole, like the serial span calls (BZ-3).
+        only_ok: if set, a call raises when ANY text it carries is not this text (compared by norm),
+        so a one-call batch holding the spans fails as a whole, like the serial span calls (BZ-3). A fix
+        that trims or case-folds the whole question is still answered (cold review CB, CB-1).
+        calls: one (items, answered) pair per call.
         """
 
         def __init__(self, mapping=None, only_ok=None):
             self.mapping = {k.lower(): v for k, v in (mapping or {}).items()}
-            self.only_ok = only_ok.lower() if only_ok is not None else None
+            self.only_ok = norm(only_ok) if only_ok is not None else None
             self.inflight = 0
             self.rounds = 0
             self.texts = []
+            self.calls = []
 
         def _vec(self, text):
             i = self.mapping.get(text.lower())
@@ -116,8 +128,10 @@ def main():
                 await asyncio.sleep(0.005)
             finally:
                 self.inflight -= 1
-            if self.only_ok is not None and any(t.lower() != self.only_ok for t in items):
+            if self.only_ok is not None and any(norm(t) != self.only_ok for t in items):
+                self.calls.append((items, False))
                 raise RuntimeError("embedder down")
+            self.calls.append((items, True))
             if isinstance(arg, str):
                 return self._vec(arg)
             return [self._vec(t) for t in items]
@@ -199,19 +213,25 @@ def main():
         ok2, detail2)
     pre("PRE-3a the 2-word phrase does not match the first term by the exact or fuzzy tier", ok3a, wrapped)
     pre("PRE-3b the span tier matches the term by vector with the 2-word span as matched_span", ok3b, res3[1])
-    # Compared after case-folding and trimming space and end punctuation (cold review CA, CA-3).
-    def norm(t):
-        return t.lower().strip().rstrip("?.!").strip()
-
+    # Compared by norm: case-folded, trimmed of space and end punctuation (cold review CA, CA-3).
     pre("PRE-4 the whole question was embedded in the F19-a run",
         any(norm(t) == norm(QUESTION) for t in fa.texts), fa.texts[:1])
     pre("PRE-5 the span tier matches a concept in the last 3-word span of a long question", ok5,
         (spans3[-1:], res5[1]))
+    # PRE-6 (cold review CB, CB-1): F19-b's scenario held. The whole question was sent, and was answered,
+    # unless it shared one call with the spans (then the scenario cannot split them, and the whole call
+    # failing is the fault's own shape). A fix that changes the whole question's text beyond norm (a
+    # prefix, say) exits 2 here rather than passing F19-b on a refused whole question.
+    whole_b = [(items, ok) for items, ok in fb.calls if any(norm(t) == norm(QUESTION_B) for t in items)]
+    ok6 = bool(whole_b) and all(ok or len(items) > 1 for items, ok in whole_b)
+    pre("PRE-6 F19-b: the whole question was sent and answered (or sent in one call with the spans)", ok6,
+        [(len(items), ok) for items, ok in whole_b][:3])
 
     # F19-a. Visitor: every question that matches no thesaurus key (nearly all) waits for one embedding
     # round trip per 2-3 word span, one after another, before retrieval starts: 45 span calls
-    # plus the whole question, 46 in all, for this 24-word question. With a slow embedder the wait is that many times the per-call wait. The count is
-    # measured with a fake; the real per-call latency was not measured.
+    # plus the whole question, 46 in all, for this 24-word question. With a slow embedder the wait is
+    # that many times the per-call wait. The count is measured with a fake; the real per-call latency
+    # was not measured.
     print("F19-a measured: %d rounds, %d texts embedded" % (fa.rounds, len(fa.texts)))
     check("F19-a a 24-word question costs at most 2 rounds of embedding calls", fa.rounds <= 2,
           "%d rounds, %d texts" % (fa.rounds, len(fa.texts)))
