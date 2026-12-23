@@ -1,0 +1,76 @@
+"""A fake Ollama on 127.0.0.1 for an offline run of time_f19_b4.py (inside unshare -rn only).
+
+argv: PORT MODE. MODE: ok | ok_backlog5 | slow_canary | drop_digest | change_version | fail_embeds
+Embeddings are hash-derived (24 dims), so old and new see the same vector for the same text.
+Each /api/embed sleeps 5 ms (holding the request), so concurrent requests overlap.
+"""
+import hashlib
+import json
+import random
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT, MODE = int(sys.argv[1]), sys.argv[2]
+STATE = {"version_calls": 0, "posts": 0}
+LOCK = threading.Lock()
+
+
+def vec(text):
+    r = random.Random(hashlib.sha256(text.encode()).digest())
+    return [r.gauss(0, 1) for _ in range(24)]
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, obj, code=200):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        if self.path == "/api/version":
+            with LOCK:
+                STATE["version_calls"] += 1
+                n = STATE["version_calls"]
+            v = "0.40.16" if (MODE != "change_version" or n == 1) else "0.40.17"
+            return self.send({"version": v})
+        if self.path == "/api/tags":
+            models = [] if MODE == "drop_digest" else [
+                {"name": "qwen3-embedding:latest", "model": "qwen3-embedding:latest", "digest": "f" * 64,
+                 "details": {"parameter_size": "fake"}}]
+            return self.send({"models": models})
+        if self.path == "/api/ps":
+            return self.send({"models": [{"name": "qwen3-embedding:latest", "digest": "f" * 64}]})
+        self.send({"error": "no"}, 404)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(n))
+        if self.path != "/api/embed":
+            return self.send({"error": "no"}, 404)
+        text = body["input"][0]
+        time.sleep(0.005)
+        with LOCK:
+            STATE["posts"] += 1
+            k = STATE["posts"]
+        if MODE == "fail_embeds" and k > 6 and k % 4 == 0:
+            return self.send({"error": "boom"}, 500)
+        canary = "nonce" in text
+        toks = len(text.split())
+        total = int(1e9 * (10.0 if (canary and MODE == "slow_canary") else 0.01))
+        self.send({"embeddings": [vec(text)], "total_duration": total, "load_duration": 0,
+                   "prompt_eval_count": toks})
+
+
+class Big(ThreadingHTTPServer):
+    request_queue_size = 128
+
+
+(ThreadingHTTPServer if MODE == "ok_backlog5" else Big)(("127.0.0.1", PORT), H).serve_forever()

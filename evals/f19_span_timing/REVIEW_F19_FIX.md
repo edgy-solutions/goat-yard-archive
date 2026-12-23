@@ -1,0 +1,98 @@
+# F19 fix: what it changes, how it was checked, cold review CC
+
+Ruling 20261223a, Lane A1 item 3: "F19 is first for 0.4.0: draft the fix, prove the search results are unchanged,
+and measure the time saved on B4, not on E or F."
+
+## The fault (F19)
+
+`expand_query` (backend/query_expansion.py) embeds every 2- and 3-word span of the question one call after another.
+A 24-word question makes 46 embedding calls in a row before the search starts. The fault check is F19 in
+backend/test_answer_path_faults_bx.py on PR #40 (commit 1fb3b40).
+
+## The fix
+
+Every span's embedding starts at once, as one task per span. Each task keeps its own outcome
+(`_embed_span_outcome`: returned, raised an Exception, or raised another BaseException). The outcomes are read
+one by one in the old span order, under the old rules, so the matches, the degraded flag and the lines printed
+are the same as before. When every key has matched, or a raise ends the loop, the spans not yet read are cancelled
+and not waited for. The old loop never asked for them.
+
+## Checks
+
+1. **The F19 fault check (#40 at 1fb3b40) on the fix:** exit 0. All 7 preconditions pass, and so do F19-a
+   (2 rounds, 46 texts) and F19-b (2 rounds, 44 texts, degraded flag set). On release-0.4.0 F19-a and F19-b fail.
+2. **Offline equivalence (`equiv_offline.py`, old = release-0.4.0, new = this branch, 20,000 cases):**
+   20,000 identical, 0 different.
+   - Each case compares the outcome (the four return values, or the exception type and text, or "hung") and the
+     printed lines.
+   - It also checks that every text the old version embedded is embedded by the new one, and that no embedder
+     call is still running after the new version returns.
+   - Covered: 4,206 cases with a span match, 1,012 with every key matched, 7,549 degraded. Ten embedder
+     behaviours: returns; some calls fail; the whole question fails; every span fails; KeyboardInterrupt;
+     SystemExit; CancelledError; a hang; a synchronous raise; an exception object returned. Each of the six
+     triggered behaviours was seen both where the old loop reached it and where it did not.
+3. **Mutants of the fix (1,000 cases each), all but one caught:**
+
+   | mutant | what it breaks | result |
+   |---|---|---|
+   | v1 of this fix (`asyncio.gather` of every span) | waits for spans the old loop never reached; a synchronous raise escapes; BaseException after the break | caught: 294 differ, 80 cases where it did not embed what old embedded |
+   | reversed reading order | order | caught: 308 differ |
+   | no `break` | stopping point | caught: 23 differ |
+   | degraded flag not set | flag | caught: 256 differ |
+   | BaseException swallowed | SystemExit/KeyboardInterrupt | caught: 183 differ |
+   | no cancel of unread spans | cancelled spans left behind | caught: 4 cases with calls still running |
+   | matched_span lower-cased | match record | caught: 98 differ |
+   | wait for every span before reading | the wait | caught: 4 differ, 99 with calls still running |
+   | the `except CancelledError: raise` clause deleted | none visible | not caught: equivalent, because a captured CancelledError is raised again at the same point |
+
+4. **The timing script, offline against a fake Ollama on loopback** (inside `unshare -rn`; harness in
+   `offline_harness/`):
+   - Refusals, exit 2: the lock not committed; --old not at the base commit; no witness strings; no server; a
+     canary under the floor; the model missing.
+   - The call-cap abort exits 2. A server version change voids the run, exit 2.
+   - A clean fake: exit 0. Every old/new pair is the same, and old/old and new/new differ 0. 27.1 s old, 4.7 s new.
+   - Every 4th call failing: exit 1, degraded on both arms. The old/old and new/new differences (16, 17) show that
+     the old/new differences (36) come from the server, not the fix.
+   - **A fake server with an accept backlog of 5 (Python's default):** exit 1. 533 ReadErrors, 103 degraded runs
+     on the new arm, and the new arm is slower (132 s vs 27 s). This is the burst in "Does NOT solve" below, made
+     real. The script reports it instead of a speed-up.
+   - To rerun: `sh offline_harness/setup.sh <worktree> <new dir>`, then
+     `env -i PATH=/usr/bin:/bin HOME=$HOME unshare -rn sh offline_harness/cases.sh <worktree>/.venv/bin/python <new dir> offline_harness/fake_ollama.py`.
+
+## Cold review CC (on v1 of the fix, the first offline script, the timing script and the lock)
+
+| # | finding | disposition |
+|---|---|---|
+| 1 | a hang after the break point now blocks the return | fixed: unread spans are cancelled, not awaited (check 2, "hang") |
+| 2 | SystemExit/KeyboardInterrupt from a span old never reached now kills the loop | fixed: each task keeps its BaseException; it is raised only when the old loop would have reached that span |
+| 3 | a synchronous raise from embed_fn escaped | fixed: the call is inside the task's try (check 2, "sync") |
+| 4 | up to 39 concurrent calls to the proxy, with no cap | stated below; measured offline (backlog-5 case); the B4 run counts degraded runs and error types |
+| 5 | an exception object returned (not raised) | now the same as old: it reaches `_cosine_distance` and raises TypeError there (check 2, "retexc") |
+| 6 | the rest holds | — |
+| (a)–(h) | the offline script missed BaseException, hang, sync raise, case of matched_span, weak break coverage, unasserted call totals, no coverage gate, usage name | all added (check 2). Call totals are checked as "old's texts are a subset of new's" |
+| 7 | degraded runs not counted | counted per arm. Exit 1 if any run is degraded or any old/new pair differs |
+| 8 | pooled median | replaced by a per-question table: span count, median and range per arm, old/new ratio |
+| 9 | the call-cap abort escaped as SystemExit from a task | the embedder raises an Exception and sets a flag; main aborts with exit 2 on the flag |
+| 10 | --old and --new not tied to commits | --old must be the base commit's blob, --new HEAD's blob; HEAD and dirty files recorded |
+| 11 | the call-count basis left out whole-question calls | basis now 8,556 + 432 + 5 + 4 = 8,997 (cap 12,000) |
+| 12 | the rate floor compared generation with embedding; checked only at start and end | basis restated as uncalibrated; a canary after every replicate must reach the floor and at least half the first canary's rate |
+| 13 | the witness is self-attested; contention not detected | the record says self-attested; loaded models recorded at every canary and compared start/end |
+| 14 | B4 direct, not the production path | stated in the script and in the summary |
+| 15 | run.json stored the B4 address | the address is no longer written; the id is |
+
+The changes made after CC are reviewed by cold review CD before the B4 run.
+
+## Does NOT solve
+
+- **The burst.** A question of 24 words now sends up to 46 embedding requests at once (39 for the longest
+  question in the lock). A server or proxy that refuses or times out under that burst turns a span call that used
+  to succeed into a failure. That sets the degraded flag, which turns off the boost. The offline backlog-5 case
+  shows this can happen. Whether the LiteLLM proxy and E/F do it is not measured; B4 is measured instead (ruling
+  23a). Sending all spans in one embedding request (the API takes a list) would remove the burst, but it changes
+  the embedder's interface and is not done here.
+- **Extra calls.** Spans after the point where every key has matched are started, then cancelled. The server may
+  already have done the work. Offline: 391,515 old calls vs 564,197 new.
+- **The production embedder's own print.** `_get_embedding` prints a `[TIMING]` line per call. More calls start,
+  and their lines come in finishing order, not span order.
+- **B4 is not production.** The saving measured on B4 is what B4's own parallelism gives. E/F behind the LiteLLM
+  proxy may give more or less.
