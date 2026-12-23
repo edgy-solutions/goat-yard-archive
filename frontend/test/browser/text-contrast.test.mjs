@@ -6,9 +6,10 @@
 // The test opens the site at desktop and phone width, reaches eight states (home, an answer shown, About, Contact, Privacy,
 // Terms, the "Write to us" form, the report form) and, for every visible element with its own text (or an input with a
 // placeholder) whose computed colour is one of the old or new colours, or within 12 in every RGB channel of one of them,
-// computes the WCAG ratio of the element's declared colour against its nearest painted background, composited over the
-// ancestors' background colours without applying opacity (the home fade is another test's business).  Compositing starts
-// at the nearest ancestor whose background is opaque.  A background image, filter, backdrop filter other than a plain
+// computes the WCAG ratio of the colour the visitor sees (the element's colour with its own alpha and every ancestor's
+// opacity applied) against its background (the ancestors' background colours, each faded by the opacity above it).
+// Compositing starts at the nearest ancestor whose background is opaque; an opacity below 1 on that ancestor or under it
+// makes the element "not computable".  This branch sits on #78 (no home fade); on main the home text is faded to 60%.  A background image, filter, backdrop filter other than a plain
 // blur(), or blend mode in the chain below that makes the element "not computable" and fails the test (a plain blur of a
 // uniform cream backdrop does not change the colour behind the text; such elements are counted and reported).  It asserts:
 // the old colours are on no text element at all; at least one new-colour element is found in every state and 25 over all states;
@@ -66,9 +67,15 @@ const MEASURE = (restrict) => `(()=>{
                 ['backdrop-filter', /^blur\\([^)]*\\)$/.test(bf) ? 'none' : bf, 'none'], ['mix-blend-mode', c.mixBlendMode, 'normal']].find(([, v, ok]) => v !== ok);
             if (odd) return { notComputable: chain[i].tagName + ' ' + odd[0] + ': ' + odd[1] };
         }
-        let bg = [255, 255, 255];
-        for (let i = 0; i < css.length; i++) if (i >= start) bg = over(bg, parse(css[i].backgroundColor));
-        return { ratio: ratio(textColour, bg), bg: bg.map(Math.round).join(","), bgLum: lum(bg) };
+        for (let i = 0; i <= start; i++) if (parseFloat(css[i].opacity) < 1) return { notComputable: chain[i].tagName + ' opacity ' + css[i].opacity + ' at or under the opaque background' };
+        let bg = [255, 255, 255], fade = 1;
+        for (let i = start; i < css.length; i++) {
+            if (i > start) fade *= parseFloat(css[i].opacity);
+            const b = parse(css[i].backgroundColor);
+            bg = over(bg, [b[0], b[1], b[2], b[3] * fade]);
+        }
+        const seen = over(bg, [textColour[0], textColour[1], textColour[2], textColour[3] * fade]);
+        return { ratio: ratio(seen, bg), bg: bg.map(Math.round).join(","), bgLum: lum(bg), fade, seen: seen.map(Math.round).join(",") };
     };
     const excluded = (el) => (el.disabled || el.closest("[disabled]")) ? "disabled" : null;
     const root = ${restrict ? `document.querySelector(${JSON.stringify(restrict)})` : 'document.body'};
@@ -93,7 +100,7 @@ const MEASURE = (restrict) => `(()=>{
             if (!isOld && !isNew) out.unknownNear.push(rec);
             const m = bgOf(el, c);
             if (m.notComputable) { out.notComputable.push({ ...rec, why: m.notComputable }); continue; }
-            out.found.push({ ...rec, old: isOld, ratio: m.ratio, bg: m.bg, bgLum: m.bgLum });
+            out.found.push({ ...rec, old: isOld, ratio: m.ratio, bg: m.bg, bgLum: m.bgLum, fade: m.fade, seen: m.seen });
         }
     }
     out.blurOnly = blurOnly;
@@ -148,7 +155,7 @@ for (const [name, size] of [['desktop', DESKTOP], ['phone', PHONE]]) {
                 const mine = m.found.filter((e) => !e.old); const family = m.found;
                 for (const e of mine.filter((x) => x.bgLum <= 0.5)) tally.dark.add(`"${e.text}" rgb(${e.colour}) ${f(e.ratio)}:1`);
                 assert.ok(mine.length >= 1, `${where}: the probe found no element in the new colours (a probe that finds nothing fails)`);
-                for (const e of family) assert.ok(e.ratio >= 4.5, `${where}: "${e.text}" rgb(${e.colour}) on rgb(${e.bg}) is ${f(e.ratio)}:1, needs 4.5:1`);
+                for (const e of family) assert.ok(e.ratio >= 4.5, `${where}: "${e.text}" rgb(${e.colour}) at opacity ${e.fade} (seen as rgb(${e.seen})) on rgb(${e.bg}) is ${f(e.ratio)}:1, needs 4.5:1`);
                 tally.perState[`${state}/${name}`] = mine.length;
                 tally.total += mine.length;
                 tally.blur += m.blurOnly;
@@ -160,4 +167,34 @@ for (const [name, size] of [['desktop', DESKTOP], ['phone', PHONE]]) {
 test('over all states and both sizes at least 25 elements were found in the new colours', () => {
     console.log('per-state counts (new-colour elements): ' + JSON.stringify(tally.perState) + ' total ' + tally.total + ' (blur-only backdrop layers crossed: ' + tally.blur + '); new-colour uses on a dark background: ' + [...tally.dark].join('; '));
     assert.ok(tally.total >= 25, `only ${tally.total} found`);
+});
+
+// Source check, for the states the browser part does not open (loading, errors, footnotes, the consent box, ...):
+// no text class in an old colour anywhere in src, and no class list that puts a new colour together with an opacity
+// below 100 (a fade would undo the darkening).  An ancestor's fade is seen only by the browser part.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+test('source: no text in the old colours, and no new-colour text faded by opacity in the same class list', () => {
+    const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src');
+    const files = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p); else if (/\.(tsx?|jsx?|css)$/.test(e.name)) files.push(p); } };
+    walk(src);
+    assert.ok(files.length >= 10, `only ${files.length} source files found under ${src}`);
+    const oldText = /(?:^|[\s"'`{])(?:[a-z-]+:)*(?:text|placeholder|decoration)-\[#(?:8D6E63|A1887F)\]/gi;
+    const bad = [], faded = [];
+    let classLists = 0;
+    for (const f of files) {
+        const body = fs.readFileSync(f, 'utf8');
+        for (const m of body.matchAll(oldText)) bad.push(`${path.relative(src, f)}: ${m[0].trim()}`);
+        for (const m of body.matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\})/g)) {
+            classLists++;
+            const cl = m[1] ?? m[2];
+            if (/text-\[#(?:81645A|866C63|98796E)\]/i.test(cl) && /(?:^|\s)opacity-(?!100\b)\d+/.test(cl)) faded.push(`${path.relative(src, f)}: ${cl.slice(0, 120)}`);
+        }
+    }
+    assert.ok(classLists >= 100, `only ${classLists} class lists read: the scan is not seeing the source`);
+    assert.deepEqual(bad, [], 'text in an old colour');
+    assert.deepEqual(faded, [], 'new-colour text faded by an opacity class');
 });
