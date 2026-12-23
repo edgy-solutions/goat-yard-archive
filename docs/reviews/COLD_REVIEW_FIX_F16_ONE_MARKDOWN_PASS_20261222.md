@@ -41,14 +41,14 @@ ingest stores for the reader), Lane A1's comparison and BU's agree:
 | BT-6 | NIT | The test copy's comment gave the wrong lines. | Fixed. The patch script computes the lines from the file. |
 | BT-7 | IMPORTANT (test), confirmed | Test 10 runs only the copy. The new test file passes 8, 9 and 10 on the old component, and only test 7's sha256 ties the copy to the code. | Stated under "Does NOT solve" here and in the PR. The render comparison is the behavioural evidence, and it is not committed: it reads the Gill text on the lane machine. |
 | BT-8 | NIT | The control did not pin the `\!` or code-span cases. | The control now pins `\!`, `\\!`, a lone `\`, `\\`, the list item, and the mark collision. Code is outside the copy and is stated. |
-| BU-1 | NIT, confirmed | A backslash glued to a reference (`back\Matt. v. 3`) escaped the placeholder's `[` and showed the placeholder text. | Fixed after BU. A lone backslash there is written `&#92;`. **Unreviewed.** |
+| BU-1 | NIT, confirmed | A backslash glued to a reference (`back\Matt. v. 3`) escaped the placeholder's `[` and showed the placeholder text. | Fixed after BU. A lone backslash there is written `&#92;`. **Reviewed by BV.** |
 | BU-2 | NIT, confirmed | A placeholder inside a link destination, image alt, tilde-fence info line or autolink is not a link. The visitor sees `%5Bref%5D(...)` in an address. 10 of 6,000 fuzz strings; 0 in the corpus. Also: a link label (`[x]` with a definition) just before a reference. | Left, and stated. Only model text could write these, and the old code broke them in its own way. |
-| BU-3 | NIT, confirmed | A literal `&#33;` in code just before a reference showed as `!`. | Fixed after BU. Only the character this code rewrote is restored. **Unreviewed.** |
+| BU-3 | NIT, confirmed | A literal `&#33;` in code just before a reference showed as `!`. | Fixed after BU. Only the character this code rewrote is restored. **Reviewed by BV.** |
 | BU-4 | NIT, not a regression | `*Matt. v. 3*word` does not pair, because a placeholder starts with `[` and ends with `)`. The old code did not pair it either. | Left. 0 in the corpus. |
 | BU-5 | NIT | The 16-space indent in `renderToken`. | Left, to keep the diff readable. Reindenting would also move test 7's sha256. |
 | BU-6 | IMPORTANT (test), confirmed | Same as BT-7. BU suggests a test that renders the real component. | Same disposition as BT-7. A render test would need the bundler in the test run, and the page test file uses only Node built-ins today. |
 
-**After BU.** The BU-1 and BU-3 fixes change the component after the last review, and they are not reviewed. Lane A1
+**After BU.** The BU-1 and BU-3 fixes changed the component after BU. The joint cold review BV, below, reviewed them. Lane A1
 reran on the final file:
 - the probes, including BU-1 and BU-3;
 - the comparison by line and by paragraph: the same 37 and 197, and 0 worse;
@@ -79,6 +79,37 @@ in the merge commit that brings this fix in. The update has three parts:
 - control 9, rewritten to pin the placeholder text.
 
 BU judged the copy faithful and the control sound.
+
+## Joint cold review BV (ruling 20261222h)
+
+Chris's ruling of 22 December: "The changes made after cold review (#51, #55, #56, #59) get one cold review together
+before any of them is marked ready." Cold reviewer BV read this PR at 7a40932, without having seen it written, as
+part D of that joint review.
+
+BV rendered the old and new `TextWithVerses` with react-dom/server. The inputs were 55 chosen by hand and 30,000
+random ones built from Markdown characters, backslashes, `!`, backticks, entities and references.
+- No input threw.
+- The BU-1 and BU-3 fixes hold. BV checked these inputs: `back\ Matt. v. 3`, `x \Matt. v. 3` (where the `&#92;`
+  rewrite fires), `\\Matt`, `\\\Matt`, `` `\Matt. v. 3` ``, `` `!Matt. v. 3` ``, `` `&#92;` Matt. v. 3 `` (an entity
+  the author typed stays text), `&#33;Matt` and `bang\\! Matt`. Each shows the same visible characters as before, and
+  the reference is its own element. The `rewritten` record tells this code's rewrites apart from an entity the
+  author typed, including inside code.
+- The wanted fix works. `*italic Matt. v. 3 more*` gives one `<em>`. `*Matt. v. 3*`, `**bold Matt. v. 3**`, list
+  items, block quotes and headings all hold the reference.
+- A backslash at a line end, before a newline and a reference, is now a real line break. That follows from one
+  Markdown pass and is expected.
+
+| # | Rating | Finding | Disposition |
+|---|---|---|---|
+| BV-6 | NIT, confirmed | Placeholder text shows in a link title (`title="[ref](#twv-token-0)"`), an angle-bracket destination, an autolink and a fenced block's info string. In the last case the info text is lost (16 of 30,000 random inputs). The old component showed the reference text there. | Left, and stated, as with BU-2. Each case needs a link title, destination, autolink or fence line holding a reference, which neither Gill nor the model's prose writes. Nothing crashes. |
+| BV-7 | NIT, confirmed | `![alt Matt. v. 3](x.png)` gives `alt="alt ref"`. The old output was broken text. A visitor sees alt text only when the image fails. | Left. |
+| BV-8 | NIT, plausible | A text that defines `[ref]: http://x` as a link reference would turn a bare `[ref]` elsewhere in the text into a link. The placeholders themselves are inline links and are safe. | Left. It is remote. |
+
+What held, per BV: nothing crashes; the backslash and entity bookkeeping holds, including in code spans and for an
+entity the author typed; the italic pairing is fixed.
+
+The BU-1 and BU-3 fixes are now reviewed. No code changed after BV. Lane B has been asked to check this fix in a
+browser at desktop and phone width.
 
 ## Does NOT solve
 
