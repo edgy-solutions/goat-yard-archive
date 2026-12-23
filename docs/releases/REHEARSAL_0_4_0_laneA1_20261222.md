@@ -37,6 +37,11 @@ commits and no rebase:
 | #28 R13: the gallery check looks for a read of the scan field | 7af48d8, then 6cf4f87 (carries 4567da8) | clean (merges 2f046ad, 4287d3b) |
 | #51, #55, #56, #59: joint cold review BV recorded (docs) | b7e2907, 6679b9e, 151a0a1, df26c79 | clean (merges 4df6934, b72502c, dc73096, d163ecc) |
 | #40 F19, third read-through | 278ef1c | clean (merge 4a149ff) |
+| #40 F19-b checks its scenario held (cold review CB) | 1fb3b40 | clean (merge 39a2b8f) |
+
+**#51 and #59 were closed on 2026-12-23** under ruling 20261223a: page fixes reach visitors from main, so Lane
+B's #57 and #49 are the base. Their merges are still in this tree. When Lane B's batch PR from main lands, the
+rehearsal takes it in their place, and every suite is run again.
 
 #15 and #4 were merged after the others, so their conflicts are resolved
 against the whole stack.
@@ -145,8 +150,8 @@ The fix merges change frontend/src (App.tsx, ScanGallery.tsx, TextWithVerses.tsx
 
 ## Every suite after each merge (ruling 20261222h, offline)
 
-Since ruling 20261222h, every suite is rerun after every merge, passing ones included: the helm lint and render, charts/, tools/, backend/, evals/, frontend/ with tsc, and the fault files. The runs are at 2f046ad, 4287d3b, 4df6934, b72502c, dc73096, d163ecc and 4a149ff.
-- **Green suites, the same on all seven trees.**
+Since ruling 20261222h, every suite is rerun after every merge, passing ones included: the helm lint and render, charts/, tools/, backend/, evals/, frontend/ with tsc, and the fault files. The runs are at 2f046ad, 4287d3b, 4df6934, b72502c, dc73096, d163ecc, 4a149ff and 39a2b8f.
+- **Green suites, the same on all eight trees.**
   - helm lint: 0 failed, three times.
   - helm template: 1238, 168, 1160 and 168 lines. All four are refused without the Secret names.
   - charts/: all nine tests pass, and mutate_d007 behaves as declared, 10 of 10.
@@ -159,7 +164,7 @@ Since ruling 20261222h, every suite is rerun after every merge, passing ones inc
   - `_bc` gives rc 1, with F13 passing (#53) and F9, F10 and F11 failing.
   - The page register fails 5 tests: F1, page F5 and the three F3 reads.
   - The BC page file passes 16 of 16.
-  - From 4a149ff, `_bx` gives rc 1, with 6 preconditions passing and F19-a and F19-b failing. The run script counts 0 pass-lines for it, because its preconditions print `PRE-PASS`; the log shows all six.
+  - From 4a149ff, `_bx` gives rc 1, with 6 preconditions passing and F19-a and F19-b failing. The run script counts 0 pass-lines for it, because its preconditions print `PRE-PASS`; the log shows all six. From 39a2b8f it has 7 preconditions (PRE-6 from cold review CB), all passing, and F19-a and F19-b still fail.
 - **A fault in my run script, found at 2f046ad and fixed there.** The script ran backend/test_answer_path_faults.py without `env -i`. The file's environment allow-list refused (rc 2, no result), as designed. Every run since uses `env -i`.
 - **Lane B's browser check of the seven fix PRs**, at 1440x900 and at 390x844 with touch, offline, with the answer text and verse text mocked (Lane B, 2026-12-22 23:13). Six look as described at both widths. #53 is right offline only. Lane B saw nothing worse than the base, and no interaction between the fixes. The base faults Lane B saw are in release-0.4.0 too: on a phone the gallery does not scroll to the cited page (Lane B's #58 on main), and Sign In is clipped at 390 px (#48). Lane B's third base fault, a search that never sends when the sign-in script cannot load, is fixed on this stack by #28 (26e4d53, the four-second wait). Bare release-0.4.0 lacks that fix.
 
