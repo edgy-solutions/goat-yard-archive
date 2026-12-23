@@ -116,6 +116,10 @@ function extractCitedSids(answer: string): Set<string> {
 
 // worker/feedback.js LIMITS.passage; longer would be refused, losing the message.
 const MAX_PASSAGE = 300;
+// How long "Write to us" waits for the server before it says the message did not reach us.  Without a limit a
+// server that never answers left "Sending…" on the button for good (Chris, 2026-12-20: a wait with no end is a
+// fault wherever it happens).  The server stores the message and posts to Slack; it answers in well under this.
+const FEEDBACK_TIMEOUT_MS = 15_000;
 
 // The page address sent with a message: origin and path, plus the `view` parameter if present.  Every other
 // parameter and the fragment stay behind (the server drops them too), so no sign-in or tracking value is sent.
@@ -190,9 +194,12 @@ function App() {
             $set: { has_reported_issue: true }
         });
 
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), FEEDBACK_TIMEOUT_MS);
         try {
             const res = await fetch('/api/feedback', {
                 method: 'POST',
+                signal: controller.signal,
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     issue_type: issueType,
@@ -217,6 +224,8 @@ function App() {
             }
         } catch (e) {
             console.error('Report did not reach the server:', e);
+        } finally {
+            window.clearTimeout(timeoutId);
         }
         return 'failed';
     };
