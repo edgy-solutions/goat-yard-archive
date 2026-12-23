@@ -10,9 +10,9 @@ import { useQuery } from '@tanstack/react-query';
 const BOOKS = "Gen|Exod|Lev|Num|Numb|Deut|Josh|Judg|Ruth|Sam|Kgs|Chr|Ezra|Neh|Est|Job|Ps|Psal|Prov|Eccl|Cant|Isa|Jer|Lam|Ezek|Dan|Hos|Joel|Amos|Obad|Jon|Mic|Nah|Hab|Zeph|Hag|Zech|Mal|Matt|Mark|Luke|John|Acts|Rom|Cor|Gal|Eph|Phil|Col|Thess|Tim|Tit|Phm|Heb|Jas|Pet|Jude|Rev";
 // Pattern: [optional 1-3] Book[suffix][. or ,] chapter. verse[,verse,verse...] (verse is REQUIRED)
 // Include all Roman numeral letters: i, v, x, l, c, d, m
-// Support verse lists like "14,15" or "14, 15"
+// Support verse lists like "14,15" or "14, 15"; a lone 1-3 that starts the next reference is that reference's ("v. 3, 2 Cor. iv. 6")
 // Support comma after book: "1 John, iii. 8"
-const GILL_REF_REGEX = new RegExp(`[1-3]?\\s?(?:${BOOKS})[a-z]*[.,]?[\\s\\xa0]+[ivxlcdmIVXLCDM0-9]+[.:]\\s*[0-9]+(?:[,\\s]*[0-9]+)*\\.?`, 'g');
+const GILL_REF_REGEX = new RegExp(`[1-3]?\\s?(?:${BOOKS})[a-z]*[.,]?[\\s\\xa0]+[ivxlcdmIVXLCDM0-9]+[.:]\\s*[0-9]+(?:[,\\s]*(?![1-3]\\s?(?:${BOOKS})[a-z]*[.,]?[\\s\\xa0]+[ivxlcdmIVXLCDM0-9]+[.:])[0-9]+)*\\.?`, 'g');
 
 interface VerseHoverProps {
     reference: string;
