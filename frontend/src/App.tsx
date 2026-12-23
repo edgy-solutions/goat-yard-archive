@@ -447,21 +447,15 @@ function App() {
         return pages;
     };
 
-    // We need Original Dims for the scan. 
-    // In a real app, this should come from Metadata or config. 
-    // We'll hardcode or use MOCK_CITATION dims for now as a default
+    // No fixed scan size. The highlight boxes are in the scan's own pixels,
+    // and the scans are served as they were measured (setup_minio.py uploads
+    // the page PNGs unchanged). Their widths differ by volume (3360, 3424,
+    // 3584) and, in volumes 4 and 8, from page to page, so any fixed size puts
+    // the box off the words on some page. With null, the viewers scale by the
+    // image's own naturalWidth and naturalHeight.
     const getOriginalDims = (ev: EvidenceItem | null) => {
-        if (!ev) return null;
-
-        // Dimensions specific to each volume based on original scans
-        if (ev.vol === 1) {
-            return { w: 3584, h: 5400 };
-        } else if (ev.vol === 7) {
-            return { w: 3360, h: 5400 };
-        }
-
-        // Default / Fallback (Let logic default to naturalWidth or these dims)
-        return { w: 3360, h: 5400 };
+        void ev;
+        return null as { w: number; h: number } | null;
     };
 
     // Mobile State
