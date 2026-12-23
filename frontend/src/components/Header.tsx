@@ -19,8 +19,8 @@ export default function Header({ onOpenAbout, onOpenContact }: HeaderProps) {
 
             <div className="header-right flex items-center">
                 <nav className="header-nav flex text-xs font-bold font-sans uppercase tracking-wider text-[#8D6E63]">
-                    <button onClick={onOpenAbout} className="hover:text-[#4A3B32] transition-colors">About</button>
-                    <button onClick={onOpenContact} className="hover:text-[#4A3B32] transition-colors">Contact</button>
+                    <button onClick={onOpenAbout} className="py-1.5 hover:text-[#4A3B32] transition-colors">About</button>
+                    <button onClick={onOpenContact} className="py-1.5 hover:text-[#4A3B32] transition-colors">Contact</button>
                     {/* Future: Donate/Store Link */}
                 </nav>
 
