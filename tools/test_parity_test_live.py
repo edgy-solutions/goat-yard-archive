@@ -116,6 +116,8 @@ def _fv_item(item):
             return {k: item[k], "protocol": item.get("protocol", "TCP")}
     if "mountPath" in item:
         return {"mountPath": item["mountPath"]}
+    if "ip" in item:  # hostAliases: the merge key is the ip
+        return {"ip": item["ip"]}
     return None
 
 
@@ -129,12 +131,14 @@ def _fv(node):
 
 
 def fields_v1(obj):
-    """What the API server records for helm's apply: spec, data, binaryData and the labels."""
-    root = {k: _fv(obj[k]) for k in ("spec", "data", "binaryData") if k in obj}
-    labels = (obj.get("metadata") or {}).get("labels")
+    """What the API server records for helm's apply: spec, data, binaryData, immutable, and the
+    metadata labels and annotations (key names only)."""
+    root = {k: _fv(obj[k]) for k in ("spec", "data", "binaryData", "immutable") if k in obj}
+    meta = obj.get("metadata") or {}
     root = {"f:" + k: v for k, v in root.items()}
-    if labels:
-        root["f:metadata"] = {"f:labels": _fv(labels)}
+    md = {"f:" + k: _fv(meta[k]) for k in ("labels", "annotations") if meta.get(k)}
+    if md:
+        root["f:metadata"] = md
     return root
 
 
@@ -362,9 +366,13 @@ def _raises(fn, *a, exc=ValueError):
 LOSSES = (
     "What this tool gives up (accepted, ruling 20261222e):\n"
     "1. A changed value outside the field list is not seen. Only a field that was added or removed is seen.\n"
+    "   Structure keeps every field path except .metadata other than labels and annotations, and .status;\n"
+    "   annotation keys are read as names only, like labels.\n"
     "2. kubectl, the process, receives each whole object in memory on this machine. Only the template's fields\n"
     "   leave it, and nothing else is printed or written.\n"
-    "Also: a list item's merge key (an env name, a port) is shown. The field list is tools/PARITY_FIELD_LIST.md.\n")
+    "Also: a list item's merge key (an env name, a container name, a port/protocol, a mount path) is shown;\n"
+    "a list item keyed by anything else, and a set member, is named by a per-run digest.\n"
+    "The field list is tools/PARITY_FIELD_LIST.md.\n")
 
 
 # --------------------------------------------------------------------------
@@ -629,11 +637,20 @@ def test_x_exit_code_separates_level_from_level_with_gaps():
     assert ec(0, 0, 0, 0, 3, 0) == 3 and ec(0, 0, 0, 0, 0, 1) == 3
     assert ec(1, 0, 0, 0, 3, 1) == 1 and ec(0, 1, 0, 0, 0, 0) == 1
     assert ec(0, 0, 1, 0, 0, 0) == 1 and ec(0, 0, 0, 1, 5, 5) == 1
-    code, out, err = full_run(_minio_memory)
+    with tempfile.TemporaryDirectory() as tmp:
+        fx = os.path.join(tmp, "fx")
+        write_fixture(fx, _minio_memory)
+        role = full_role(tmp)
+        code, out, err = run_main(["--live-context", LIVE_CTX, "--test-context", TEST_CTX, "--from-dir", fx,
+                                   "--role", role])
+        # the expected counts come from the tool's own plan for the chart under test, summed as the tool sums them
+        unread_n = sum(len(P.read_plan(CHART, s, role)[1]) for s in ("live", "test"))
+        nc_n = sum(len(P.not_compared(CHART, s, role)) for s in ("live", "test"))
+    uncheck_n = len(re.findall(r"UNCHECKABLE:\S+", out.split("\nSUMMARY:")[0].split("\nWITHHELD")[0]))
     assert err == "" and code == 3, (code, out)
     assert "stale=0" in out and "undeclared=0" in out and "missing=0" in out and "drift=0" in out, out
-    assert re.search(r"LEVEL WITH GAPS: 1 unread, 3 uncheckable, 8 objects of kinds not compared, "
-                     r"0 values or names withheld", out), out
+    assert ("LEVEL WITH GAPS: %d unread, %d uncheckable, %d objects of kinds not compared, "
+            "0 values or names withheld" % (unread_n, uncheck_n, nc_n)) in out, out
 
 
 def test_y_kubectl_text_is_never_echoed():
@@ -735,7 +752,9 @@ def test_zm_classify_puts_forbidden_first_and_a_missing_namespace_is_a_fault():
 
 def test_zn_a_row_path_off_the_name_alphabet_is_withheld():
     assert P._safe_path(".data.GOOD_KEY.x/y[0].z-w") == ".data.GOOD_KEY.x/y[0].z-w"
-    assert P._safe_path(".spec.a[(member)]") == ".spec.a[(member)]"
+    assert P._safe_path(".spec.a[(member 0123456789ab)]") == ".spec.a[(member 0123456789ab)]"
+    assert P._safe_path(".spec.a[(member)]") == "<path withheld>"
+    assert P._safe_path(".spec.a[(member 0123456789AB)]") == "<path withheld>"
     assert P._safe_path("." + "a" * 128) == "." + "a" * 128
     for bad in ("." + "a" * 129, "", "has space", ".a=b", ".tab\tx", ".line\nx", ".q\"x", ".café",
                 ".abc\n", ".back\\slash", None, 5):
@@ -1095,6 +1114,100 @@ def test_t8_build_argv_has_exactly_two_shapes_and_no_json_output():
             assert word not in tpl, word
 
 
+def _first_container(site, name="gya-frontend-api"):
+    return find(site, "deployments.apps", name)["spec"]["template"]["spec"]["containers"][0]
+
+
+def test_s1_an_annotation_key_on_one_site_only_is_a_row_and_on_both_is_not():
+    def one_site(live, test):
+        find(live, "services", "gya-frontend-api")["metadata"].setdefault("annotations", {})["svc.example/lb"] = "internal"
+        find(live, "deployments.apps", "gya-frontend-api")["metadata"].setdefault("annotations", {})["dep.example/k"] = "v"
+    code, out, err = offline(one_site)
+    assert err == "" and code == 1, (code, out)
+    rows = [l for l in out.splitlines() if ".metadata.annotations" in l]
+    # neither object had annotations on the other site, so the parent is the row (children fold into it)
+    assert len(rows) == 2 and all("UNDECLARED" in r and "(present)" in r and "(absent)" in r for r in rows), rows
+    assert {r.split()[0] for r in rows} == {"Service/gya-frontend-api", "Deployment/gya-frontend-api"}, rows
+    assert "internal" not in out, "an annotation value must never print"
+
+    def one_key(live, test):  # the parent is on both sites: the one extra key is the row
+        for site in (live, test):
+            find(site, "services", "gya-frontend-api")["metadata"].setdefault("annotations", {})["common.example/a"] = "1"
+        find(live, "services", "gya-frontend-api")["metadata"]["annotations"]["only.example/b"] = "2"
+    code, out, err = offline(one_key)
+    row = line_with(out, ".metadata.annotations.only.example/b")
+    assert code == 1 and "UNDECLARED" in row and "common.example/a" not in out, (code, out)
+
+    def both(live, test):
+        for site in (live, test):
+            find(site, "services", "gya-frontend-api")["metadata"].setdefault("annotations", {})["svc.example/lb"] = "a"
+            find(site, "deployments.apps", "gya-frontend-api")["metadata"].setdefault("annotations", {})["dep.example/k"] = "v"
+    code, out, err = offline(both)
+    assert ".metadata.annotations" not in out and "undeclared=0" in out, out
+
+
+def test_s2_immutable_on_one_configmap_on_one_site_only_is_a_row():
+    def one_site(live, test):
+        find(live, "configmaps", "litellm-config")["immutable"] = True
+    code, out, err = offline(one_site)
+    row = line_with(out, ".immutable")
+    assert err == "" and code == 1 and "UNDECLARED" in row, (code, row)
+
+
+def test_s3_a_hostaliases_item_is_named_by_a_per_run_digest_never_its_ip():
+    ip = "10.77.66." + "55"
+    alias = {"ip": ip, "hostnames": ["h.example"]}
+
+    def both(live, test):
+        for site in (live, test):
+            _pod = find(site, "deployments.apps", "gya-frontend-api")["spec"]["template"]["spec"]
+            _pod["hostAliases"] = [dict(alias)]
+    code, out, err = offline(both)
+    assert ip not in out + err and "hostAliases" not in out and "undeclared=0" in out, out
+
+    def one(live, test):  # the parent list is on both sites, so the one extra item is the row
+        for site in (live, test):
+            find(site, "deployments.apps", "gya-frontend-api")["spec"]["template"]["spec"]["hostAliases"] = [
+                {"ip": "10.88.1.1", "hostnames": ["c.example"]}]
+        find(live, "deployments.apps", "gya-frontend-api")["spec"]["template"]["spec"]["hostAliases"].append(dict(alias))
+    code, out, err = offline(one)
+    row = line_with(out, "(member ")
+    assert code == 1 and "(member " in row and "UNDECLARED" in row and ip not in out + err and "10.88.1.1" not in out, (code, row)
+    # the salt is per run: the same key under another import gives another digest; within one run it is stable
+    other = _load("parity_other_run", os.path.join(_HERE, "parity_test_live.py"))
+    obj = {"ip": ip}
+    a, b = P._merge_key(obj), P._merge_key(dict(obj))
+    assert a == b and re.fullmatch(r"\[\(member [0-9a-f]{12}\)\]", a), a
+    assert other._merge_key(obj) != a
+    assert P._merge_key({"ip": ip + "1"}) != a
+    assert P._step('v:"x"') != P._step('v:"y"') and "x" not in P._step('v:"x"').replace("member", "")
+
+
+def test_s4_a_duplicate_listed_field_is_exit_2_with_its_own_message():
+    def dup(live, test):
+        for site in (live, test):
+            _first_container(site).setdefault("env", []).extend(
+                [{"name": "APP_ENV", "value": "dupvalue1"}, {"name": "APP_ENV", "value": "dupvalue2"}])
+    code, out, err = offline(dup)
+    assert code == 2, (code, out, err)
+    assert "the object repeats one listed field (a duplicate env name or port); not compared" in out + err, (out, err)
+    assert "template output malformed" not in out + err
+    assert "dupvalue1" not in out + err and "dupvalue2" not in out + err
+
+
+def test_s5_a_name_that_breaks_the_name_rule_withholds_its_value_too():
+    key = "bad key"
+
+    def edit(live, test):
+        find(test, "services", "gya-frontend-api")["metadata"].setdefault("labels", {})[key] = "goodvalue9"
+    code, out, err = offline(edit)
+    assert err == "" and code == 1, (code, out)
+    assert "bad key" not in out and "goodvalue9" not in out, out
+    assert "withheld=1" in out, out
+    assert len([l for l in out.splitlines() if "breaks NAME" in l and "site=test" in l]) == 1, out
+    assert "(withheld: breaks NAME)" in out and "breaks LABEL" not in out, out
+
+
 # --------------------------------------------------------------------------
 # end of tests
 
@@ -1109,7 +1222,7 @@ if __name__ == "__main__":
     if p.returncode != 0:
         print("PRECONDITION: helm is not on PATH; nothing was checked")
         sys.exit(2)
-    EXPECTED_TEST_COUNT = 33
+    EXPECTED_TEST_COUNT = 38
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"

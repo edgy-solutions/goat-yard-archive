@@ -15,7 +15,8 @@ A second call per object reads `.metadata.managedFields` as JSON. That records w
 who set them, and no values (see "Structure" below).
 
 A value that breaks its rule is never shown, and the run ends with exit 3, naming the field and the rule.
-A name (a container, env, data key or label key) that breaks the name rule is handled the same way.
+A name (a container, env, data key or label key) that breaks the name rule is handled the same way:
+the name and the value at that path are both withheld, and the pair is counted once.
 
 ## The rules
 
@@ -89,11 +90,17 @@ The daily-limit key joins this list, with its own rule, when #15 renders it.
 
 ## Structure (everything else)
 
-From `.metadata.managedFields`, the tool takes the set of field paths under `.spec`, `.data`,
-`.binaryData` and `.metadata.labels`, without the server-set paths it already drops
+From `.metadata.managedFields`, the tool takes the set of every field path (key names only, never values)
+except: any path under `.metadata` other than `.metadata.labels` and `.metadata.annotations`; any path under
+`.status`; and the server-set paths it already drops
 (`.spec.clusterIP(s)`, the pod template's annotations and creationTimestamp, and the defaulted Service fields).
+Annotation keys are read as structure only, never values, exactly like labels. Top-level fields such as a
+ConfigMap's `immutable` are kept.
 A list item is named by its merge key: an env name, a container name, `<port>/<protocol>`, or a mount path.
-A member of a set-valued list is shown only as `(member)`.
+A list item keyed by anything else (for example a `hostAliases` item keyed by ip), and a member of a
+set-valued list, is named `(member D)`, where D is 12 hex digits of an HMAC keyed with a per-run salt.
+The same member on both sites gets the same name within one run; no value is shown, and the digests differ
+from run to run.
 A path present on one site and not the other is a difference.
 The managers, operations and times of non-helm writes after helm's last write are the DRIFT rows, as today.
 
@@ -105,5 +112,12 @@ The managers, operations and times of non-helm writes after helm's last write ar
    machine. Only the template's fields leave it, and nothing else is printed or written. The tool already
    does this today for every object it reads.
 
-Also stated: a list item's merge key (an env name, a port) is shown, as it is today.
+Also stated: a list item's merge key (an env name, a container name, a port/protocol, a mount path) is shown,
+as it is today. A list item keyed by anything but those four kinds is named by a per-run digest.
 An image tag is shown if it fits the reference grammar, whatever its letters.
+An INADDR host and a LABEL value that obey their rule are shown in full, whatever their letters, as an image
+tag is.
+An image from a registry not on the list is withheld on both sites, so a tag difference there cannot be read.
+A declared difference is matched by path only, so any value at that path passes (it is listed as declared).
+An object that repeats one listed field (a duplicate env name or port) is a read fault, exit 2, and is not
+compared.
