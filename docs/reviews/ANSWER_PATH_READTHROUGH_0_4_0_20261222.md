@@ -50,10 +50,11 @@ Added 2026-12-22T15:12Z (Tue Dec 22 09:12:04 CST 2026), after the release rehear
 
 - A second, smaller pair holds the faults from the second read-through (sign-in, reader view, Hebrew and Greek):
   - `backend/test_answer_path_faults_bc.py` (standalone; run it from the tree root under `unshare -rn`). 7 preconditions, 4 checks (F9, F10, F11, F13). On this branch all 4 fail, exit 1. Exit 2 when a precondition fails, the count moves, the backend imports make a socket or subprocess call, or anything raises.
-  - `frontend/test/answerPathFaultsBC.test.mjs` (`node --test`). 7 PRECONDITION tests and the F13-page guard pass; F12, F14, F15, F16 and F17 fail.
+  - `frontend/test/answerPathFaultsBC.test.mjs` (`node --test`). 9 PRECONDITION tests and the F13-page guard pass; F12, F14, F15, F16, F17 and F18 fail.
   - They are kept apart from the first register on purpose: each check is a few plain lines that call the real code.
   - Cold review BF of 30fa39b found three false passes (F9, F10, F13), all fixed in one disposition commit: `docs/reviews/COLD_REVIEW_ANSWER_PATH_FAULTS_BC_30fa39b_20261222.md`.
   - Cold review BI of the uncommitted F16 and F17 found one false pass (F17 green on a fix that leaves the gallery's scroll wrong), one false fail (F16 stays red after a render-time fix) and one fix shape that could not be built (a typed table in `getOriginalDims`). All three were disposed of before the first commit of F16 and F17: `docs/reviews/COLD_REVIEW_ANSWER_PATH_FAULTS_F16_F17_20261222.md`.
+  - Cold review BK of the uncommitted F18 found one false pass (F18 green on a do-nothing handler, or on the word "onError" inside another attribute) and two ways the element could be misread (a `/>` inside an attribute; the component found by a comment naming it). All three were fixed before the first commit of F18; one false fail (a spread) and one cost of the plain fix are stated: `docs/reviews/COLD_REVIEW_ANSWER_PATH_FAULTS_F18_20261222.md`.
 
 **Shown to be able to pass** (each proof run on a scratch copy, never on the branch):
 - F5: a case-insensitive `_SID_IN_ANSWER_RE` in main.py makes both backend F5 checks pass. Widening App.tsx's two reasoning-panel regexes makes page F5 pass.
@@ -121,9 +122,9 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
   - frontend/src/visibleText.ts:39-42 `SEARCH_ERROR_SENTENCE.rate_limit` holds the same text, on purpose, for every 429.
 - **Test:** backend F8, by running the handler (ruling 20261222e; it replaced 19 rounds of reading main.py's source). The register imports `backend.main` offline, builds a fake signed-in request (request state `user_id`, a bearer header, `RateLimitExceeded` for 100/day) and an anonymous control, and sends each through the app's own exception layer, so starlette chooses the handler. It reads the bytes sent back. F8 passes when the signed-in text, as a reader sees it, has neither "ten inquiries" nor sign-in/sign-up. It exits 2 when main.py registers no 429 handler of its own, when the import fails, attempts a connection or starts a process, or when either answer is not a 429 with visible text.
 
-## Second read-through: sign-in, reader view, Hebrew and Greek (F9 to F17)
+## Second read-through: sign-in, reader view, Hebrew and Greek (F9 to F18)
 
-A second helper, with no part in the code, read the three parts the first pass left out. It reported 9 findings. Lane A1 reread the code for each one. Lane A1 also counted the reference spellings across the 7,912 commentary pages, using spelling counts only. An implementer wrote the tests, and Lane A1 reran them. Each F check from F9 to F15 was turned green by a one-line mutant on a scratch copy, never on the branch. F17 was turned green by a table of the measured sizes plus a gallery scroll that uses the image's own height. F16 cannot turn green without its copy being updated (see F16).
+A second helper, with no part in the code, read the three parts the first pass left out. It reported 9 findings. Lane A1 reread the code for each one. Lane A1 also counted the reference spellings across the 7,912 commentary pages, using spelling counts only. An implementer wrote the tests, and Lane A1 reran them. Each F check from F9 to F15 was turned green by a one-line mutant on a scratch copy, never on the branch. F17 was turned green by a table of the measured sizes plus a gallery scroll that uses the image's own height. F16 cannot turn green without its copy being updated (see F16). F18, first listed as read only, got a test later; it was turned green by an `onError={handleLoad}` mutant on a scratch copy.
 
 ### F9. A signed-in visitor whose sign-in token fails verification is served as anonymous, without a word
 - **What a visitor sees:** the page still shows them signed in. They get the 10-a-day anonymous allowance and the "sign in" wording. Nothing tells them their sign-in was not honoured.
@@ -175,10 +176,17 @@ A second helper, with no part in the code, read the three parts the first pass l
 - **Test:** page F17 runs `getOriginalDims` from the source for each volume, and compares it with the measured table committed in the test. A volume passes if every page of that volume is within 1 pixel of the fixed size, or if the page uses the image's own size (null) and the gallery's scroll no longer falls back to a fixed height of 3800 (ScanGallery.tsx:272; every page is 5400 high; cold review BI-1). Volumes 4 and 8 hold two widths each, so with this table null is their only passing value. Preconditions: the function is found and runs for volumes 1 to 9, and both viewers still prefer the fixed size. A fix in the viewers turns that precondition red, not F17 green.
 - **F17 limits.** The function is rebuilt from its text with Node's own TypeScript stripper, so a typed table inside it builds (BI-3). A name it takes from outside itself (a module-level table) cannot be built: the precondition goes red. The 3800 guard is that exact line; a replacement by another fixed number is not seen.
 
+### F18. A page scan that fails to load stops the scroll to the citation
+- **What a visitor sees:** the reader opens on the gallery, but it never scrolls to the cited page. If any page at or before the cited one, or any later page with highlight boxes, fails to load (a missing scan, a dropped connection), the view stays at the top of the pages shown, which is the page before the cited one, with no message (BK-5; the render was not run).
+- **Where:** frontend `ScanGallery.tsx`. Each page's `<img>` (line 128) has `onLoad={handleLoad}` and no `onError`, so a failed image never reports itself settled. The scroll effect (lines 246-249) asks `pagesBlockingScroll` (src/viewerFocus.ts:281) for pages that are still needed and not loaded, and returns while any remain.
+- **Test:** page F18 reads the page's `<img>` element from the source and asserts that it has an `onError` whose expression is `handleLoad`, or calls `handleLoad(` or `onLoaded(`. Two preconditions. The first imports the real `pagesBlockingScroll`, checks that the gallery still calls it and returns on a non-empty result, and checks two controls: all pages loaded blocks nothing; with page 1 not loaded and page 2 cited, page 1 blocks. The second checks that there is exactly one `<img>` in the page component, that it has `onLoad={handleLoad}`, and that `handleLoad` calls `onLoaded`.
+- **F18 expects one shape of fix** (cold review BK). An `onError` handler that calls the settle function only on some path still passes; a green F18 is judged by reading the handler. A fix made in `pagesBlockingScroll` or in the scroll effect instead turns the first precondition red ("cannot judge"). A handler passed through a spread (`{...props}`) leaves F18 red although it may be a fix. Both are judged by hand.
+- **The plain fix has a cost** (BK-6): with `onError={handleLoad}`, the page marks itself loaded and the canvas effect draws its highlight boxes over a broken image. Whether that is acceptable, or the page should show a "could not load" note, is the fixer's choice; F18 does not tell them apart.
+- **Not run:** the render, the browser's image loading and the scroll.
+
 ### Read, not tested
 - **Plausible, read only:**
-  - When the leaf image before the cited page fails to load, the viewer never scrolls to the citation; the image has no error handler (ScanGallery.tsx, App.tsx ~407-440).
-  - The three loaded fonts probably lack Hebrew and Greek, and the answer text sets no `lang` or `dir`. Punctuation beside a Hebrew word may show on the wrong side.
+  - The three loaded fonts probably lack Hebrew and Greek, and the answer text sets no `lang` or `dir`. Punctuation beside a Hebrew word may show on the wrong side. **No test, and why:** the fonts (Inter, Merriweather, Playfair Display) are served by Google Fonts (frontend/index.html:10-13), so what they cover can be read only by fetching them, which this work does not do; for letters a font lacks, the browser falls back to another font installed on the visitor's machine, so what shows depends on that machine. Where punctuation lands depends on the browser's bidirectional rules, which no offline test here runs. A check for a `dir` attribute would test one shape of fix, not what the visitor sees.
 
 ## Seen but not tested (internal, nothing a visitor sees)
 - main.py never reads the bot's `structured_violations`, `payload` or `meta`.
@@ -196,6 +204,7 @@ A second helper, with no part in the code, read the three parts the first pass l
   - F4 expects the stored label in the answer;
   - F5 mirrors main.py's `refused` rule;
   - F6 expects `_norm_sid` to keep the "?";
+  - F18 expects an `onError` on the page's `<img>` that calls the settle function, and does not run it (see F18);
   - F8 runs the handler on a fake request; what it reports is a property of the handler main.py registers, read from the bytes it sends (ruling 20261222e). Stated limits:
     - the fake request carries only the limit inside the exception, the request state the auth step sets and a bearer header. A fix that tells the visitor apart some other way (re-checking the sign-in token, say) reads as not fixed (exit 1). A handler written to tell this fake from a real request can pass falsely.
     - middleware outside the exception layer (CORS, the auth step) is not run. A body in an encoding other than JSON or plain UTF-8 text is read as sent; a content-encoded body exits 2.

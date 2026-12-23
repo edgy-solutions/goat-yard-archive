@@ -1,4 +1,4 @@
-// FAULT REGISTER, page half (F12, F14, F15, F16, F17): faults found in a read-through of the answer path.
+// FAULT REGISTER, page half (F12, F14, F15, F16, F17, F18): faults found in a read-through of the answer path.
 // F17 judges App.tsx's fixed sizes against a hand-measured table; it reads the size the page scales by, not a drawn box.
 //   node --test test/answerPathFaultsBC.test.mjs   (from frontend/; Node 22.18+ strips the TypeScript types)
 //
@@ -266,4 +266,86 @@ test("F17 highlight boxes are scaled by each volume's real page size", () => {
         }
     }
     assert.deepEqual(failing, [], failing.join(' | '));
+});
+
+// F18. Each leaf in ScanGallery.tsx is a ScanPage. Its <img> has onLoad and no onError, so a scan that fails to
+// load (a 404, say) never reports loaded. pagesBlockingScroll (viewerFocus.ts) keeps blocking on every leaf up to
+// the cited page, and on every later leaf that has boxes, until it has loaded; ScanGallery.tsx returns without
+// scrolling while anything blocks.
+// Visitor sees: the viewer stays at the top of the leaves; the cited lines are never scrolled into view.
+// F18 expects ONE shape of fix (cold review BK): an `onError={...}` attribute on the leaf <img> whose expression is
+// `handleLoad` or calls `handleLoad(` or `onLoaded(`; a precondition pins that handleLoad calls onLoaded. A handler that
+// calls them only on some path still passes: judge a green F18 with a reading of the handler. A fix made in
+// pagesBlockingScroll or in the scroll effect instead turns precondition 14 red ("cannot judge"), and a handler passed
+// through a spread (`{...props}`) leaves F18 red: both are judged by hand (BK-2).
+let pagesBlockingScroll = null;
+let f18ImportError = null;
+try {
+    ({ pagesBlockingScroll } = await import('../src/viewerFocus.ts'));
+} catch (e) {
+    f18ImportError = e;
+}
+// The two component declarations, at the start of a line (a comment or string naming them is not taken; BK-4).
+const scanPageStart = gallerySrc.search(/^const ScanPage: React\.FC/m);
+const scanGalleryStart = gallerySrc.search(/^const ScanGallery: React\.FC/m);
+const scanPageSpan = scanPageStart >= 0 && scanGalleryStart > scanPageStart ? gallerySrc.slice(scanPageStart, scanGalleryStart) : '';
+const scanPageImgs = [...scanPageSpan.matchAll(/<img\b/g)];
+// From `from` (just after an opening `{`) to its matching `}`; braces inside strings are not told apart.
+function braceEnd(text, from) {
+    let depth = 1;
+    for (let i = from; i < text.length; i++) {
+        if (text[i] === '{') depth++;
+        else if (text[i] === '}' && --depth === 0) return i;
+    }
+    return -1;
+}
+// The <img> element ends at the first `/>` outside any `{...}` (BK-3).
+function elementText(text, start) {
+    let depth = 0;
+    for (let i = start; i < text.length - 1; i++) {
+        if (text[i] === '{') depth++;
+        else if (text[i] === '}') depth--;
+        else if (depth === 0 && text[i] === '/' && text[i + 1] === '>') return text.slice(start, i + 2);
+    }
+    return '';
+}
+const scanPageImgText = scanPageImgs.length === 1 ? elementText(scanPageSpan, scanPageImgs[0].index) : '';
+// The onError attribute's expression, or null if the element has no `onError={` attribute (BK-1: text elsewhere does not count).
+function onErrorExpr(el) {
+    const m = el.match(/\sonError=\{/);
+    if (!m) return null;
+    const from = m.index + m[0].length;
+    const end = braceEnd(el, from);
+    return end < 0 ? null : el.slice(from, end).trim();
+}
+const settles = (expr) => expr === 'handleLoad' || /\b(handleLoad|onLoaded)\s*(\?\.)?\s*\(/.test(expr);
+
+test('PRECONDITION F18: pagesBlockingScroll is the real gate and waits on an unloaded leaf before the cited page', () => {
+    assert.ok(!f18ImportError, 'viewerFocus.ts could not be imported: this file cannot judge F18: ' + f18ImportError);
+    assert.equal(typeof pagesBlockingScroll, 'function', 'pagesBlockingScroll is not a function: this file cannot judge F18');
+    assert.ok(gallerySrc.includes('const blocking = pagesBlockingScroll('), 'ScanGallery.tsx no longer calls pagesBlockingScroll: this file cannot judge F18');
+    assert.ok(gallerySrc.includes('if (blocking.length > 0) return;'), 'ScanGallery.tsx no longer returns while blocked: this file cannot judge F18');
+    const pages = [{ page: 1, hasBoxes: false }, { page: 2, hasBoxes: true }];
+    assert.deepEqual(pagesBlockingScroll(pages, 2, { 1: true, 2: true }), [], 'control A: all loaded should not block');
+    assert.deepEqual(pagesBlockingScroll(pages, 2, { 2: true }), [1], 'control B: an unloaded leaf before the cited page should block');
+});
+
+test('PRECONDITION F18: ScanPage has exactly one <img> and it has onLoad', () => {
+    assert.ok(scanPageStart >= 0 && scanGalleryStart > scanPageStart, 'ScanPage / ScanGallery markers not found: this file cannot judge F18');
+    assert.equal(scanPageImgs.length, 1, `ScanPage span holds ${scanPageImgs.length} <img> elements, expected 1: this file cannot judge F18`);
+    assert.ok(scanPageImgText, 'the end of the ScanPage <img> element was not found: this file cannot judge F18');
+    assert.ok(/\sonLoad=\{handleLoad\}/.test(scanPageImgText), 'the ScanPage <img> no longer has onLoad={handleLoad}: this file cannot judge F18');
+    assert.ok(scanPageSpan.includes('if (onLoaded) onLoaded();'), 'handleLoad no longer calls onLoaded: this file cannot judge F18');
+});
+
+test('F18 a leaf whose scan fails to load does not stop the scroll to the citation', () => {
+    const expr = onErrorExpr(scanPageImgText);
+    assert.ok(
+        expr !== null,
+        'ScanPage <img> has onLoad but no onError: a failed scan never settles, and pagesBlockingScroll keeps the gallery from scrolling to the citation',
+    );
+    assert.ok(
+        settles(expr),
+        `ScanPage <img> onError={${expr}} neither is handleLoad nor calls handleLoad( or onLoaded(: the failed leaf may never settle`,
+    );
 });
