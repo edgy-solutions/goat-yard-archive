@@ -11,6 +11,7 @@ import Contact from './pages/Contact';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
 import Footer from './components/Footer';
+import SearchBar from './components/SearchBar';
 import AnalyticsManager from './components/AnalyticsManager';
 import HighlightedContent from './components/HighlightedContent';
 import { TextWithVerses } from './components/TextWithVerses';
@@ -125,7 +126,8 @@ function siteAddress(): string {
 }
 
 function App() {
-    const [query, setQuery] = useState("");
+    // The search box holds its own text (SearchBar); App counts the searches it starts so the box can empty.
+    const [searchCount, setSearchCount] = useState(0);
     const [loading, setLoading] = useState(false);
     // Force HMR refresh
     const [response, setResponse] = useState<SearchResponse | null>(null);
@@ -239,7 +241,7 @@ function App() {
 
     // The question is passed in: Retry and the example questions used to set the box and then search
     // with the old (empty) value, so they did nothing.  A second search is not started while one runs.
-    const handleSearch = async (asked: string = query) => {
+    const handleSearch = async (asked: string) => {
         asked = asked.trim();
         if (!asked || loading) return;
         setLoading(true);
@@ -250,7 +252,7 @@ function App() {
         setFocusedSentenceId(null);
         setShowMobileGallery(false);
         setLastSearchedQuery(asked);
-        setQuery("");
+        setSearchCount(c => c + 1);
 
         // One timeout for the whole search, the sign-in wait included, so the loading dots always end
         // (searchRequest.ts; Chris, 2026-12-20: a wait with no end is a fault wherever it happens).
@@ -930,22 +932,7 @@ function App() {
                     <div className="h-4 md:h-6 bg-gradient-to-t from-[#FAF9F5] to-transparent pointer-events-none"></div>
 
                     <div className="bg-[#FAF9F5] pb-6 px-4 md:px-6">
-                        <div className="max-w-3xl mx-auto shadow-[0_20px_40px_-12px_rgba(0,0,0,0.15)] rounded-full bg-white border border-[#E5E0D8]/50 p-1.5 flex items-center transition-all hover:shadow-[0_25px_50px_-12px_rgba(0,0,0,0.2)] pointer-events-auto ring-1 ring-[#E5E0D8]/50">
-                            <input
-                                className="flex-1 px-4 py-2 bg-transparent text-[#2C241B] placeholder-[#A1887F] focus:outline-none font-ui text-sm sm:text-base leading-relaxed"
-                                placeholder="Ask a question..."
-                                value={query}
-                                onChange={(e) => setQuery(e.target.value)}
-                                onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-                            />
-                            <button
-                                onClick={() => handleSearch()}
-                                disabled={loading}
-                                className="bg-[#2C241B] text-[#E6D5B8] px-6 py-2 rounded-full font-medium text-sm hover:bg-[#3E3226] disabled:opacity-50 transition-colors font-ui tracking-wide shadow-sm"
-                            >
-                                Search
-                            </button>
-                        </div>
+                        <SearchBar onSearch={handleSearch} loading={loading} searchCount={searchCount} />
 
                         {/* Available Books - Discreet Bottom Label */}
                         <div className="text-center mt-3">
