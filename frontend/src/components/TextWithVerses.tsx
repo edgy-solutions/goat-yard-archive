@@ -1,5 +1,5 @@
 import React from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import { useQuery } from '@tanstack/react-query';
 
 // 1. The Regex for Gill's Style
@@ -135,6 +135,58 @@ const VerseHover: React.FC<VerseHoverProps> = ({ reference, children }) => {
 // 2. Footnote Regex: Matches `[^1]`, `[^12]`.
 const FOOTNOTE_REF_REGEX = /\[\^\d+\]/g;
 
+// With markdown on, references and footnote marks are turned into links to these in-page addresses and the whole
+// text is read by the markdown reader once, so bold or slanted words around a reference keep their pair of stars
+// together.  (Cutting the text at each reference first left "**" in one piece and its closing "**" in another, and
+// the visitor saw the stars.)  The `a` renderer below turns the links back into the verse and footnote popups.
+const VERSE_HREF = '#gill-verse:';
+const FOOTNOTE_HREF = '#gill-footnote:';
+
+// A footnote mark: a superscript number that shows the footnote on hover and scrolls to it on click.
+const FootnoteRef: React.FC<{ fnIndex: number; footnotes: string[] }> = ({ fnIndex, footnotes }) => {
+    // Get footnote content by matching prefix "[ID]"
+    const fnContent = footnotes.find(f => f.startsWith(`[${fnIndex}]`)) || "Footnote content not found.";
+
+    const scrollToFootnote = (e: React.MouseEvent) => {
+        e.stopPropagation();
+        const el = document.getElementById(`footnote-${fnIndex}`);
+        if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            // Optional: Flash highlight
+            el.classList.add('bg-yellow-100');
+            setTimeout(() => el.classList.remove('bg-yellow-100'), 2000);
+        }
+    };
+
+    return (
+        <span className="cursor-pointer align-super text-[10px] text-[#8D6E63] font-bold hover:text-[#5D4037]" onClick={scrollToFootnote}>
+            <SimpleTooltip content={fnContent}>
+                <span className="underline decoration-dotted decoration-[#D7CCC8]">[{fnIndex}]</span>
+            </SimpleTooltip>
+        </span>
+    );
+};
+
+// The renderers live outside the component, so each render hands ReactMarkdown the same component types: built
+// inline they would be new types every time, and every verse popup would be remounted (and its verse fetched again)
+// on each redraw of the answer.  The footnotes reach the footnote marks through this context.
+const FootnotesContext = React.createContext<string[]>([]);
+const MarkdownFootnote: React.FC<{ fnIndex: number }> = ({ fnIndex }) => (
+    <FootnoteRef fnIndex={fnIndex} footnotes={React.useContext(FootnotesContext)} />
+);
+const MARKDOWN_COMPONENTS: Components = {
+    p: ({ node, ...props }) => <span {...props} />,
+    a: ({ node, href, children, ...props }) => {
+        if (href?.startsWith(VERSE_HREF)) {
+            return <VerseHover reference={decodeURIComponent(href.slice(VERSE_HREF.length))}>{children}</VerseHover>;
+        }
+        if (href?.startsWith(FOOTNOTE_HREF)) {
+            return <MarkdownFootnote fnIndex={parseInt(href.slice(FOOTNOTE_HREF.length), 10)} />;
+        }
+        return <a href={href} {...props}>{children}</a>;
+    },
+};
+
 interface TextWithVersesProps {
     text: string;
     renderMarkdown?: boolean;
@@ -155,6 +207,31 @@ export const TextWithVerses: React.FC<TextWithVersesProps> = ({ text, renderMark
     // IMPORTANT: Capture groups determine the split output.
     const COMBINED_REGEX = new RegExp(`(${GILL_REF_REGEX.source})|(${FOOTNOTE_REF_REGEX.source})`, 'g');
 
+    if (renderMarkdown) {
+        // Preserve leading/trailing whitespace that ReactMarkdown might strip
+        const leadingSpace = text.match(/^(\s+)/)?.[1] || '';
+        const trailingSpace = text.match(/(\s+)$/)?.[1] || '';
+        const trimmed = text.trim();
+        if (!trimmed) return <span>{text}</span>;
+        const marked = trimmed.replace(COMBINED_REGEX, (match) => {
+            const fn = match.match(/^\[\^(\d+)\]$/);
+            if (fn) return `[\\[${fn[1]}\\]](${FOOTNOTE_HREF}${fn[1]})`;
+            // The reference pattern can take in the space before it: keep that space outside the link's words,
+            // and keep the reference exactly as matched for the verse lookup, as before.
+            const lead = match.match(/^\s*/)?.[0] || '';
+            return `${lead}[${match.slice(lead.length)}](${VERSE_HREF}${encodeURIComponent(match)})`;
+        });
+        return (
+            <span>
+                {leadingSpace}
+                <FootnotesContext.Provider value={footnotes}>
+                    <ReactMarkdown components={MARKDOWN_COMPONENTS}>{marked}</ReactMarkdown>
+                </FootnotesContext.Provider>
+                {trailingSpace}
+            </span>
+        );
+    }
+
     const parts = text.split(COMBINED_REGEX).filter(part => part !== undefined && part !== '');
 
     return (
@@ -170,57 +247,10 @@ export const TextWithVerses: React.FC<TextWithVersesProps> = ({ text, renderMark
                 // 2. Is it a Footnote Ref? `[^N]`
                 const fnMatch = part.match(/^\[\^(\d+)\]$/);
                 if (fnMatch) {
-                    const fnIndex = parseInt(fnMatch[1], 10);
-                    // Get footnote content by matching prefix "[ID]"
-                    const fnContent = footnotes.find(f => f.startsWith(`[${fnIndex}]`)) || "Footnote content not found.";
-
-                    const scrollToFootnote = (e: React.MouseEvent) => {
-                        e.stopPropagation();
-                        const el = document.getElementById(`footnote-${fnIndex}`);
-                        if (el) {
-                            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            // Optional: Flash highlight
-                            el.classList.add('bg-yellow-100');
-                            setTimeout(() => el.classList.remove('bg-yellow-100'), 2000);
-                        }
-                    };
-
-                    return (
-                        <span key={index} className="cursor-pointer align-super text-[10px] text-[#8D6E63] font-bold hover:text-[#5D4037]" onClick={scrollToFootnote}>
-                            <SimpleTooltip content={fnContent}>
-                                <span className="underline decoration-dotted decoration-[#D7CCC8]">[{fnIndex}]</span>
-                            </SimpleTooltip>
-                        </span>
-                    );
+                    return <FootnoteRef key={index} fnIndex={parseInt(fnMatch[1], 10)} footnotes={footnotes} />;
                 }
 
                 // 3. Plain Text
-                if (renderMarkdown) {
-                    // Preserve leading/trailing whitespace that ReactMarkdown might strip
-                    const leadingSpace = part.match(/^(\s+)/)?.[1] || '';
-                    const trailingSpace = part.match(/(\s+)$/)?.[1] || '';
-                    const trimmedPart = part.trim();
-
-                    if (!trimmedPart) {
-                        // Part is only whitespace, render it directly
-                        return <span key={index}>{part}</span>;
-                    }
-
-                    return (
-                        <span key={index}>
-                            {leadingSpace}
-                            <ReactMarkdown
-                                components={{
-                                    p: ({ node, ...props }) => <span {...props} />
-                                }}
-                            >
-                                {trimmedPart}
-                            </ReactMarkdown>
-                            {trailingSpace}
-                        </span>
-                    );
-                }
-
                 return <span key={index}>{part}</span>;
             })}
         </>
