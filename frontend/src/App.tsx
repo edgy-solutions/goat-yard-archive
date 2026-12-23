@@ -667,7 +667,7 @@ function App() {
                         // my-auto (not justify-center) keeps them centred when they fit without
                         // cutting off the top when they do not.
                         <div className="flex-1 overflow-y-auto flex flex-col mt-10 custom-scrollbar">
-                        <div className="my-auto flex flex-col items-center text-center opacity-60">
+                        <div className="my-auto flex flex-col items-center text-center">
                             <div className="text-4xl text-[#D7CCC8] mb-4">❦</div>
                             <h2 className="text-xl font-bold text-[#5D4037] mb-2 font-display italic">The Library is Open</h2>
                             <p className="text-sm text-[#8D6E63] max-w-xs mx-auto mb-8 font-ui">
