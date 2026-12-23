@@ -123,12 +123,60 @@ _NET_SELFTEST = list(_NET_ATTEMPTS)
 del _NET_ATTEMPTS[:]
 _NET_DETECTOR_OK = {"socket.getaddrinfo", "socket.connect"} <= {e for e, _ in _NET_SELFTEST}
 
+# KERNEL PACKET COUNTERS (cold review BA, BA-2). The audit hook sees Python's own sockets only; a C library (grpc's
+# core) or a child process is not seen by it. The kernel counts, for THIS network namespace, every packet sent
+# (OutRequests, OutDatagrams, ActiveOpens) and every one refused for want of a route (OutNoRoutes: a connect or a
+# DNS query under unshare -rn), whoever sent it. The register itself sends none: the hook refuses before the
+# system call. Any change across the imports, the import of main.py, or the whole run exits 2.
+_K_SNMP = {"Ip": ("OutRequests", "OutDiscards", "OutNoRoutes"), "Tcp": ("ActiveOpens",),
+           "Udp": ("OutDatagrams",), "UdpLite": ("OutDatagrams",)}
+_K_SNMP6 = ("Ip6OutRequests", "Ip6OutDiscards", "Ip6OutNoRoutes", "Udp6OutDatagrams", "UdpLite6OutDatagrams")
+
+
+def _net_counters():
+    """The counters above, as {name: int}, or None when they cannot be read (then the register cannot judge)."""
+    out = {}
+    try:
+        with open("/proc/self/net/snmp", encoding="ascii") as f:
+            rows = f.read().splitlines()
+        for head, vals in zip(rows[0::2], rows[1::2]):
+            hn, vv = head.split(), vals.split()
+            if not hn or hn[0] != vv[0] or len(hn) != len(vv):
+                return None
+            for n, x in zip(hn[1:], vv[1:]):
+                if n in _K_SNMP.get(hn[0].rstrip(":"), ()):
+                    out[hn[0].rstrip(":") + "." + n] = int(x)
+        with open("/proc/self/net/snmp6", encoding="ascii") as f:
+            for ln in f.read().splitlines():
+                parts = ln.split()
+                if len(parts) == 2 and parts[0] in _K_SNMP6:
+                    out[parts[0]] = int(parts[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    need = {"Ip.OutRequests", "Ip.OutNoRoutes", "Tcp.ActiveOpens", "Udp.OutDatagrams", "Ip6OutRequests",
+            "Ip6OutNoRoutes"}
+    return out if need <= set(out) else None
+
+
+def _k_moved(before, after):
+    """Names of the counters that changed (or "unreadable")."""
+    if before is None or after is None:
+        return ["unreadable"]
+    return sorted(k for k in before if after.get(k) != before[k])
+
+
+_K_START = _net_counters()
+
 # litellm (imported by dspy) otherwise tries to fetch its model-cost map from the network at import (measured).
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
-# ENVIRONMENT CHECK data: names only are ever kept. A variable whose NAME looks like a key, secret, address or
-# endpoint may not hold a value, unless the value is a URL whose host ends in ".invalid".
-_ENV_NAME_RE = re.compile(r"KEY|SECRET|TOKEN|PASSW|CREDENTIAL|_URL|_URI|HOST|ENDPOINT|ISSUER|DSN|ADDR", re.I)
+# ENVIRONMENT CHECK data: names only are ever kept. An ALLOW-LIST (cold review BA, BA-3: a deny-list of name
+# patterns missed LANGFUSE_BASEURL, HTTPS_PROXY and OPENAI_API_BASE): only the variables named here, and LC_*, may
+# hold a value; any other variable must be empty or hold a URL whose host ends in ".invalid". Run the register
+# under `env -i` with only these set.
+_ENV_ALLOWED = {"PATH", "HOME", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "_", "LANG", "LANGUAGE", "TERM", "USER",
+                "LOGNAME", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE", "PYTHONHASHSEED", "RATE_LIMIT",
+                "LITELLM_LOCAL_MODEL_COST_MAP"}
 
 
 def _env_value_ok(v):
@@ -140,7 +188,8 @@ def _env_value_ok(v):
     return bool(h) and h.lower().endswith(".invalid")
 
 
-_ENV_BAD = sorted(k for k, v in os.environ.items() if _ENV_NAME_RE.search(k) and v != "" and not _env_value_ok(v))
+_ENV_BAD = sorted(k for k, v in os.environ.items()
+                  if k not in _ENV_ALLOWED and not k.startswith("LC_") and v != "" and not _env_value_ok(v))
 
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -337,8 +386,11 @@ pre("_visible removes the start and the end of every invisible range, and an Mn 
     _visible("Veri" + _SAMPLE_INVISIBLE + "fication") == "Verification", repr(_visible("Veri" + _SAMPLE_INVISIBLE + "fication")))
 pre("the connection detector sees a lookup and a connect", _NET_DETECTOR_OK,
     "recorded in the self-test: %s" % ([e for e, _ in _NET_SELFTEST] or "nothing"))
-pre("no variable named like a key, secret, address or endpoint holds a value (other than a .invalid URL)",
+pre("no variable outside the allow-list holds a value (other than a .invalid URL)",
     not _ENV_BAD, "set (names only): %s" % ", ".join(_ENV_BAD))
+pre("the kernel packet counters of this namespace can be read", _K_START is not None, "/proc/self/net/snmp, snmp6")
+pre("no packet was sent or refused for want of a route during the register's imports",
+    not _k_moved(_K_START, _net_counters()), "moved: %s" % ", ".join(_k_moved(_K_START, _net_counters())))
 # The detector sees Python's own socket calls only. A C library's own socket (grpc's core, for example) or a child
 # process is not seen by it, so the network itself must be off: the only interface is the loopback (unshare -rn).
 # /proc/self/net/dev lists the interfaces of THIS process's network namespace (/sys/class/net shows the host's).
@@ -1101,6 +1153,7 @@ def _f8_run():
     root = str(ROOT)
     sys.path.insert(0, root)
     n0 = len(_NET_ATTEMPTS)
+    k0 = _net_counters()
     prev = os.getcwd()
     try:
         with tempfile.TemporaryDirectory() as d:
@@ -1119,6 +1172,10 @@ def _f8_run():
     if made:
         return ("importing backend.main attempted a connection: "
                 + "; ".join("%s %s" % x for x in made[:4])), info
+    moved = _k_moved(k0, _net_counters())
+    if moved:
+        return ("importing backend.main sent, or tried to send, packets (kernel counters moved: %s)"
+                % ", ".join(moved)), info
     if _SPAWNS:
         return ("importing backend.main started a process (its sockets cannot be seen): "
                 + "; ".join("%s %s" % x for x in _SPAWNS[:4])), info
@@ -1177,7 +1234,8 @@ def _f8_run():
     if ch is None or ch == em.http_exception or via in (HTTPException, Exception, BaseException):
         what = ("none" if ch is None else "its own http_exception" if ch == em.http_exception
                 else "a generic handler found under %s" % via.__name__)
-        return "main.py registers no 429 handler (starlette would use %s)" % what, info
+        return ("main.py registers no handler for RateLimitExceeded or for status 429 (starlette would use %s; "
+                "a handler registered only for a base class is not read)" % what), info
     info["handler"] = getattr(ch, "__qualname__", repr(ch))
 
     def call(pair):
@@ -1258,6 +1316,10 @@ if checks != EXPECTED_CHECKS:
     sys.exit(2)
 if failures:
     print("failing: %s" % "; ".join(failures))
+_K_MOVED = _k_moved(_K_START, _net_counters())
+if _K_MOVED:
+    print("REGISTER'S RUN SENT, OR TRIED TO SEND, PACKETS (kernel counters moved: %s); exit 2" % ", ".join(_K_MOVED))
+    sys.exit(2)
 if _NET_ATTEMPTS:
     print("REGISTER ATTEMPTED A CONNECTION: %s; exit 2" % "; ".join("%s %s" % x for x in _NET_ATTEMPTS[:6]))
     sys.exit(2)
