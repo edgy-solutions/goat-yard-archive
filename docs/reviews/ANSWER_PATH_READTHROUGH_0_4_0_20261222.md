@@ -50,9 +50,10 @@ Added 2026-12-22T15:12Z (Tue Dec 22 09:12:04 CST 2026), after the release rehear
 
 - A second, smaller pair holds the faults from the second read-through (sign-in, reader view, Hebrew and Greek):
   - `backend/test_answer_path_faults_bc.py` (standalone; run it from the tree root under `unshare -rn`). 7 preconditions, 4 checks (F9, F10, F11, F13). On this branch all 4 fail, exit 1. Exit 2 when a precondition fails, the count moves, the backend imports make a socket or subprocess call, or anything raises.
-  - `frontend/test/answerPathFaultsBC.test.mjs` (`node --test`). 2 PRECONDITION tests and the F13-page guard pass; F12, F14 and F15 fail.
+  - `frontend/test/answerPathFaultsBC.test.mjs` (`node --test`). 7 PRECONDITION tests and the F13-page guard pass; F12, F14, F15, F16 and F17 fail.
   - They are kept apart from the first register on purpose: each check is a few plain lines that call the real code.
   - Cold review BF of 30fa39b found three false passes (F9, F10, F13), all fixed in one disposition commit: `docs/reviews/COLD_REVIEW_ANSWER_PATH_FAULTS_BC_30fa39b_20261222.md`.
+  - Cold review BI of the uncommitted F16 and F17 found one false pass (F17 green on a fix that leaves the gallery's scroll wrong), one false fail (F16 stays red after a render-time fix) and one fix shape that could not be built (a typed table in `getOriginalDims`). All three were disposed of before the first commit of F16 and F17: `docs/reviews/COLD_REVIEW_ANSWER_PATH_FAULTS_F16_F17_20261222.md`.
 
 **Shown to be able to pass** (each proof run on a scratch copy, never on the branch):
 - F5: a case-insensitive `_SID_IN_ANSWER_RE` in main.py makes both backend F5 checks pass. Widening App.tsx's two reasoning-panel regexes makes page F5 pass.
@@ -120,9 +121,9 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
   - frontend/src/visibleText.ts:39-42 `SEARCH_ERROR_SENTENCE.rate_limit` holds the same text, on purpose, for every 429.
 - **Test:** backend F8, by running the handler (ruling 20261222e; it replaced 19 rounds of reading main.py's source). The register imports `backend.main` offline, builds a fake signed-in request (request state `user_id`, a bearer header, `RateLimitExceeded` for 100/day) and an anonymous control, and sends each through the app's own exception layer, so starlette chooses the handler. It reads the bytes sent back. F8 passes when the signed-in text, as a reader sees it, has neither "ten inquiries" nor sign-in/sign-up. It exits 2 when main.py registers no 429 handler of its own, when the import fails, attempts a connection or starts a process, or when either answer is not a 429 with visible text.
 
-## Second read-through: sign-in, reader view, Hebrew and Greek (F9 to F15)
+## Second read-through: sign-in, reader view, Hebrew and Greek (F9 to F17)
 
-A second helper, with no part in the code, read the three parts the first pass left out. It reported 9 findings. Lane A1 reread the code for each one. Lane A1 also counted the reference spellings across the 7,912 commentary pages, using spelling counts only. An implementer wrote the tests, and Lane A1 reran them. Each F check was turned green by a one-line mutant on a scratch copy, never on the branch.
+A second helper, with no part in the code, read the three parts the first pass left out. It reported 9 findings. Lane A1 reread the code for each one. Lane A1 also counted the reference spellings across the 7,912 commentary pages, using spelling counts only. An implementer wrote the tests, and Lane A1 reran them. Each F check from F9 to F15 was turned green by a one-line mutant on a scratch copy, never on the branch. F17 was turned green by a table of the measured sizes plus a gallery scroll that uses the image's own height. F16 cannot turn green without its copy being updated (see F16).
 
 ### F9. A signed-in visitor whose sign-in token fails verification is served as anonymous, without a word
 - **What a visitor sees:** the page still shows them signed in. They get the 10-a-day anonymous allowance and the "sign in" wording. Nothing tells them their sign-in was not honoured.
@@ -159,11 +160,24 @@ A second helper, with no part in the code, read the three parts the first pass l
 - **What a visitor sees:** an underlined citation of a Jewish or classical work, such as "Habbechira, c. 7", "Philocalia, c. 23", "Gentes, l. 1" or "Galba, c. 18" (about 95 in all). Its hover says "Verse text not found". A book start takes any lower-case ending: Hab+bechira, Phil+ocalia, Gen+tes, Gal+ba.
 - **Test:** page F15.
 
+### F16. An italic run that holds a reference or a footnote mark shows bare asterisks
+- **What a visitor sees:** "*as in Matt. v. 3 and elsewhere*" shows as `*as in` Matt. v. 3 `and elsewhere*`. The words are not in italics, and the asterisk is printed or, where a piece starts with "* ", read as a list bullet (cold review BI-4; the render was not run). The same happens with a footnote mark inside an italic run. Gill's text has at least 120 italic runs holding a reference to one of seven common books.
+- **Where:** frontend `TextWithVerses.tsx`. The text is split at each reference and footnote mark (`COMBINED_REGEX`), and each plain piece goes to its own ReactMarkdown after `trim()`. Each piece holds one `*`, so the pair is lost.
+- **Test:** page F16 copies the split from the source (marked COPY) and asserts that each piece handed to Markdown holds an even number of `*`. Three preconditions: the component's two split lines are still there word for word, and its whole render region (TextWithVerses.tsx lines 144-225) still has the sha256 pinned in the test; a text with no reference stays one piece; a reference really splits the text.
+- **Not run:** the render. What Markdown shows for an unpaired `*` is its rule. There are no npm packages offline.
+- **F16 never turns green on its own.** Any change to the render region, a fix included, turns the first precondition red ("cannot judge"): one Markdown pass over the whole text, or stripping odd asterisks, both do (cold review BI-2). Whoever fixes F16 updates the copy and the pinned sha256 in the same commit, and the reviewer judges the copy.
+- F16 assumes `renderMarkdown={true}`. Every call site in frontend/src passes it today (App.tsx:808; HighlightedContent.tsx:56, 65, 89); no test ties it (BI-6).
+
+### F17. Highlight boxes on most volumes are drawn off the quoted words
+- **What a visitor sees:** the box over the cited lines sits to the right and is too wide. On volume 3, and on 200 pages of volume 4, the error is 6.7%: at x=3000 of the scan, about 200 scan pixels, a word or more. On volumes 2, 5, 6, 9, most of 4 and 3 pages of 8, it is 1.9%. Volumes 1 and 7 are right. Which volumes the live site serves was not checked.
+- **Where:** App.tsx `getOriginalDims` (lines 452-464) returns 3584x5400 for volume 1 and 3360x5400 for every other volume. ScanViewer.tsx:46 and ScanGallery.tsx:75 prefer that size to the image's own `naturalWidth`.
+- **Measured:** the width and height in the header of every page scan in the nine commentary volumes. Volumes 2, 5, 6 and 9 are 3424x5400. Volume 3 is 3584x5400. Volume 4 is mixed: 496 pages at 3424, 200 at 3584. Volume 8 is 3360, with 3 pages at 3424. No image was viewed.
+- **Test:** page F17 runs `getOriginalDims` from the source for each volume, and compares it with the measured table committed in the test. A volume passes if every page of that volume is within 1 pixel of the fixed size, or if the page uses the image's own size (null) and the gallery's scroll no longer falls back to a fixed height of 3800 (ScanGallery.tsx:272; every page is 5400 high; cold review BI-1). Volumes 4 and 8 hold two widths each, so with this table null is their only passing value. Preconditions: the function is found and runs for volumes 1 to 9, and both viewers still prefer the fixed size. A fix in the viewers turns that precondition red, not F17 green.
+- **F17 limits.** The function is rebuilt from its text with Node's own TypeScript stripper, so a typed table inside it builds (BI-3). A name it takes from outside itself (a module-level table) cannot be built: the precondition goes red. The 3800 guard is that exact line; a replacement by another fixed number is not seen.
+
 ### Read, not tested
-- **Italics broken at a reference (confirmed split, not seen).** The page splits text at each reference and renders each piece as its own Markdown. An italic run that holds a reference loses its pairing, so the visitor would see bare asterisks. Gill's text has at least 120 italic runs holding a reference to one of seven common books. There are no node packages offline, so no rendering test was written.
 - **Plausible, read only:**
   - When the leaf image before the cited page fails to load, the viewer never scrolls to the citation; the image has no error handler (ScanGallery.tsx, App.tsx ~407-440).
-  - Highlight boxes are scaled by fixed page sizes: 3584x5400 for volume 1, 3360x5400 for the rest (App.tsx ~455). A volume scanned at another size would draw the box off the quoted lines.
   - The three loaded fonts probably lack Hebrew and Greek, and the answer text sets no `lang` or `dir`. Punctuation beside a Hebrew word may show on the wrong side.
 
 ## Seen but not tested (internal, nothing a visitor sees)
