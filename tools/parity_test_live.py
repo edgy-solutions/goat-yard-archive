@@ -1,168 +1,41 @@
-"""Read-only parity check: is the running gya-test level with running live?
+"""What this tool gives up (accepted, ruling 20261222e):
+1. A changed value outside the field list is not seen. Only a field that was added or removed is seen.
+2. kubectl, the process, receives each whole object in memory on this machine. Only the template's fields
+   leave it, and nothing else is printed or written.
+Also: a list item's merge key (an env name, a port) is shown. The field list is tools/PARITY_FIELD_LIST.md.
 
-Reads the objects the chart renders (Deployments, StatefulSets, ConfigMaps and
-Services), BY NAME, from both sites with
-`kubectl get <resource>/<name> -o json --show-managed-fields` (or from a
-directory of saved objects with --from-dir), and compares them against the
-committed list of declared differences,
-charts/goat-yard-archive/test-differences.yaml.
+Read-only parity check: is the running gya-test level with running live?
 
-The read list comes from the render of this commit, per site and namespace,
-minus every object in which a credential sits in plain view. Two detectors
-decide that, each reading something different (neither is a proof); an object
-where either fires gets one UNREAD-BY-DESIGN row (name and letters only) and
-is never read:
-  A. reads the VALUES tree: each string or null leaf whose own key, or the key of
-     any map or list above it, looks like a credential (LEAF_RE; maps by dotted
-     path, lists by index path key[0].leaf; a list's key is carried into the
-     fields of its map items, a map's key into everything beneath it) is set,
-     one at a time, to a unique sentinel; an integer leaf (never a boolean, never
-     a float) under such a name is set to two distinct numeric sentinels of one
-     digit count, so only the "differs between two renders" test can see it. A
-     key that --set cannot address (a `,`, `=`, `[`, `]` or a backslash in it) on the way to
-     such a leaf is a gap, counted once per key (cold review of 0e77ac3, I-3).
-     Any rendered object other than a
-     Secret that carries a sentinel is unread. Each leaf is rendered twice,
-     with two sentinels of one length; an object is also unread when it differs
-     between the two renders (a value that reaches it through b64enc, sha256sum,
-     trunc or replace), except a pod-template checksum/ annotation of 64 hex.
-     It sees where a credential-named value flows, not what a value looks like.
-     helm's --set replaces a whole list, so a list leaf whose sentinel lands in
-     no rendered object is counted as a gap (exit 3), since A cannot say where
-     it flows; a leaf that changes which objects render is a gap too;
-  B. reads the RENDERED objects: an inline env value with a credential-shaped
-     name (PASS, PWD, SECRET, TOKEN, KEY, CREDENTIAL, AUTH; a USER name beside
-     one), a credential-shaped flag or short flag (-u user:pw, -phunter2) in
-     container or initContainer args or command, a ConfigMap data key of that
-     shape, and, for env values, args and ConfigMap data VALUES, a value shape:
-     userinfo in a URL (with or without a user or a password, and without a
-     scheme: u:pw@host), an Authorization, Bearer or Basic token, a password,
-     key, token, auth, login, ... assignment, a known token shape (PEM private
-     key, ghp_, AKIA, sk-, xox, glpat-). A ConfigMap binaryData key is a finding
-     (it cannot be read). Values are tested and never printed or kept; a finding
-     is a path only. B reads every string of every container, initContainer and
-     ephemeralContainer (probes, lifecycle hooks, httpHeaders, workingDir, ...)
-     and the value shapes in the rest of the pod spec (see b_findings);
-  N. the tunnel, by name, whatever A and B say (live's tunnel Deployment is
-     never read);
-  R. the role does not name it. The read set is the render of this commit
-     CAPPED BY THE ROLE: only a name in both the render and the role file
-     (tools/parity-reader-rbac.yaml, parsed; --role to point elsewhere) is ever
-     passed to kubectl. Live may run an older chart than this commit, where an
-     object carries a plain credential the render no longer shows; the role
-     stays the list that is safe on both, and widening it is Chris's decision.
-A does not take a Secret REFERENCE for a credential: the fields that only name
-a Secret (secretKeyRef, secretRef, volume secrets, imagePullSecrets) are
-dropped before a rendered object is searched for a sentinel.
-Nothing is listed: `list` cannot be limited by resourceNames and pod and
-ReplicaSet names are generated, so the role (tools/parity-reader-rbac.yaml) is
-`get` on named objects only.
+It reads the objects the chart renders (Deployments, StatefulSets, ConfigMaps and Services), BY NAME, from both
+sites, and compares them against the committed list of declared differences,
+charts/goat-yard-archive/test-differences.yaml. The read list is the render of this commit capped by the role
+(tools/parity-reader-rbac.yaml, parsed; --role to point elsewhere): only a name in both is ever passed to kubectl.
+Secrets are never read, in any mode, and the tunnel (cloudflared) is never read.
 
-  - Secrets are never read, in any mode. The one function that builds a
-    kubectl argv refuses any resource off the allow-list and any argv with
-    "secret" or "cloudflared" in it, in any case.
-  - It never changes the kube config: every kubectl call names --context.
-  - A value is printed only when its path is on an allow-list (see
-    value_shown). Everything else prints as (hidden) with presence only.
+What is read is the fixed field list tools/PARITY_FIELD_LIST.md, each field with a rule for what its value may be
+(the table is in this file, and a test checks it says what the page says). Per object, two kubectl calls:
+  values     get R/NAME -o go-template=<one fixed template per kind>  (only the listed fields, every token %q-quoted)
+  structure  get R/NAME --show-managed-fields, output jsonpath={.metadata.managedFields}  (which fields exist, no values)
+A value or name that breaks its rule is never printed: the cell reads "(withheld: breaks RULE)", the path reads
+"<path withheld>", and the run counts it as a gap. Objects the role does not name, and the tunnel, are
+UNREAD-BY-DESIGN rows. Objects of a rendered kind that is not compared are NOT-COMPARED-KIND rows and gaps.
 
-Does NOT see:
-  - objects on the cluster that the chart does not render (nothing is listed);
-  - objects of a rendered kind that is not compared (Ingress, PersistentVolumeClaim,
-    ...): each is a NOT-COMPARED-KIND row and a gap (cold review of 0e77ac3, I-4);
-    a `differences` entry about one is reported as a NOTE "is not checked";
-  - running image digests (no pod access, by design);
-  - every object marked unread, by A, B, N or R (the list, with letters, is
-    printed on each run). A credential is still read if it sits under a value
-    name A does not match, reaches the object by a route B does not match, and
-    is not in a Secret. Moving these values into Secret references in the chart
-    (the P0-5 class) would make those objects readable again;
-  - what B does not catch, in full (cold review of 0e77ac3, I-1, I-2): prose that
-    names a credential with no credential word before a token (the word `password` with a
-    token after it is a finding since e33a362, AG-1); a credential that is a bare value
-    with no name, URL, flag or known shape around it (a random token in a data
-    value, a base64 blob under a harmless name); a Basic token shorter than 8
-    characters; a literal that starts with $ and capitals is read as a reference
-    ($ECRETNAME is exempt, like $(NAME) and ${NAME}); a `-p` value that is all
-    digits; os.environ/NAME (NAME in capitals, digits and _, then end, space, quote
-    or comma) is a reference too; a token shape other than the six in
-    TOKEN_SHAPE_RE; a secret split across two strings; a value under a name no word
-    in PW_ASSIGN_RE or CRED_NAME_RE matches, in a form none of the shapes matches.
-    B overmatches on purpose (monkey:, bypass:, oauth:, postgres://user@host,
-    "basic configuration" and AUTH_TYPE=basic are findings): an object unread by
-    mistake costs a row, one read by mistake costs a credential in memory;
-  - the same-named object in two namespaces of one site (cold review of 0e77ac3,
-    N-1): object keys are Kind/name with no namespace, so the pair collapses to
-    the last one; the render-time duplicate check lives in charts/test_gyatest_parity.py;
-  - Does NOT solve (cold review of e33a362, AG-1, AG-3, AG-4): a name with no credential
-    word, as a substring or as a whole token (`set $upw "V"`, OTPSEED, PINCODE, PRIVATE); a
-    value on the line after its name with no `:` or `=` between (except the Hadoop <name>/<value> pair);
-    camelCase whole-token names in a RENDERED object (an env or data key authPin; a VALUES key is read by
-    A since d7c7dfd, AK-1). Overmatch, by statement: any line with a credential word
-    and a token after it is a finding (LINE_CRED_RE comment); `-a` is a credential only
-    beside `redis-cli`; other positional credential flags are not read (`ldapsearch -w V`,
-    `mc alias set NAME URL USER V`; cold review of c99ca99, AR-6).
-  - Does NOT solve (cold review of d7c7dfd, AK-1 to AK-8; each is pinned in a test):
-      * a values key that holds a whole-token word with no case change, `adminpin`, `webhookurl`,
-        `ADMINPINCODE`, `WEBHOOKURL` (the boundary is a non-alphanumeric character or a case change);
-      * a redis-cli, valkey-cli, keydb-cli or redis-benchmark `-a` split any way but backslash-newline
-        (a here-document, a variable that holds `-a`);
-      * a `${NAME<op>word}` where op is not a default (`#`, `%`, `/`, `!`): still a reference; and a
-        default that is itself a reference, `${X:-$Y}`, is read as a literal (overmatch);
-      * the KEYS of the pod spec's other free-form maps (anything but csi.volumeAttributes and
-        flexVolume.options): their values get the shape test only;
-      * the Hadoop pair: a <value> that comes after a </property> or another <name>; a value that comes
-        BEFORE its name with a </property> between (the name is in another property); a credential name in
-        an element other than <name> (read since c99ca99, AR-5: a <name> or <value> tag with whitespace or
-        attributes, and a value before its name in the same property);
-      * META_KEY_EXEMPT, on a pod template's annotations: it cannot tell a sha256 from a raw 64-hex key
-        stored under checksum/secret or checksum/secrets (AK-8, owner decision).
-  - Does NOT solve (cold review of c99ca99, AR-1 to AR-6; each is pinned in a test): AR-1 the 64-hex
-    value rule of the checksum exemption is tested on the pod template; AR-2 SPIN, UPPIN and ADMINPIN are not
-    leaves of A (the left guard of a capitals word; ADMINPIN is the glued limit); AR-3 a capitals word ends
-    before a digit or a Capitalized word (PINCode, PW2) but a capitals word with a lower-case plural (PINs)
-    is not a token; AR-4 `${1:-V}`, `${10:-V}`, `${@:-V}`, `${*:=V}` are defaults, as are named ones;
-    AR-5 and AR-6 are named above.
-  - Does NOT solve (F6b): a subchart's own default values are not swept by A; B is the
-    backstop (on 6e1fac5 none reaches a non-Secret object).
-  - Does NOT solve (ruling 20261222c): an exempt leaf of A_EXEMPT_LEAVES that someone
-    later makes a credential is not seen by A, only by B; every run prints a NOTE for it.
-  - Does NOT solve (cold review of 6e1fac5, F4a; owner decision round 8): a credential-named
-    annotation key equal to "checksum/secret" or "checksum/secrets" whose value is 64
-    lowercase hex is not seen by the key check (META_KEY_EXEMPT, exact equality; AG-6: a label,
-    or any other value, is a finding); its value is still walked by B.
-  - Secrets (so the `cluster` entries about Secret keys are UNCHECKABLE).
-
-Does NOT prevent: the detectors judge the chart's render, but the role reads
-the object as it is on the cluster. If someone hand-edits a credential into an
-object on the read list, the role can read it. The value is held in memory
-and printed only when value_shown allows its path. Credential-shaped names
-are never on that list.
-
-Exit: 0 every planned object was read and nothing differs; 1 an UNDECLARED
-difference, a MISSING object, a DRIFT row or a STALE entry; 2 a read fault
-(Forbidden or any kubectl error other than NotFound, a kubectl that times out,
-or a crash) or a spec that fails to load; 3 no undeclared difference in what
-was read, but gaps exist (UNREAD-BY-DESIGN objects, NOT-COMPARED-KIND objects,
-UNCHECKABLE entries, sentinel leaves that were placed nowhere or changed what renders,
-or keys --set cannot address), and the line
-"LEVEL WITH GAPS: ..." is printed with each count. A site with nothing planned
-to read is a fault, not a pass. A fault is
-never a pass. An error is reported as its exit code and a fixed class
-(Forbidden or other); kubectl's own text is never printed.
-
-Stated, not fixed (cold review of 0e77ac3): N-2 the headline run exits 1, not 3, for
-as long as the spec holds the STALE entry test-minio-memory-request; N-3 the fixtures
-the tests serve are the render itself, so "level" on what is read is by construction,
-and exit 0 is not reachable on this chart (something is always unread or not compared).
+Exit: 0 every planned object was read and nothing differs; 1 an UNDECLARED difference, a MISSING object, a DRIFT row
+or a STALE entry; 2 a read fault (Forbidden or any kubectl error other than NotFound, a kubectl that times out,
+a template output that does not parse, or a crash) or a spec that fails to load; 3 no undeclared difference in what
+was read, but gaps exist (unread or not-compared objects, UNCHECKABLE entries, withheld values or names); the line
+"LEVEL WITH GAPS: ..." is printed with each count. A site with nothing planned to read is a fault, not a pass.
+kubectl's own text is never printed.
 
     python tools/parity_test_live.py --live-context CTX --test-context CTX
     python tools/parity_test_live.py --live-context x --test-context y --from-dir DIR
 
---from-dir layout: DIR/<site>/<namespace>/<resource>/<name>.json; a missing
-file is NotFound, a file named <name>.forbidden is Forbidden.
+--from-dir layout: DIR/<site>/<namespace>/<resource>/<name>.json (a saved object); a missing file is NotFound, a file
+named <name>.forbidden is Forbidden. The same two templates run over the file with
+`kubectl annotate --local -f FILE parity-probe=x -o ...` (KUBECONFIG=/dev/null), so an offline run uses kubectl's own
+template engine and contacts no server.
 """
 import argparse
-import copy
 import datetime
 import importlib.util
 import json
@@ -188,10 +61,10 @@ COMPARED_KINDS = tuple(KIND_RES)
 # Created in every namespace by the control plane, never by helm.
 SERVER_CREATED = {"ConfigMap/kube-root-ca.crt"}
 
-UNREAD_REASON = ("not read, by design. A: a credential-named value reaches the object; B: an inline "
-                 "credential-shaped env, flag or key; N: the tunnel; R: the role does not name it")
+UNREAD_REASON = "not read, by design. N: the tunnel; R: the role does not name it"
 
-KEEP_PREFIXES = (".spec", ".data", ".metadata.labels")
+# Structure paths are kept under these prefixes, minus DROP_PATHS.
+KEEP_PREFIXES = (".spec", ".data", ".binaryData", ".metadata.labels")
 
 # Every entry is set or rewritten by the API server or a controller, not by
 # the chart, so it differs between two healthy sites.
@@ -207,14 +80,8 @@ DROP_PATHS = (
     ".spec.sessionAffinity",                        # defaulted by the API server
 )
 
-# Values printed for these names only (checked against templates/configmap.yaml;
-# RATE_LIMIT and RATE_LIMIT_AUTH are not used by the chart and are not here).
-FLAG_KEYS = {"GILL_STRUCTURED_ANSWER", "GYA_DEBUG_STAGES", "APP_ENV",
-             "LANGFUSE_TRACING_ENVIRONMENT"}
-
 KUBECTL_TIMEOUT = 60  # seconds; a hung kubectl is a fault (exit 2), not a pass
 
-_DATA_RE = re.compile(r"^\.data\.([^.\[\]]+)$")
 _PATHLIKE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.\[\]-]*$")
 
 
@@ -223,15 +90,201 @@ class ReadFault(Exception):
 
 
 # --------------------------------------------------------------------------
+# the rules (tools/PARITY_FIELD_LIST.md, "The rules"): one small function each
+
+NAME_RE = re.compile(r"[A-Za-z0-9._/-]{1,128}")
+WORD_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+_DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+_IN_CLUSTER = (r"(?:" + _DNS_LABEL + r"|(?:" + _DNS_LABEL + r"\.)+svc(?:\.cluster\.local)?"
+               r"|192\.168\." + _OCTET + r"\." + _OCTET + r")")
+_IMG_PART = r"[a-z0-9]+(?:[._-][a-z0-9]+)*"
+_IMG_HUB_PART = r"(?!localhost(?:/|:|@|$))[a-z0-9]+(?:[_-][a-z0-9]+)*"  # no dot: a dotted first part is a registry
+_IMG_TAIL = r"(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(?:@sha256:[0-9a-f]{64})?"
+_IMAGE_RES = (re.compile(r"(?:ghcr\.io|quay\.io|docker\.io)/" + _IMG_PART + r"(?:/" + _IMG_PART + r")*" + _IMG_TAIL),
+              re.compile(_IMG_PART + _IMG_TAIL),
+              re.compile(_IMG_HUB_PART + r"(?:/" + _IMG_PART + r")+" + _IMG_TAIL))
+_INADDR_RE = re.compile(r"https?://" + _IN_CLUSTER + r"(?::([0-9]{1,5}))?(?:/[A-Za-z0-9/._-]*)?")
+
+
+def _int_rule(lo, hi):
+    return lambda v: re.fullmatch(r"[0-9]{1,9}", v) is not None and lo <= int(v) <= hi
+
+
+def _inaddr(v):
+    m = _INADDR_RE.fullmatch(v)
+    return m is not None and (m.group(1) is None or 1 <= int(m.group(1)) <= 65535)
+
+
+RULE_FUNCS = {
+    "QTY": lambda v: len(v) <= 16 and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?", v) is not None,
+    "IMAGE": lambda v: any(rx.fullmatch(v) for rx in _IMAGE_RES),
+    "PROTO": lambda v: v in ("TCP", "UDP", "SCTP"),
+    "SVCTYPE": lambda v: v in ("ClusterIP", "NodePort", "LoadBalancer"),
+    "PORTNAME": lambda v: re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?", v) is not None,
+    "LABEL": lambda v: re.fullmatch(r"(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)?", v) is not None,
+    "FLAG": lambda v: re.fullmatch(r"|0|1|true|false|yes|no|on|off", v, re.I) is not None,
+    "ENVNAME": lambda v: v in ("production", "development", "staging", "test"),
+    "INADDR": _inaddr,
+    "INHOST": lambda v: re.fullmatch(_IN_CLUSTER, v) is not None,
+    "SECONDS": lambda v: re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,3})?", v) is not None,
+}
+RULE_NAMES = ("INT(lo,hi)",) + tuple(RULE_FUNCS)
+
+
+def rule_ok(rule, value):
+    """True when value obeys rule: a rule name, INT(lo,hi), or two joined by " or "."""
+    for one in rule.split(" or "):
+        m = re.fullmatch(r"INT\(([0-9]+),([0-9]+)\)", one)
+        fn = _int_rule(int(m.group(1)), int(m.group(2))) if m else RULE_FUNCS[one]
+        if fn(value):
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------
+# the field table (the page's tables, as data; a test checks the two say the same)
+
+_PORT_C = "containers[<name>].ports[<containerPort>/<protocol>]"
+_PORT_S = ".spec.ports[<port>/<protocol>]"
+_RES_SHAPE = "containers[<name>].resources.{requests,limits}.{cpu,memory,ephemeral-storage}"
+FIELD_TABLE = {
+    "workload": {
+        ".spec.replicas": "INT(0,100)",
+        ".metadata.labels.<key>": "LABEL",
+        ".spec.selector.matchLabels.<key>": "LABEL",
+        ".spec.template.metadata.labels.<key>": "LABEL",
+        "containers[<name>].image": "IMAGE",
+        "initContainers[<name>].image": "IMAGE",
+        _RES_SHAPE: "QTY",
+        _PORT_C + ".containerPort": "INT(1,65535)",
+        _PORT_C + ".protocol": "PROTO",
+        _PORT_C + ".name": "PORTNAME",
+        "containers[<name>].env[<NAME>].value": "that key's rule",
+        ".spec.volumeClaimTemplates[<name>].spec.resources.requests.storage": "QTY",
+    },
+    "configmap": {
+        "APP_ENV": "ENVNAME", "LANGFUSE_TRACING_ENVIRONMENT": "ENVNAME",
+        "GYA_DEBUG_STAGES": "FLAG", "GILL_STRUCTURED_ANSWER": "FLAG",
+        "WEAVIATE_URL": "INADDR", "MINIO_HTTP_ENDPOINT": "INADDR", "LITELLM_PROXY_URL": "INADDR",
+        "WEAVIATE_GRPC_HOST": "INHOST",
+        "WEAVIATE_PORT": "INT(1,65535)", "WEAVIATE_GRPC_PORT": "INT(1,65535)",
+        "LITELLM_EMBED_CONNECT_TIMEOUT_S": "SECONDS", "LITELLM_EMBED_READ_TIMEOUT_S": "SECONDS",
+        ".metadata.labels.<key>": "LABEL",
+    },
+    "service": {
+        ".spec.type": "SVCTYPE",
+        ".metadata.labels.<key>": "LABEL",
+        ".spec.selector.<key>": "LABEL",
+        _PORT_S + ".port": "INT(1,65535)",
+        _PORT_S + ".targetPort": "INT(1,65535) or PORTNAME",
+        _PORT_S + ".protocol": "PROTO",
+        _PORT_S + ".name": "PORTNAME",
+    },
+}
+# read for presence only (the structure call), their values never
+PRESENCE_ONLY_KEYS = ("LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "CLERK_ISSUER", "VITE_CLERK_PUBLISHABLE_KEY")
+CONFIG_KEYS = {k: r for k, r in FIELD_TABLE["configmap"].items() if not k.startswith(".")}
+GROUP_OF = {"Deployment": "workload", "StatefulSet": "workload", "ConfigMap": "configmap", "Service": "service"}
+
+
+# --------------------------------------------------------------------------
+# the fixed templates: one per kind, printing only the listed fields
+
+def _tok(expr):
+    return '{{printf "%q" (printf "%v" ' + expr + ")}}"
+
+
+def _has(expr):
+    return '{{if ne (printf "%T" ' + expr + ') "<nil>"}}'
+
+
+def _line(tag, *toks):
+    return tag + "".join(" " + t for t in toks) + "\n"
+
+
+_QC, _QN, _QP = '{{printf "%q" $c}}', '{{printf "%q" $n}}', '{{printf "%q" $pt}}'
+_QPR, _QK, _QV = '{{printf "%q" $pr}}', '{{printf "%q" $k}}', '{{printf "%q" $v}}'
+_NAMES = " ".join('"' + k + '"' for k in CONFIG_KEYS)
+
+
+def _map(tag, rng):
+    """One line per entry of a map (labels, a selector): its key and its value."""
+    return "{{range $k, $v := " + rng + "}}" + _line(tag, _QK, _QV) + "{{end}}"
+
+
+def _ports(fields, lead, value_of):
+    t = '{{range .ports}}{{$pt := printf "%v" .' + value_of + '}}{{$pr := ""}}{{with .protocol}}{{$pr = printf "%v" .}}{{end}}'
+    for fld in fields:
+        t += _has("." + fld) + _line("P", *lead, _QP, _QPR, '"' + fld + '"', _tok("." + fld)) + "{{end}}"
+    return t + "{{end}}"
+
+
+def _workload():
+    t = _has(".spec.replicas") + _line("R", _tok(".spec.replicas")) + "{{end}}"
+    t += "{{with .metadata}}" + _map("L", ".labels") + "{{end}}"
+    t += "{{with .spec}}{{with .selector}}" + _map("M", ".matchLabels") + "{{end}}{{end}}"
+    t += "{{with .spec}}{{with .template}}{{with .metadata}}" + _map("T", ".labels") + "{{end}}{{end}}{{end}}"
+    t += "{{with .spec}}{{with .template}}{{with .spec}}"
+    for kind in ("containers", "initContainers"):
+        q = '"' + kind + '"'
+        t += "{{range ." + kind + '}}{{$c := printf "%v" .name}}'
+        t += _has(".image") + _line("I", q, _QC, _tok(".image")) + "{{end}}"
+        t += "{{with .resources}}"
+        for sect in ("requests", "limits"):
+            t += "{{with ." + sect + "}}"
+            for res in ("cpu", "memory", "ephemeral-storage"):
+                x = '(index . "' + res + '")'
+                t += _has(x) + _line("Q", q, _QC, '"' + sect + '"', '"' + res + '"', _tok(x)) + "{{end}}"
+            t += "{{end}}"
+        t += "{{end}}"
+        if kind == "containers":
+            t += _ports(("containerPort", "protocol", "name"), (q, _QC), "containerPort")
+            t += ('{{range .env}}{{$n := printf "%v" .name}}{{if eq $n ' + _NAMES + "}}"
+                  + _has(".value") + _line("E", q, _QC, _QN, _tok(".value")) + "{{end}}{{end}}{{end}}")
+        t += "{{end}}"
+    t += "{{end}}{{end}}{{end}}"
+    t += ('{{with .spec}}{{range .volumeClaimTemplates}}{{$v := printf "%v" .metadata.name}}{{with .spec}}{{with .resources}}'
+          "{{with .requests}}" + _has(".storage") + _line("V", _QV, _tok(".storage")) + "{{end}}" * 6)
+    return t
+
+
+def _configmap():
+    return ("{{with .metadata}}" + _map("L", ".labels") + "{{end}}"
+            + "{{range $k, $v := .data}}{{if eq $k " + _NAMES + "}}" + _line("D", _QK, _QV) + "{{end}}{{end}}")
+
+
+def _service():
+    t = "{{with .metadata}}" + _map("L", ".labels") + "{{end}}{{with .spec}}"
+    t += _has(".type") + _line("Y", _tok(".type")) + "{{end}}" + _map("S", ".selector")
+    return t + _ports(("port", "targetPort", "protocol", "name"), (), "port") + "{{end}}"
+
+
+TEMPLATE_WORKLOAD = _workload()
+TEMPLATE_CONFIGMAP = _configmap()
+TEMPLATE_SERVICE = _service()
+TEMPLATE_OF = {"deployments.apps": TEMPLATE_WORKLOAD, "statefulsets.apps": TEMPLATE_WORKLOAD,
+               "configmaps": TEMPLATE_CONFIGMAP, "services": TEMPLATE_SERVICE}
+STRUCTURE_OUTPUT = "jsonpath={.metadata.managedFields}"
+
+
+# --------------------------------------------------------------------------
 # the one place a kubectl argv is built
 
-def build_argv(context, namespace, resource, name):
+def build_argv(context, namespace, resource, name, form="values"):
+    """form "values": the kind's fixed go-template. form "structure": the managedFields as JSON.
+    No other output format exists."""
     if resource not in RESOURCES:
         raise ValueError("refused: %r is not on the resource allow-list" % (resource,))
     if not name:
         raise ValueError("refused: reads are by name only")
-    argv = ["kubectl", "--context", context, "-n", namespace, "get",
-            "%s/%s" % (resource, name), "-o", "json", "--show-managed-fields"]
+    if form == "values":
+        tail = ["-o", "go-template=" + TEMPLATE_OF[resource]]
+    elif form == "structure":
+        tail = ["-o", STRUCTURE_OUTPUT, "--show-managed-fields"]
+    else:
+        raise ValueError("refused: %r is not a form of read" % (form,))
+    argv = ["kubectl", "--context", context, "-n", namespace, "get", "%s/%s" % (resource, name)] + tail
     low = " ".join(argv).lower()
     if "secret" in low:
         raise ValueError("refused: a kubectl argument names a secret")
@@ -241,634 +294,7 @@ def build_argv(context, namespace, resource, name):
 
 
 # --------------------------------------------------------------------------
-# the read list: from the render of this commit
-
-# Two independent detectors decide which rendered objects carry a credential
-# in plain view. An object either fires is UNREAD-BY-DESIGN: never read, and
-# the role has no name for it.
-# AUTH counts as any underscore-separated word of a name (BASIC_AUTH, AUTH_HEADER) or as AUTHORIZATION;
-# EXCEPT a name that ENDS in AUTH_TYPE (a mode, not a credential: MINIO_PROMETHEUS_AUTH_TYPE); the
-# exception is only on the AUTH word, so SECRET_AUTH_TYPE still fires by SECRET. AUTH_TYPE_X, AUTH_HEADER,
-# X_AUTH_Y, BASIC_AUTH still fire (cold review of 6e1fac5, F4b; owner decision round 8).
-# CRED / CREDS count as a word (DB_CREDS), not inside CREDIT.
-# BEARER, LOGIN and HMAC count anywhere in a name. The WHOLE-TOKEN words (cold review of e33a362,
-# AG-2 and AG-4: CRED, CREDS, AUTH, PIN, OTP, TOTP, PW, PSK, PAT, WEBHOOK) count only between two
-# non-alphanumeric characters or the ends, whatever the separator (`_`, `-`, `.`, `/`: env names,
-# header names, annotation and label keys, file-like data keys), so SPINDLE, PINNED, AUTHOR, CREDIT,
-# PATH, PATTERN and UPWARD are clean. Limits (stated, pinned in a test): a name with the word glued
-# to another (OTPSEED, PINCODE) or in camelCase (authPin); PRIVATE with no other word.
-_WHOLE_WORDS = ("pw", "psk", "pat", "pin", "otp", "totp", "webhook")
-_SEP_L, _SEP_R = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
-_WHOLE_ALT = _SEP_L + "(?:" + "|".join(_WHOLE_WORDS) + ")" + _SEP_R
-CRED_NAME_RE = re.compile(r"(PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|DSN|JWT|SALT|SIGNING|HMAC"
-                          r"|COOKIE|AUTHORIZATION|BEARER|LOGIN"
-                          r"|(^|[^A-Za-z0-9])(?:CREDS?|PIN|OTP|TOTP|PW|PSK|PAT|WEBHOOK)([^A-Za-z0-9]|$)"
-                          r"|(^|[^A-Za-z0-9])AUTH(?![^A-Za-z0-9]TYPE\Z)([^A-Za-z0-9]|$))", re.I)
-# cold review of 6e1fac5, F4a; owner decision round 8: annotation and label KEYS are always name-checked,
-# except these two key strings, by exact equality (no prefix, no case-fold), and (cold review of e33a362,
-# AG-6) only on an ANNOTATION, never a label, whose value is exactly 64 lowercase hex (META_VALUE_RE,
-# fullmatch); any other value is a finding. Cold review of d7c7dfd, AK-8 (owner decision): only on a pod
-# TEMPLATE's annotations (template.metadata.annotations of a Deployment or StatefulSet), not on an
-# object's own metadata.annotations (a ConfigMap's, or a Deployment's own). Does NOT solve: the exemption
-# cannot tell a sha256 from a raw 64-hex key stored under those two exact names, there.
-_CHK_REASON = ("a declared checksum annotation: the key names the Secret it hashes; "
-               "its value is a hash, still walked by B")
-META_KEY_EXEMPT = {"checksum/secret": _CHK_REASON, "checksum/secrets": _CHK_REASON}
-META_VALUE_RE = re.compile(r"[0-9a-f]{64}")
-# ONE list of credential words (cold review of 6e1fac5, F1): the union of the words in LEAF_RE, _PW_WORDS
-# and CRED_FLAG_RE. CRED_FLAG_RE, the bare-flag test and the line test (LINE_CRED_RE) are built
-# from it; LEAF_RE and _PW_WORDS keep their own spelling (they are anchored differently).
-# Drift guard (owner decision round 8): a test pins which words LEAF_RE and _PW_WORDS do NOT match:
-#   LEAF_RE misses "basic": a values key like basicAuth is already caught by "auth"; "basic" alone would
-#     overmatch every leaf named basic*.
-#   _PW_WORDS misses "bearer" and "basic": those are Authorization header schemes read by AUTH_WORD_RE
-#     as "bearer <tok>" / "basic <b64>", not a name=value assignment word.
-#   _WHOLE_WORDS (pw, psk, pat, pin, otp, totp, webhook; cold review of e33a362, AG-4) are not in CRED_WORDS:
-#     they match only as a whole token (CRED_NAME_RE, flags, LINE_CRED_RE), and LEAF_RE holds them as
-#     whole tokens of a values KEY (cold review of d7c7dfd, AK-1: _LEAF_WHOLE; a token boundary is the
-#     start or end of the key, a non-alphanumeric character, or a case change). _PW_WORDS does not
-#     hold them (`pw: V` is not a PW_ASSIGN_RE assignment; LINE_CRED_RE reads it). hmac is a
-#     substring word and is in both.
-# A word added here must be placed (in LEAF_RE / _PW_WORDS, or in that test's stated misses).
-CRED_WORDS = ("pass", "password", "passwd", "passphrase", "pwd", "secret", "token", "key", "api key",
-              "credential", "cred", "creds", "dsn", "auth", "jwt", "salt", "bearer", "cookie", "signing",
-              "basic", "hmac")
-_WORD_ALT = "|".join(re.escape(w).replace(r"\ ", "[_ -]?") for w in CRED_WORDS)
-# every credential word of a name: the substring words, or a whole-token word (flags, lines, bare flags)
-_ANY_ALT = _WORD_ALT + "|" + _WHOLE_ALT
-CRED_WORD_RE = re.compile(_ANY_ALT, re.I)
-USER_NAME_RE = re.compile(r"USER", re.I)  # a credential only when paired with a password-shaped name
-# A's leaf names: the words of CRED_NAME_RE plus pwd, dsn, creds, auth, jwt, salt, bearer, cookie,
-# signing, passphrase, anywhere in the key, any case (overmatch: author, authType); and the seven
-# whole-token words (_WHOLE_WORDS; cold review of d7c7dfd, AK-1) as whole tokens of a values KEY. Values
-# keys are camelCase, so a token boundary is: the start or end of the key, a non-alphanumeric character,
-# or a case change. A word written in capitals (PIN, WEBHOOK) is a token between non-capitals and before
-# a non-alphanumeric, a digit, a Capitalized word or the end (PINCode, OTPCode, WEBHOOKUrl, PW2, PIN1;
-# cold review of c99ca99, AR-3); a word written lower-case or Capitalized (pin, Pin) starts at a
-# non-alphanumeric or the start (lower-case) or after a lower-case letter, digit or non-alphanumeric
-# (Capitalized: slackWebhook, adminPin) and ends before a capital, a digit, a non-alphanumeric or the
-# end (webhookURL, pinCode). spindle, pinned, spinDown, path, pattern, patch, upward, output, topology
-# are not selected. A plural with one s is the word too (webhooks, slackWebhooks, PINS; Lane A1, round
-# 10: a `webhooks:` map is a usual values shape). Limit (stated, pinned in a test): a glued name with no
-# case change (adminpin,
-# webhookurl, ADMINPINCODE, WEBHOOKURL, ADMINPIN) is not a token; the left guard (?<![A-Z]) of a capitals
-# word keeps SPIN and UPPIN out (cold review of c99ca99, AR-2), and ADMINPIN is the glued, no-case-change
-# limit. A capitals word with a lower-case plural (PINs) is not a token either: the `s` is a lower-case
-# letter, the plural of a capitals word is PINS (stated limit, pinned in a test; AR-3).
-_LEAF_WHOLE = ("(?-i:(?<![A-Z])(?:" + "|".join(w.upper() for w in _WHOLE_WORDS) + ")S?(?![a-z]|[A-Z](?![a-z]))"
-               + "|(?<![A-Za-z0-9])(?:" + "|".join("[%s%s]%s" % (w[0], w[0].upper(), w[1:]) for w in _WHOLE_WORDS)
-               + ")s?(?![a-z])"
-               + "|(?<=[a-z0-9])(?:" + "|".join(w.capitalize() for w in _WHOLE_WORDS) + ")s?(?![a-z]))")
-LEAF_RE = re.compile(r"(pass(word|wd|phrase)?|pwd|secret|token|key|credential|creds?|dsn|auth|jwt|salt"
-                     r"|bearer|cookie|signing|hmac)|" + _LEAF_WHOLE, re.I)
-# `(?=[\w.-]*?(alt))` finds the word once, `[\w.-]*+` then takes the whole token: linear, and the
-# same strings as `[\w.-]*(alt)[\w.-]*` followed by (=|\s|$). `.` is a name character (cold review of
-# e33a362, AG-3: --spring.datasource.password, --tls.key); the words are CRED_WORDS and _WHOLE_WORDS.
-# EQUIVALENT MUTANT (cold review of d7c7dfd, AK-4): removing the `.` from the name class here changes
-# no result: a dotted flag is still found by LINE_CRED_RE (its name class has the `.`) and by the dotted
-# rule _FLAG_NAME_RE / _cred_next_item (pinned in a test), so the `.` here is redundant, not a hole.
-CRED_FLAG_RE = re.compile(r"(^|\s)--?(?=[\w.-]*?(?:" + _ANY_ALT + r"))"  # cold review of 6e1fac5, F1
-                          r"[\w.-]*+(=|\s|$)", re.I)
-_FLAG_NAME_RE = re.compile(r"--?[\w.-]++")
-# short flags that carry the credential in the same item: -u user:pw, -phunter2,
-# --user=user:pw, "--user user:pw"
-CRED_SHORT_RE = re.compile(r"(^|\s)(-u\s*\S*:\S+|--user[=\s]\s*\S*:\S+|-p(?!\d+(\s|$))\S+)")
-# value shapes (a value is tested, never printed or kept)
-# a reference is not a literal: $(NAME) or $(command), ${NAME}, or $NAME with NAME in capitals.
-# Anything else that starts with $ (a lower-case $word, $!x) is tested as a literal.
-# A reference with a DEFAULT carries a literal (cold review of d7c7dfd, AK-3): `${NAME}`, `${NAME:-}`,
-# `${NAME-}`, `${NAME:=}`, `${NAME=}` (an empty default) and the error forms `${NAME:?msg}`, `${NAME?msg}`
-# are references; `${NAME:-word}`, `${NAME-word}`, `${NAME:=word}`, `${NAME=word}`, `${NAME:+word}`,
-# `${NAME+word}` with a non-empty word are tested as a literal. Overmatch accepted: `${X:-$Y}` is a literal.
-# Not defaults, still references: `${#X}`, `${!X}`, `${X%w}`, `${X#w}`, `${X/a/b}`.
-# A positional or special parameter has a default too (cold review of c99ca99, AR-4): `${1:-w}`, `${10:-w}`,
-# `${@:-w}`, `${*:=w}` are literals; `${1}`, `${1:-}`, `${@}`, `${@:1}`, `${#}` stay references.
-# Limit (stated, pinned in a test; Lane A1, round 11): the other special parameters, `${?:-w}`, `${$:-w}`,
-# `${!:-w}`, `${-:-w}`, are read as references, not as defaults.
-# LiteLLM's reference form os.environ/NAME (NAME in capitals, digits, _) is a reference too, but
-# only when NAME is followed by the end, a space, a quote or a comma (cold review of 0e77ac3, N-4).
-# Limit (I-2): a literal that starts with $ and capitals is read as a reference.
-# (?-i:...): capitals mean capitals even inside a regex compiled with re.I.
-# Linear: the name run and the operator are possessive; the lookahead looks at one position.
-_REF = (r"(?!(?-i:\$\(|\$\{(?![A-Za-z_][A-Za-z0-9_]*+:?[-=+][^}]|[0-9]++:?[-=+][^}]|[@*]:?[-=+][^}])|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])"
-        r"|os\.environ/[A-Z0-9_]+(?=$|[\s\"',])))")
-_NOT_REF_RE = re.compile(_REF)
-# userinfo in a URL: `scheme://user:pw@`, `scheme://:pw@` (empty user), and `scheme://tok@` (a user,
-# no password). A reference as the password, or as the whole user, is not a literal. The scheme
-# starts at a boundary (lookbehind) and is possessive, so a long unbroken run is scanned once.
-# Overmatch accepted: postgres://user@host.
-_SCHEME = r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*+://"
-URL_USERINFO_RE = re.compile(
-    _SCHEME + r"(?:[^/\s:@]*+:" + _REF + r"[^/\s@]++|" + _REF + r"[^/\s:@]++)@")
-AUTH_WORD_RE = re.compile(r"\bauthorization\b|\bbearer\s+\S|\bbasic\s+[A-Za-z0-9+/=]{8}", re.I)
-# Known token shapes, anywhere in a value (fixed lengths: `{20}` finds every `{20,}`)
-TOKEN_SHAPE_RE = re.compile(
-    r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36}|A[KS]IA[A-Z0-9]{16}"
-    r"|sk-[A-Za-z0-9_-]{20}|xox[abprs]-|glpat-")
-# A credential word anywhere inside a name (DB_PASSWORD, client_secret, AWS_SECRET_ACCESS_KEY,
-# dbPassword, master_key, accessKey, a bare key, pass, auth, creds, dsn, jwt, salt, cookie,
-# signing), an optional closing quote (JSON), then : or =, then a value that is not a reference
-# and not empty. Any name ENDING in key counts, any case. Overmatch accepted (monkey:, bypass:,
-# oauth:). A `login` name is a finding when its value holds user:password.
-# Linear: the token (a maximal run of name characters) is the only place a search can start
-# (lookbehind); the lookahead finds a word in it once (atomic); the run is then taken possessively.
-# No leading [\w.-]* in the match and no backtracking into the run: either is quadratic on a
-# long unbroken value.
-_PW_WORDS = (r"password|passwd|passphrase|pwd|secret|api[_-]?key|token|credential|pass|key|auth|creds?"
-             r"|dsn|jwt|salt|cookie|signing|hmac")
-# cold review of 6e1fac5, F5: a quote may be backslash-escaped (JSON inside a string: {\"password\": \"V\"})
-_NAME_END = r"[\w.-]++(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?+"  # possessive: a skipped \" must not let the \ be the value
-PW_ASSIGN_RE = re.compile(
-    r"(?<![\w.-])(?:(?=[\w.-]*?(?:" + _PW_WORDS + r"))" + _NAME_END + _REF + r"[^\s\"']"
-    r"|(?=[\w.-]*?login)" + _NAME_END + r"[^\s\"':]++:[^\s\"'])", re.I)
-# cold review of e33a362, AG-1 (replaces WS_ASSIGN_RE of 6e1fac5, F3, which was anchored at the first
-# word of a line). On ONE line, anywhere in it: a name (a run of [\w.-]) that holds a credential word
-# (any of CRED_WORDS, or a whole-token word of _WHOLE_WORDS), then a separator run made only of spaces,
-# tabs and : = > " ' ( , then a token that is not a reference (_REF) and not empty. Catches
-# `requirepass V`, `CREATE USER a WITH PASSWORD 'V';`, `echo requirepass V >> f`, `mysqladmin -u r password V`,
-# `machine h login u password V`, `proxy_set_header X-Api-Key V;`, `<password>V</password>`, `set $pwd "V";`,
-# and `sentinel auth-pass mymaster V` (the name is followed by the token `mymaster`: caught, whatever the
-# token is; it is not read as a name and a value). A line whose first non-blank character is `#` is
-# skipped, as WS_ASSIGN_RE did (`# requirepass V` is clean); PW_ASSIGN_RE still reads `name: V` on it.
-# Empty stays clean: `password:`, `password: ""`, `password: ''` (the token may not follow a doubled
-# quote), `<password></password>` (the token may not be a closing tag). The two lookbehinds
-# (?<!"") and (?<!'') act when a token follows the doubled quote (`{"password": ""}`, `password = "";`,
-# `password: '';`); the separator class holds ( and , (`password(V)`, `password,V`): each is pinned by
-# a test (cold review of d7c7dfd, AK-4).
-# OVERMATCH, the safe direction (cold review of e33a362, AG-8; the cost on this chart is measured in the
-# round-9 report): any line with a credential word followed by a token is a finding, so `passwords are
-# checked`, `the password is x`, `proxy_cache_key "$scheme$host$request_uri";`, `auth_basic off;`,
-# `ssl_session_ticket_key /etc/x/ticket.key;`, `{"password": "", "user": "x"}` and `getPassword()` are
-# unread (a gap, exit 3), never read. Does NOT catch: a name with no credential word as a word or a
-# substring (`set $upw "V"`, OTPSEED, PINCODE, PRIVATE); a value on the NEXT line with no `:` or `=` after
-# the name (`password` newline `V`; PW_ASSIGN_RE reads `password:` newline `V`; the Hadoop pair is below); a value that follows a separator other than the nine above (`password |`).
-# Linear: the `^` anchor and the lazy `[^\n]*?` walk the line once; the name starts only after a
-# non-name character (lookbehind); the lookahead finds the word once, the run is taken possessively
-# and so is the separator run.
-_NAME_WORD = r"(?=[\w.-]*?(?:" + _ANY_ALT + r"))[\w.-]*+"
-LINE_CRED_RE = re.compile(
-    r"^(?![ \t]*+#)[^\n]*?(?<![\w.-])" + _NAME_WORD + r"[ \t:=>\"'(,]++" + _REF
-    + r"(?<!\"\")(?<!'')(?!</)\S", re.I | re.M)
-# The Hadoop pair (cold review of d7c7dfd, AK-7): a <name> that holds a credential word, then the next
-# <value> of the same <property> (anything may sit between: a <description>, a comment, blank lines), whose
-# text is not empty and not a reference. A function that walks the text once: each credential <name>
-# is found by one regex; the scan for the next token (</property>, <name> or <value>) starts at the end
-# of that name and stops at the first of the three, so a long run with no value, or with no close, is
-# read once. Cold review of c99ca99, AR-5: a <name> or <value> tag may carry whitespace or attributes
-# (`<name >`, `<name a="b">`; the attribute part is possessive and stops at the next < or >, so a run of
-# unclosed tags is scanned once), and the VALUE may come BEFORE the NAME in the same property: for each
-# <value> tag whose text is a literal, one forward search from its end for the first of </property>,
-# <name...>, <value...>; if that is a <name...> that _HNAME_RE matches at that position, it is a pair.
-# Each direction is one forward search per tag. NOT read (stated): a value that comes after a </property>
-# or another <name> (name first), a value before a </property> with its name in another property (value
-# first), and a credential name in an element other than <name>. Overmatch (stated, pinned in a test; Lane A1,
-# round 11): with no <property> wrapper, a literal value is paired with the credential <name> that follows it
-# even when another <name> came before the value (`<name>a</name><value>L</value><name>CRED</name>`).
-_TAGEND = r"(?:\s[^<>]*+)?>"
-_HNAME_RE = re.compile(r"<name" + _TAGEND + r"[ \t]*+" + _NAME_WORD + r"[ \t]*+</name>", re.I)
-_HTOK_RE = re.compile(r"</property>|(?P<n><name" + _TAGEND + r")|(?P<v><value" + _TAGEND + r")", re.I)
-_HVALUE_OPEN_RE = re.compile(r"<value" + _TAGEND, re.I)
-_HVALUE_RE = re.compile(r"\s*+" + _REF + r"(?!</value>)\S", re.I)
-
-
-def _hadoop_pair(v):
-    pos = 0
-    while True:  # name first
-        m = _HNAME_RE.search(v, pos)
-        if not m:
-            break
-        t = _HTOK_RE.search(v, m.end())
-        if t and t.lastgroup == "v" and _HVALUE_RE.match(v, t.end()):
-            return True
-        pos = m.end()
-    for vm in _HVALUE_OPEN_RE.finditer(v):  # value first
-        if _HVALUE_RE.match(v, vm.end()):
-            t = _HTOK_RE.search(v, vm.end())
-            if t and t.lastgroup == "n" and _HNAME_RE.match(v, t.start()):
-                return True
-    return False
-
-
-# redis-cli takes its password after -a: in one line, `redis-cli` and later ` -a ` and a token that is not
-# a reference (cold review of e33a362, AG-3). The command names are redis-cli, valkey-cli, keydb-cli
-# and redis-benchmark, and a backslash-newline (or backslash, CR, newline) continuation joins two lines
-# into one (cold review of d7c7dfd, AK-2). A function: one join, one find per line, one scan from there.
-# Does NOT solve: a command split any other way (a here-document, a variable that holds `-a`).
-_REDIS_A_RE = re.compile(r"(?<![^\s])-a[ \t]++[\"']?+" + _REF + r"\S")
-_REDIS_CMD_RE = re.compile(r"redis-cli|valkey-cli|keydb-cli|redis-benchmark")
-_CONTINUATION_RE = re.compile(r"\\\r?\n")
-_REDIS_NAMES = ("redis-cli", "valkey-cli", "keydb-cli", "redis-benchmark")
-
-
-def _redis_cli_a(v):
-    for line in _CONTINUATION_RE.sub(" ", v).split("\n"):
-        m = _REDIS_CMD_RE.search(line)
-        if m and _REDIS_A_RE.search(line, m.start()):
-            return True
-    return False
-
-
-# Schemeless userinfo: u:pw@host after the start or a space, =, /, , or ; (--db=u:pw@h,
-# u:pw@h:5432/db). Not an image with a digest (repo/name:tag@sha256:...). A function and not
-# one regex: the password may hold = , ; so a regex would rescan it from each delimiter.
-_AT_SEG_RE = re.compile(r"(?<![^\s@/])([^\s@/]++)@(?!sha256:|sha512:)")
-
-
-def _schemeless_userinfo(v):
-    for m in _AT_SEG_RE.finditer(v):
-        seg = m.group(1)
-        qstart, seen = 0, False
-        for i, ch in enumerate(seg):
-            if ch in "=,;":
-                qstart, seen = i + 1, False
-            elif ch == ":" and not seen:
-                seen = True
-                if i > qstart and i + 1 < len(seg) and _NOT_REF_RE.match(seg, i + 1):
-                    return True
-    return False
-# list-valued keys that hold Kubernetes scheduling, not credentials (a toleration has a `key`)
-SCHEDULING_KEYS = {"tolerations", "affinity", "nodeSelector", "topologySpreadConstraints"}
-SENTINEL_PREFIX = "PARITYSENTINEL"
-SENTINEL_PREFIX_2 = "ALTSENTINELMRK"  # same length, shares no run with the first
-# helm's --set on key[i].leaf replaces the whole list, so the item's other fields are absent
-# in that render; a list leaf whose sentinel lands nowhere is a gap, never a pass
-UNPLACED = " (list leaf; sentinel placed nowhere)"
-
-
-def _pod_specs(doc):
-    if doc.get("kind") in ("Deployment", "StatefulSet"):
-        yield ((doc.get("spec") or {}).get("template") or {}).get("spec") or {}
-
-
-def _value_shape(v):
-    """True when a string has the shape of a credential: userinfo in a URL or without
-    a scheme, an Authorization, Bearer or Basic token, a password or key assignment,
-    a short credential flag, a known token shape. The string is tested and dropped;
-    it is never reported."""
-    v = str(v)
-    return bool(URL_USERINFO_RE.search(v) or AUTH_WORD_RE.search(v) or PW_ASSIGN_RE.search(v)
-                or CRED_SHORT_RE.search(v) or TOKEN_SHAPE_RE.search(v) or _schemeless_userinfo(v)
-                or LINE_CRED_RE.search(v) or _hadoop_pair(v)  # cold review of e33a362, AG-1
-                or _redis_cli_a(v))  # cold review of e33a362, AG-3
-
-
-_CRED_USER_ITEMS = ("-u", "--user")
-
-
-def _cred_next_item(item):
-    """A bare item `-` or `--` plus a name that holds any word of CRED_WORDS (the rule CRED_FLAG_RE
-    uses): its NEXT list item is the credential (cold review of 6e1fac5, F1). `-p` is handled in
-    _paired_user (only when the next item is not a number and does not start with -, so `-p 5432`
-    stays clean)."""
-    return bool(_FLAG_NAME_RE.fullmatch(item) and CRED_WORD_RE.search(item))
-_NUMBER_RE = re.compile(r"\d+")
-_CONTAINER_LISTS = ("containers", "initContainers", "ephemeralContainers")
-_OLD_FIELDS = ("env", "args", "command")  # read by the older, named rules in b_findings
-
-
-def _has_redis_cli(items):
-    return any(isinstance(x, str) and x.rsplit("/", 1)[-1] in _REDIS_NAMES for x in items)
-
-
-def _paired_user(items, i, redis=None):
-    """A bare -u or --user followed by an item that holds user:password; a bare
-    --password, --pass, --token, --basic or --auth followed by any item; a bare -p
-    followed by an item that is not a number and does not start with -; a bare -a
-    followed by an item that is not a reference, when some item of the list has the
-    basename redis-cli (redis: _has_redis_cli(items), computed once per list by a
-    caller that tests every item; None means compute it here)."""
-    if not (isinstance(items[i], str) and i + 1 < len(items) and isinstance(items[i + 1], str)):
-        return False
-    nxt = items[i + 1]
-    if items[i] in _CRED_USER_ITEMS:
-        return ":" in nxt
-    if _cred_next_item(items[i]):
-        return True
-    if items[i] == "-a":  # redis-cli -a PASSWORD (cold review of e33a362, AG-3); `-a` alone elsewhere is clean
-        if redis is None:
-            redis = _has_redis_cli(items)
-        return redis and bool(_NOT_REF_RE.match(nxt))
-    return items[i] == "-p" and not _NUMBER_RE.fullmatch(nxt) and not nxt.startswith("-")
-
-
-def _walk(node, path, out, full):
-    """Append the path of every string under node that has a credential's shape.
-    full: a string also gets the flag test, a list the paired -u/--user rule and
-    a dict with name and value keys the credential-name rule (an HTTP header or an
-    env-shaped pair). Not full: the value-shape test only. Paths, never values."""
-    if isinstance(node, str):
-        if _value_shape(node) or (full and CRED_FLAG_RE.search(node)):
-            out.append(path)
-    elif isinstance(node, list):
-        redis = _has_redis_cli(node) if full else False
-        for i, v in enumerate(node):
-            if full and _paired_user(node, i, redis):
-                out.append("%s[%d]" % (path, i))
-            _walk(v, "%s[%d]" % (path, i), out, full)
-    elif isinstance(node, dict):
-        if (full and "name" in node and "value" in node and "valueFrom" not in node
-                and CRED_NAME_RE.search(str(node["name"]))):
-            out.append("%s (name)" % path)
-        for k, v in node.items():
-            _walk(v, "%s.%s" % (path, k), out, full)
-
-
-def b_findings(doc):
-    """Paths (never values) at which a rendered object shows a credential in
-    plain view. A ConfigMap: a data key of a credential's shape, or a data value
-    with a credential's value shape. A Deployment or StatefulSet: in every
-    container, initContainer and ephemeralContainer, EVERY field, however deep
-    (probes, lifecycle hooks, httpHeaders, workingDir, ...):
-      - an inline env value with a credential-shaped name, or a name USER beside
-        a password-shaped name (env entries keep the older finding strings);
-      - args and command: a credential-shaped flag, a value shape, or a bare -u
-        or --user followed by an item with user:password (older finding strings);
-      - any other string: a credential-shaped flag or a value shape; a list of
-        strings: the bare -u or --user then user:password pair; a dict with name
-        and value keys (an httpHeader): a credential-shaped name with a literal value;
-      - the pod spec's other fields (volumes, hostAliases, ...): the value shape, and (cold review of
-        d7c7dfd, AK-5) the KEYS under any volume's csi.volumeAttributes and flexVolume.options, name-checked
-        like an env name (CRED_NAME_RE; a match is a finding, path only);
-      - a StatefulSet's spec.volumeClaimTemplates[].metadata annotations and labels: the value shape and
-        the same key check as the object's metadata, with no META_KEY_EXEMPT.
-    Any object: the annotations and labels of the object, and of a pod template, get
-    the value-shape test and the key check (META_KEY_EXEMPT holds only on a pod template's annotations,
-    AK-8; it cannot tell a sha256 from a raw 64-hex key under those two exact names) (cold review of 6ebfe84, follow-up to I-1: an annotation can
-    hold a URL with userinfo). A Secret reference (valueFrom) is not a literal and is
-    skipped."""
-    out = []
-    metas = [("metadata", doc.get("metadata") or {})]
-    if doc.get("kind") in ("Deployment", "StatefulSet"):
-        metas.append(("template.metadata",
-                      ((doc.get("spec") or {}).get("template") or {}).get("metadata") or {}))
-    for where, md in metas:
-        for part in ("annotations", "labels"):
-            _walk(md.get(part) or {}, "%s.%s" % (where, part), out, False)
-            # cold review of 6e1fac5, F4a; owner decision round 8: the KEY is name-checked like an env
-            # name; only the two exact strings of META_KEY_EXEMPT are skipped
-            for k, kv in (md.get(part) or {}).items():
-                # AG-6: the exemption is for an annotation with a 64-hex value, never a label; AK-8: and
-                # only on a pod TEMPLATE's annotations, never on an object's own metadata
-                exempt = (where == "template.metadata" and part == "annotations" and k in META_KEY_EXEMPT
-                          and isinstance(kv, str) and META_VALUE_RE.fullmatch(kv))
-                if not exempt and CRED_NAME_RE.search(str(k)):
-                    out.append("%s.%s.%s (key)" % (where, part, k))
-    if doc.get("kind") == "ConfigMap":
-        for k in doc.get("binaryData") or {}:  # bytes this tool cannot test: any key is a finding
-            out.append("binaryData.%s (not readable)" % k)
-        for k, v in (doc.get("data") or {}).items():
-            if CRED_NAME_RE.search(str(k)):
-                out.append("data.%s (key)" % k)
-            elif isinstance(v, str) and _value_shape(v):
-                out.append("data.%s (value shape)" % k)
-    if doc.get("kind") == "StatefulSet":  # AK-5: the claim templates carry metadata of their own
-        for i, vct in enumerate((doc.get("spec") or {}).get("volumeClaimTemplates") or []):
-            md = (vct.get("metadata") or {}) if isinstance(vct, dict) else {}
-            for part in ("annotations", "labels"):
-                base = "volumeClaimTemplates[%d].metadata.%s" % (i, part)
-                _walk(md.get(part) or {}, base, out, False)
-                for k in md.get(part) or {}:
-                    if CRED_NAME_RE.search(str(k)):
-                        out.append("%s.%s (key)" % (base, k))
-    for ps in _pod_specs(doc):
-        for i, vol in enumerate(ps.get("volumes") or []):  # AK-5: the keys of two free-form maps
-            for src, field in (("csi", "volumeAttributes"), ("flexVolume", "options")):
-                m = ((vol.get(src) or {}).get(field) or {}) if isinstance(vol, dict) else {}
-                for k in m if isinstance(m, dict) else ():
-                    if CRED_NAME_RE.search(str(k)):
-                        out.append("podSpec.volumes[%d].%s.%s.%s (key)" % (i, src, field, k))
-        for cname in _CONTAINER_LISTS:
-            for c in ps.get(cname) or []:
-                where = "%s[%s]" % (cname, c.get("name"))
-                envs = c.get("env") or []
-                paired = any(CRED_NAME_RE.search(str(e.get("name"))) for e in envs)
-                for e in envs:
-                    n = str(e.get("name"))
-                    for k, v in e.items():
-                        if k not in ("name", "value"):  # valueFrom and any other field
-                            _walk(v, "%s.env[%s].%s" % (where, n, k), out, True)
-                    if "valueFrom" in e or "value" not in e:
-                        continue
-                    if CRED_NAME_RE.search(n) or (paired and USER_NAME_RE.search(n)):
-                        out.append("%s.env[%s] (name)" % (where, n))
-                    elif _value_shape(e.get("value")):
-                        out.append("%s.env[%s] (value shape)" % (where, n))
-                items = [str(i) for i in (c.get("args") or []) + (c.get("command") or [])]
-                redis = _has_redis_cli(items)
-                for i, item in enumerate(items):
-                    if CRED_FLAG_RE.search(item) or _value_shape(item) or _paired_user(items, i, redis):
-                        out.append("%s.args[%d]" % (where, i))
-                for k, v in c.items():
-                    if k not in _OLD_FIELDS:
-                        _walk(v, "%s.%s" % (where, k), out, True)
-        for k, v in ps.items():
-            if k not in _CONTAINER_LISTS:
-                _walk(v, "podSpec.%s" % k, out, False)
-    return out
-
-
-def detect_b(docs):
-    """Detector B reads the rendered objects themselves (names, flags and
-    value shapes; see b_findings). Returns {Kind/name} of objects with a finding."""
-    hit = set()
-    for d in docs:
-        if b_findings(d):
-            hit.add("%s/%s" % (d.get("kind"), (d.get("metadata") or {}).get("name")))
-    return hit
-
-
-def _merge(a, b):
-    for k, v in b.items():
-        if isinstance(v, dict) and isinstance(a.get(k), dict):
-            _merge(a[k], v)
-        else:
-            a[k] = v
-    return a
-
-
-def merged_values(chart, value_files):
-    out = {}
-    for f in ["values.yaml"] + list(value_files):
-        with open(os.path.join(chart._CHART, f), encoding="utf-8") as fh:
-            _merge(out, chart.yaml.safe_load(fh) or {})
-    return out
-
-
-UNADDRESSABLE = " (key --set cannot address)"
-# ruling 20261222c: detector A does not sentinel-render these two values paths, matched by EXACT string
-# equality on the full dotted path (no prefix, suffix, case-folding, pattern or key name). Never silent:
-# run() prints one NOTE line per release (exempt_leaf_notes). B still reads every object they reach.
-# Does NOT solve: if someone later makes one of these a credential, A does not see it; only B can.
-A_EXEMPT_LEAVES = {
-    "postgres.auth.user": "a role name, not a credential; #7 builds DATABASE_URL from it with the "
-                          "password as $(POSTGRES_PASSWORD)",
-    "postgres.auth.database": "a database name, not a credential; same template line",
-}
-INT_SENTINELS = (9137000, 9248000)  # two numeric sentinels (+n) of one digit count
-
-
-def _leaves(tree, prefix, cred, bad, out, odd):
-    """Walk tree. out gets (path, is_int) for each leaf under a credential name (cred:
-    this key, or a key above it, matches LEAF_RE); odd gets the path of each key that
-    --set cannot address (`,` `=` `[` `]` `\\` in it) with a leaf of that kind beneath it
-    (bad: the path of the first such key above, or None). A list passes its key's
-    cred down to its items, a map to everything beneath it."""
-    if isinstance(tree, dict):
-        items = [(str(k), v) for k, v in tree.items()]
-    else:
-        items = [(None, v) for v in tree]
-    for i, (k, v) in enumerate(items):
-        if k is not None:
-            if k in SCHEDULING_KEYS:
-                continue
-            path = prefix + k.replace(".", "\\.")
-            here = cred or bool(LEAF_RE.search(k))
-            # cold review of 6e1fac5, F6a: a backslash in a key is unaddressable too
-            there = bad or (path if any(ch in k for ch in ",[]=\\") else None)
-        else:
-            path = "%s[%d]" % (prefix, i)
-            here, there = cred, bad
-        if isinstance(v, (dict, list)):
-            _leaves(v, path + ("." if isinstance(v, dict) else ""), here, there, out, odd)
-        elif here and (v is None or isinstance(v, str)
-                       or (isinstance(v, int) and not isinstance(v, bool))):
-            if there:
-                odd.add(there)
-            else:
-                out.append((path, isinstance(v, int)))
-
-
-def credential_leaf_info(tree):
-    """([(path, is_int)], sorted paths of keys --set cannot address) for a values tree."""
-    out, odd = [], set()
-    _leaves(tree, "", False, None, out, odd)
-    return out, sorted(odd)
-
-
-def credential_leaves(tree, prefix="", own=""):
-    """Paths of string, null and integer leaves under a credential name, dotted for
-    maps and indexed (key[0].leaf) for lists, so a list value is set like any other.
-    The name is the leaf's own key or the key of any map or list above it. Booleans
-    (and floats) are never set; an integer is, with a numeric sentinel (see detect_a).
-    A key --set cannot address is not here: credential_leaf_info reports it."""
-    return iter([p for p, _ in credential_leaf_info(tree)[0]])
-
-
-def strip_secret_refs(doc):
-    """A copy of doc without the fields that only NAME a Secret. A sentinel that
-    lands there is a Secret's name or key, not a credential in plain view."""
-    d = copy.deepcopy(doc)
-    for ps in _pod_specs(d):
-        for c in (ps.get("containers") or []) + (ps.get("initContainers") or []):
-            for e in c.get("env") or []:
-                if isinstance(e.get("valueFrom"), dict):
-                    e["valueFrom"].pop("secretKeyRef", None)
-            for ef in c.get("envFrom") or []:
-                ef.pop("secretRef", None)
-        for v in ps.get("volumes") or []:
-            v.pop("secret", None)
-            for src in (v.get("projected") or {}).get("sources") or []:
-                src.pop("secret", None)
-        ps.pop("imagePullSecrets", None)
-    return d
-
-
-_CHECKSUM_VALUE_RE = re.compile(r"^[0-9a-f]{64}$")
-
-
-def _comparable(doc):
-    """strip_secret_refs(doc) with one narrow exception removed: a pod-template
-    annotation whose key starts with "checksum/" and whose value is 64 lowercase
-    hex (the chart's checksum/config and checksum/secret are sha256sum over whole
-    templates, so they move with every value; test-differences.yaml declares them).
-    Any other annotation, or a checksum/ one of another shape, stays in."""
-    d = strip_secret_refs(doc)
-    tmpl = (d.get("spec") or {}).get("template") or {}
-    ann = (tmpl.get("metadata") or {}).get("annotations")
-    if isinstance(ann, dict):
-        for k in [k for k, v in ann.items()
-                  if isinstance(k, str) and k.startswith("checksum/")
-                  and isinstance(v, str) and _CHECKSUM_VALUE_RE.match(v)]:
-            del ann[k]
-    return d
-
-
-def _key(d):
-    return "%s/%s" % (d["kind"], d["metadata"]["name"])
-
-
-def exempt_leaf_notes(chart, releases):
-    """One NOTE line per release and per A_EXEMPT_LEAVES path that is a credential leaf of that
-    release's values (ruling 20261222c). Paths and committed reasons only."""
-    lines = []
-    for release, ns, values in releases:
-        leaves = {p for p, _ in credential_leaf_info(merged_values(chart, values))[0]}
-        for path in sorted(leaves & set(A_EXEMPT_LEAVES)):
-            lines.append("NOTE: detector A exempts %s:%s by committed list (ruling 20261222c): %s"
-                         % (release, path, A_EXEMPT_LEAVES[path]))
-    return lines
-
-
-def detect_a(chart, releases):
-    """Sentinel render. Returns ({Kind/name: [leaf paths]}, [leaves whose render
-    changed which objects render, or placed nowhere]). Each leaf is rendered twice,
-    set to a unique sentinel and then to a second one of the same length. A
-    rendered non-Secret object is unread when it carries the first sentinel, or
-    when it DEPENDS on the value: its comparable JSON (Secret references dropped,
-    see _comparable) differs between the two renders. So a value that reaches an
-    object through b64enc, sha256sum, trunc or replace is seen, and a value used
-    only in an `if` (the same for any non-empty value) is not. The one exception
-    is _comparable's: a pod-template checksum/ annotation of 64 lowercase hex is
-    not compared. Limits: a transform that gives both sentinels one output (a
-    constant, or truncation to a length the two prefixes do not differ within)
-    shows nothing; a leaf that changes only a Secret or only a checksum/ annotation
-    is not unread (a Secret is never read and checksums are declared).
-    Leaves come from the parent chart's values and site files only; a subchart's own
-    defaults are not set; B is the backstop; checked on 6e1fac5: no subchart default
-    reaches a non-Secret object (cold review of 6e1fac5, F6b). Does NOT solve: a
-    subchart default that later reaches an object is seen by B only.
-    A leaf whose full path is a key of A_EXEMPT_LEAVES is not set (ruling 20261222c)."""
-    hit, changed, n = {}, [], 0
-    for release, ns, values in releases:
-        plain = {_key(d) for d in chart._render_one(release, ns, values)}
-        leaves, odd = credential_leaf_info(merged_values(chart, values))
-        for key_path in odd:  # a key --set cannot address: never set, so a gap, never a pass
-            changed.append("%s:%s%s" % (release, key_path, UNADDRESSABLE))
-        for leaf, is_int in leaves:
-            if leaf in A_EXEMPT_LEAVES:  # ruling 20261222c: exact path only; run() prints the NOTE
-                continue
-            n += 1
-            renders = []
-            for j, prefix in enumerate((SENTINEL_PREFIX, SENTINEL_PREFIX_2)):
-                # an integer leaf: two distinct numbers of one digit count (the "differs"
-                # test finds it; `carries` may not fire for a number)
-                sentinel = str(INT_SENTINELS[j] + n) if is_int else "%s%04d" % (prefix, n)
-                try:
-                    docs = chart._render_one(release, ns, values, ["%s=%s" % (leaf, sentinel)])
-                except AssertionError:
-                    raise ReadFault("the sentinel render of %s failed for one leaf; "
-                                    "the detector cannot see past it" % release) from None
-                renders.append((sentinel, docs))
-            (sentinel, docs), (_, docs2) = renders
-            keys = {_key(d) for d in docs}
-            if keys != plain:
-                changed.append("%s:%s" % (release, leaf))
-            other = {_key(d): json.dumps(_comparable(d), sort_keys=True) for d in docs2}
-            placed = False
-            for d in docs:
-                key = _key(d)
-                carries = sentinel in json.dumps(d)
-                differs = key in other and other[key] != json.dumps(_comparable(d), sort_keys=True)
-                placed = placed or carries or differs  # a Secret counts as a place, never as unread
-                if d["kind"] == "Secret":
-                    continue
-                gone = key not in other  # an object that renders for one of the two values only
-                if gone or differs or sentinel in json.dumps(strip_secret_refs(d)):
-                    hit.setdefault(key, []).append(leaf)
-            if "[" in leaf and not placed:
-                changed.append("%s:%s%s" % (release, leaf, UNPLACED))
-    return hit, changed
-
+# the read list: from the render of this commit, capped by the role
 
 _ROLE_GROUPS = {("apps", "deployments"): "deployments.apps", ("apps", "statefulsets"): "statefulsets.apps",
                 ("", "configmaps"): "configmaps", ("", "services"): "services"}
@@ -900,7 +326,7 @@ _NOT_COMPARED = {}
 def not_compared(chart, site, role=None):
     """Sorted Kind/name of every object this site renders whose kind is neither
     compared (COMPARED_KINDS) nor a Secret (Ingress, PersistentVolumeClaim, ...). Names
-    and kinds only. Each is a NOT-COMPARED-KIND row and a gap (cold review of 0e77ac3, I-4).
+    and kinds only. Each is a NOT-COMPARED-KIND row and a gap.
     Filled by read_plan, so a caller that replaces read_plan still gets it."""
     k = (site, role or DEFAULT_ROLE)
     read_plan(chart, site, role)
@@ -911,34 +337,27 @@ def not_compared(chart, site, role=None):
 
 
 def read_plan(chart, site, role=None):
-    """(names, unread, changed): {namespace: {resource: [name]}}, {Kind/name: letters},
-    and the leaves whose sentinel changed what renders. The names are the render
-    CAPPED BY THE ROLE: only a name in both is ever read. Letters, in order:
-      A  sentinel render found a credential in plain view;
-      B  structural detector found one;
-      N  the tunnel, by name, whatever the detectors say;
-      R  nothing found, but the role file does not name it.
+    """(names, unread): {namespace: {resource: [name]}} and {Kind/name: letters}. The names are
+    the render CAPPED BY THE ROLE: only a name in both is ever read. Letters:
+      N  the tunnel, by name;
+      R  the role file does not name it.
     Only names and letters leave this function: rendered objects are dropped
     before anything is kept."""
     role = role or DEFAULT_ROLE
     if (site, role) not in _PLAN:
         releases = chart.LIVE if site == "live" else chart.TEST
         allowed = load_role(chart, role)
-        plain, ns_of, other = [], {}, set()
+        ns_of, other = {}, set()
         for release, ns, values in releases:
             for d in chart._render_one(release, ns, values):
                 if d.get("kind") in COMPARED_KINDS:
-                    plain.append(d)
                     ns_of["%s/%s" % (d["kind"], d["metadata"]["name"])] = ns
                 elif d.get("kind") != "Secret":
                     other.add("%s/%s" % (d.get("kind"), (d.get("metadata") or {}).get("name")))
-        by_b = detect_b(plain)
-        by_a, changed = detect_a(chart, releases)
         unread = {}
         for key, ns in ns_of.items():
             kind, name = key.split("/", 1)
-            letters = (("A" if key in by_a else "") + ("B" if key in by_b else "")
-                       + ("N" if "cloudflared" in name.lower() else ""))
+            letters = "N" if "cloudflared" in name.lower() else ""
             res = KIND_RES[kind]
             if site == "live":
                 named = name in allowed.get(ns, {}).get(res, ())
@@ -960,14 +379,200 @@ def read_plan(chart, site, role=None):
         for per in names.values():
             for lst in per.values():
                 lst.sort()
-        _PLAN[(site, role)] = (names, unread, sorted(changed))
+        _PLAN[(site, role)] = (names, unread)
         _NOT_COMPARED[(site, role)] = sorted(other)
-        del plain
     return _PLAN[(site, role)]
 
 
 # --------------------------------------------------------------------------
-# reading
+# reading: the values call
+
+_LINE_RE = re.compile(r'[A-Z]( "(?:[^"\\]|\\.)*")+')
+_TOKEN_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_KINDS_C = ("containers", "initContainers")
+_SECTIONS = ("requests", "limits")
+_RESOURCES_C = ("cpu", "memory", "ephemeral-storage")
+
+
+def _port_key(port, proto):
+    return "/".join(x for x in (port, proto) if x)
+
+
+def _w_resource(k, c, sect, res, v):
+    if k not in _KINDS_C or sect not in _SECTIONS or res not in _RESOURCES_C:
+        raise ValueError
+    return (_RES_SHAPE, ".spec.template.spec.%s[%s].resources.%s.%s" % (k, c, sect, res), v, [c])
+
+
+def _w_port(k, c, port, proto, fld, v):
+    if k != "containers" or fld not in ("containerPort", "protocol", "name"):
+        raise ValueError
+    return (_PORT_C + "." + fld, ".spec.template.spec.containers[%s].ports[%s].%s" % (c, _port_key(port, proto), fld),
+            v, [c, port, proto])
+
+
+def _w_image(k, c, v):
+    if k not in _KINDS_C:
+        raise ValueError
+    return ("%s[<name>].image" % k, ".spec.template.spec.%s[%s].image" % (k, c), v, [c])
+
+
+def _w_env(k, c, n, v):
+    if k != "containers" or n not in CONFIG_KEYS:
+        raise ValueError
+    return ("containers[<name>].env[<NAME>].value", ".spec.template.spec.containers[%s].env[%s].value" % (c, n),
+            v, [c, n], CONFIG_KEYS[n])
+
+
+def _lab(shape, root):
+    return lambda k, v: (shape, root + k, v, [k])
+
+
+def _s_port(port, proto, fld, v):
+    if fld not in ("port", "targetPort", "protocol", "name"):
+        raise ValueError
+    return (_PORT_S + "." + fld, ".spec.ports[%s].%s" % (_port_key(port, proto), fld), v, [port, proto])
+
+
+def _d_key(k, v):
+    if k not in CONFIG_KEYS:
+        raise ValueError
+    return (k, ".data." + k, v, [k], CONFIG_KEYS[k])
+
+
+# tag -> (token count, builder returning (table shape, path, value, names[, rule]))
+LINE_SPECS = {
+    "workload": {
+        "R": (1, lambda v: (".spec.replicas", ".spec.replicas", v, [])),
+        "L": (2, _lab(".metadata.labels.<key>", ".metadata.labels.")),
+        "M": (2, _lab(".spec.selector.matchLabels.<key>", ".spec.selector.matchLabels.")),
+        "T": (2, _lab(".spec.template.metadata.labels.<key>", ".spec.template.metadata.labels.")),
+        "I": (3, _w_image), "Q": (5, _w_resource), "P": (6, _w_port), "E": (4, _w_env),
+        "V": (2, lambda n, v: (".spec.volumeClaimTemplates[<name>].spec.resources.requests.storage",
+                               ".spec.volumeClaimTemplates[%s].spec.resources.requests.storage" % n, v, [n])),
+    },
+    "configmap": {"L": (2, _lab(".metadata.labels.<key>", ".metadata.labels.")), "D": (2, _d_key)},
+    "service": {
+        "Y": (1, lambda v: (".spec.type", ".spec.type", v, [])),
+        "L": (2, _lab(".metadata.labels.<key>", ".metadata.labels.")),
+        "S": (2, _lab(".spec.selector.<key>", ".spec.selector.")),
+        "P": (4, _s_port),
+    },
+}
+
+
+def parse_values(group, text, where):
+    """(vals, withheld) from a values call's stdout. vals {path: (raw, broken rule or None)};
+    withheld [(path, "NAME" or the rule)]. A token is never decoded: a backslash breaks its rule.
+    A line that is not a tag and %q tokens is a ReadFault."""
+    bad = ReadFault("%s: template output malformed" % where)
+    lines = text.split("\n")
+    if lines[-1] != "":
+        raise bad
+    vals, withheld = {}, []
+    for line in lines[:-1]:
+        if not _LINE_RE.fullmatch(line):
+            raise bad
+        spec = LINE_SPECS[group].get(line[0])
+        toks = _TOKEN_RE.findall(line[1:])
+        if spec is None or len(toks) != spec[0]:
+            raise bad
+        try:
+            got = spec[1](*toks)
+        except ValueError:
+            raise bad from None
+        shape, path, value, names = got[:4]
+        rule = got[4] if len(got) > 4 else FIELD_TABLE[group][shape]
+        if path in vals:
+            raise bad
+        if any(n and not NAME_RE.fullmatch(n) for n in names):
+            withheld.append((path, "NAME"))
+        broken = None if rule_ok(rule, value) else rule
+        if broken:
+            withheld.append((path, broken))
+        vals[path] = (value, broken)
+    return vals, withheld
+
+
+# --------------------------------------------------------------------------
+# reading: the structure call (managedFields -> field paths, no values)
+
+def _merge_key(obj):
+    if not isinstance(obj, dict) or not obj:
+        raise ValueError
+    if "name" in obj:
+        parts = [obj["name"]]
+    elif "containerPort" in obj or "port" in obj:
+        parts = [obj.get("containerPort", obj.get("port")), obj.get("protocol")]
+    elif "mountPath" in obj:
+        parts = [obj["mountPath"]]
+    elif "devicePath" in obj:
+        parts = [obj["devicePath"]]
+    else:
+        parts = [obj[k] for k in sorted(obj)]
+    return "[%s]" % "/".join(str(p) for p in parts if p is not None)
+
+
+def _step(key):
+    if key == ".":
+        return None
+    kind, _, rest = key.partition(":")
+    if kind == "f":
+        return "." + rest
+    if kind == "k":
+        return _merge_key(json.loads(rest))
+    if kind == "v":
+        return "[(member)]"  # never the member's text
+    if kind == "i" and rest.isdigit():
+        return "[%s]" % rest
+    raise ValueError
+
+
+def _walk(node, prefix, out):
+    if not isinstance(node, dict):
+        raise ValueError
+    for key, child in node.items():
+        step = _step(key)
+        if step is None:
+            continue
+        out.add(prefix + step)
+        _walk(child, prefix + step, out)
+
+
+def _dropped(path):
+    for d in DROP_PATHS:
+        if path == d or path.startswith(d + ".") or path.startswith(d + "["):
+            return True
+    return False
+
+
+def _kept(path):
+    return any(path == k or path.startswith((k + ".", k + "[")) for k in KEEP_PREFIXES) and not _dropped(path)
+
+
+def struct_paths(mf):
+    """Field paths of everything but the status subresource, under KEEP_PREFIXES, minus DROP_PATHS."""
+    out = set()
+    for e in mf:
+        if e.get("subresource") != "status":
+            _walk(e.get("fieldsV1") or {}, "", out)
+    return {p for p in out if _kept(p)}
+
+
+def parse_structure(text, where):
+    """The kept managedFields entries (manager, operation, time, subresource, fieldsV1), and the paths."""
+    try:
+        doc = json.loads(text) if text.strip() else []
+        if not isinstance(doc, list) or not all(isinstance(e, dict) for e in doc):
+            raise ValueError
+        mf = [{k: e[k] for k in ("manager", "operation", "time", "subresource", "fieldsV1") if k in e} for e in doc]
+        return mf, struct_paths(mf)
+    except (ValueError, RecursionError):
+        raise ReadFault("%s: managedFields output malformed" % where) from None
+
+
+# --------------------------------------------------------------------------
+# reading: the kubectl calls
 
 def _classify(text):
     """A kubectl error text -> "missing" or "fault". "(Forbidden)" is a fault
@@ -986,66 +591,56 @@ def _fault_class(text):
     return "Forbidden" if "Forbidden" in (text or "") else "other"
 
 
-def fetch(site, context, namespace, resource, name, from_dir=None):
-    """The object, or None when it is NotFound. Anything else wrong is a ReadFault."""
-    where = "%s/%s/%s/%s" % (site, namespace, resource, name)
-    if from_dir:
-        base = os.path.join(from_dir, site, namespace, resource, name)
-        code = 1
-        if os.path.exists(base + ".forbidden"):
-            ok, raw, err = False, "", "Error from server (Forbidden): saved marker"
-        else:
-            try:
-                with open(base + ".json", encoding="utf-8") as f:
-                    ok, raw, err = True, f.read(), ""
-            except OSError:
-                ok, raw, err = False, "", "Error from server (NotFound): not found"
-    else:
-        argv = build_argv(context, namespace, resource, name)
-        try:
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=KUBECTL_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise ReadFault("%s: kubectl timed out after %ss" % (where, KUBECTL_TIMEOUT)) from None
-        except OSError:
-            raise ReadFault("%s: kubectl could not be run" % where) from None
-        ok, raw, err, code = p.returncode == 0, p.stdout, p.stderr, p.returncode
-    if not ok:
-        if _classify(err) == "missing":
-            return None
-        # exit code and a fixed class only: kubectl's own text may carry a value
-        raise ReadFault("%s: kubectl failed (exit %s, %s)" % (where, code, _fault_class(err)))
+def _run_kubectl(argv, where, env=None):
     try:
-        doc = json.loads(raw)
-    except ValueError:
-        raise ReadFault("%s: output is not JSON" % where) from None
-    if not isinstance(doc, dict) or not isinstance(doc.get("metadata"), dict):
-        raise ReadFault("%s: output is not an object" % where)
-    doc.setdefault("kind", KIND_OF[resource])
-    doc["metadata"].setdefault("namespace", namespace)
-    return doc
+        p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=KUBECTL_TIMEOUT, env=env)
+    except subprocess.TimeoutExpired:
+        raise ReadFault("%s: kubectl timed out after %ss" % (where, KUBECTL_TIMEOUT)) from None
+    except OSError:
+        raise ReadFault("%s: kubectl could not be run" % where) from None
+    return p.returncode == 0, p.stdout, p.stderr, p.returncode
 
 
-# --------------------------------------------------------------------------
-# projection
-
-def _dropped(path):
-    for d in DROP_PATHS:
-        if path == d or path.startswith(d + ".") or path.startswith(d + "["):
-            return True
-    return False
+def _offline_argv(path, argv):
+    """The same -o as the get argv, over a saved object, with no server: annotate --local."""
+    return ["kubectl", "annotate", "--local", "-f", path, "parity-probe=x"] + argv[argv.index("-o"):]
 
 
-def project(doc, flat):
+def _call(site, context, namespace, resource, name, form, from_dir, where):
+    """(ok, stdout, stderr, exit code) of one of the two calls."""
+    argv = build_argv(context, namespace, resource, name, form)
+    if not from_dir:
+        return _run_kubectl(argv, where)
+    base = os.path.join(from_dir, site, namespace, resource, name)
+    if os.path.exists(base + ".forbidden"):
+        return False, "", "Error from server (Forbidden): saved marker", 1
+    if not os.path.exists(base + ".json"):
+        return False, "", "Error from server (NotFound): not found", 1
+    return _run_kubectl(_offline_argv(base + ".json", argv), where, env=dict(os.environ, KUBECONFIG="/dev/null"))
+
+
+def fetch(site, context, namespace, resource, name, from_dir=None):
+    """The object's record, or None when it is NotFound. Anything else wrong is a ReadFault.
+    Record: vals {path: (raw, broken rule or None)}, paths (every field path), mf (kept managedFields),
+    withheld [(path, why)]."""
+    where = "%s/%s/%s/%s" % (site, namespace, resource, name)
     out = {}
-    for path, v in flat(doc):
-        if not path.startswith(KEEP_PREFIXES) or _dropped(path):
-            continue
-        out[path] = v
-    return out
+    for form in ("values", "structure"):
+        ok, raw, err, code = _call(site, context, namespace, resource, name, form, from_dir, where)
+        if not ok:
+            if form == "values" and _classify(err) == "missing":
+                return None
+            # exit code and a fixed class only: kubectl's own text may carry a value
+            raise ReadFault("%s: kubectl failed (exit %s, %s)" % (where, code, _fault_class(err)))
+        out[form] = raw
+    vals, withheld = parse_values(GROUP_OF[KIND_OF[resource]], out["values"], where)
+    mf, paths = parse_structure(out["structure"], where)
+    return {"vals": vals, "paths": paths | set(vals), "mf": mf, "withheld": withheld}
 
 
-def read_site(site, context, plan, from_dir, flat):
-    """({"Kind/name": (doc, projection)}, [Kind/name that is NotFound])."""
+def read_site(site, context, plan, from_dir):
+    """({"Kind/name": record}, [Kind/name that is NotFound])."""
     out, missing = {}, []
     for ns in sorted(plan):
         for resource in RESOURCES:
@@ -1053,60 +648,33 @@ def read_site(site, context, plan, from_dir, flat):
                 key = "%s/%s" % (KIND_OF[resource], name)
                 if key in out or key in missing:
                     raise ReadFault("two objects of one site are both %s" % key)
-                doc = fetch(site, context, ns, resource, name, from_dir)
-                if doc is None:
+                rec = fetch(site, context, ns, resource, name, from_dir)
+                if rec is None:
                     missing.append(key)
                 else:
-                    out[key] = (doc, project(doc, flat))
+                    out[key] = rec
     return out, missing
-
-
-# --------------------------------------------------------------------------
-# what is printed
-
-_POD = r"\.spec\.template\.spec\.(?:containers|initContainers)\[[^\[\]]+\]"
-_SHOWN_RE = re.compile(
-    r"^(?:"
-    r"\.spec\.replicas"
-    r"|\.spec\.type"
-    r"|" + _POD + r"\.image"
-    r"|" + _POD + r"\.resources\.(?:requests|limits)\.(?:cpu|memory|ephemeral-storage)"
-    r"|" + _POD + r"\.ports\[[^\[\]]+\]\.(?:containerPort|protocol|name)"
-    r"|\.spec\.ports\[[^\[\]]+\]\.(?:port|targetPort|protocol|nodePort|name)"
-    r")$")
-_ENV_RE = re.compile(r"^" + _POD + r"\.env\[([^\[\]]+)\]\.value$")
-
-
-def value_shown(path):
-    """True only for a path that matches one of these anchored shapes: image,
-    replicas, a Service type, resource requests and limits, ports, and an env
-    value or data key named in FLAG_KEYS. A label key or an env name that merely
-    contains one of these words does not match."""
-    if _SHOWN_RE.match(path):
-        return True
-    m = _ENV_RE.match(path)
-    if m:
-        return m.group(1) in FLAG_KEYS
-    m = _DATA_RE.match(path)
-    return bool(m and m.group(1) in FLAG_KEYS)
-
-
-def show(path, present, value):
-    if not present:
-        return "(absent)"
-    if value_shown(path):
-        text = json.dumps(value) if not isinstance(value, str) else value
-        if _value_shape(text):  # cold review of 6e1fac5, F7b: an allow-listed path can hold a credential (an image)
-            return "(hidden: credential shape)"
-        return text
-    return "(hidden)"
 
 
 # --------------------------------------------------------------------------
 # comparison
 
+def _cell(rec, path):
+    if path in rec["vals"]:
+        raw, broken = rec["vals"][path]
+        return "(withheld: breaks %s)" % broken if broken else raw
+    return "(present)" if path in rec["paths"] else "(absent)"
+
+
+def _top_most(paths):
+    """Only the top-most of a subtree: drop a path whose ancestor is also in the set."""
+    return [p for p in paths
+            if not any(p != q and p.startswith(q) and p[len(q)] in ".[" for q in paths)]
+
+
 def compare(live, test, spec, normalized, skip=()):
-    """diffs (object, path, side, live_cell, test_cell), and {normalize id: count}."""
+    """diffs (object, path, side, live_cell, test_cell), and {normalize id: count}. A field
+    on one site only is a difference ("(present)" / "(absent)"); a listed value that differs is one too."""
     rules = spec.get("normalize") or []
     fired = {r["id"]: 0 for r in rules}
     diffs = []
@@ -1117,21 +685,28 @@ def compare(live, test, spec, normalized, skip=()):
         if key not in live:
             diffs.append((key, None, "test", "(absent)", "(object)"))
             continue
-        a, b = live[key][1], test[key][1]
-        for path in sorted(set(a) | set(b)):
-            if path in a and path in b and a[path] == b[path]:
+        a, b = live[key], test[key]
+        differing = []
+        for path in sorted(a["paths"] | b["paths"]):
+            if (path in a["paths"]) != (path in b["paths"]):
+                differing.append(path)
+                continue
+            if path not in a["vals"] or path not in b["vals"]:
+                continue
+            av, bv = a["vals"][path][0], b["vals"][path][0]
+            if av == bv:
                 continue
             hit = None
             for r in rules:
-                if path in a and path in b and normalized(r, path, a[path], b[path]):
+                if normalized(r, path, av, bv):
                     hit = r["id"]
                     break
             if hit:
                 fired[hit] += 1
-                continue
-            diffs.append((key, path, "both",
-                          show(path, path in a, a.get(path)),
-                          show(path, path in b, b.get(path))))
+            else:
+                differing.append(path)
+        for path in _top_most(differing):
+            diffs.append((key, path, "both", _cell(a, path), _cell(b, path)))
     return diffs, fired
 
 
@@ -1149,15 +724,13 @@ def _cluster_status(c, diffs):
     return "UNCHECKABLE:%s" % c["id"], set()
 
 
-_PATH_RE = re.compile(r"^[A-Za-z0-9._:/\[\]-]{1,200}$")
+_PATH_RE = re.compile(r"(?:\.[A-Za-z0-9._/-]{1,128}|\[[A-Za-z0-9._/-]{1,128}\]|\[\(member\)\])+")
 
 
 def _safe_path(p):
-    """A diff path comes from the cluster object (an env name, a data key, a label
-    key). It is printed only if it is made of name characters and does not itself
-    have a credential's shape (cold review of 6e1fac5, F7a)."""
-    ok = isinstance(p, str) and _PATH_RE.fullmatch(p) and not _value_shape(p) and not TOKEN_SHAPE_RE.search(p)
-    return p if ok else "<path withheld>"
+    """A diff path comes from the cluster object (an env name, a data key, a label key). It is
+    printed only if every part obeys the name rule: an allow-list, nothing is looked for."""
+    return p if isinstance(p, str) and _PATH_RE.fullmatch(p) else "<path withheld>"
 
 
 def classify(diffs, spec):
@@ -1193,23 +766,16 @@ def _when(s):
                                       "%Y-%m-%dT%H:%M:%S%z")
 
 
-_WORD_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
-
-
 def _safe_word(v):
-    """A field manager or operation is free text that any client can set. It is
-    printed only if it looks like a name (the whole string: fullmatch, so a trailing newline is
-    withheld; cold review of d7c7dfd, AK-6).
-    EQUIVALENT MUTANT (AK-4): the TOKEN_SHAPE_RE term below changes no result, because _value_shape
-    already contains TOKEN_SHAPE_RE; it is kept as a second, visible guard."""
-    ok = isinstance(v, str) and _WORD_RE.fullmatch(v) and not TOKEN_SHAPE_RE.search(v) and not _value_shape(v)
-    return v if ok else "<manager name withheld>"  # cold review of e33a362, AG-5
+    """A field manager or operation is free text that any client can set. It is printed only if it
+    is made of name characters (the whole string: fullmatch, so a trailing newline is withheld)."""
+    return v if isinstance(v, str) and WORD_RE.fullmatch(v) else "<manager name withheld>"
 
 
 def drift_rows(site, objs):
     rows = []
     for key in sorted(objs):
-        mf = objs[key][0].get("metadata", {}).get("managedFields") or []
+        mf = objs[key]["mf"]
         helm = [_when(e["time"]) for e in mf if e.get("manager") == "helm" and e.get("time")]
         last = max(helm) if helm else None
         for e in mf:
@@ -1261,16 +827,14 @@ def run(args):
             c["id"], c["object"]
     except Exception:
         raise ReadFault("the spec %s does not load" % args.spec) from None
-    for line in exempt_leaf_notes(chart, chart.LIVE) + exempt_leaf_notes(chart, chart.TEST):
-        print(line)  # ruling 20261222c: an exempt leaf is never silent; before the results
-    lplan, lunread, lchanged = read_plan(chart, "live", args.role)
-    tplan, tunread, tchanged = read_plan(chart, "test", args.role)
+    lplan, lunread = read_plan(chart, "live", args.role)
+    tplan, tunread = read_plan(chart, "test", args.role)
     for site, plan in (("live", lplan), ("test", tplan)):
         if not any(lst for per in plan.values() for lst in per.values()):
-            raise ReadFault("nothing is planned to be read on the %s site (the render, the "
-                            "detectors and the role leave no object); nothing was checked" % site)
-    live, lmiss = read_site("live", args.live_context, lplan, args.from_dir, chart._flat)
-    test, tmiss = read_site("test", args.test_context, tplan, args.from_dir, chart._flat)
+            raise ReadFault("nothing is planned to be read on the %s site (the render and the "
+                            "role leave no object); nothing was checked" % site)
+    live, lmiss = read_site("live", args.live_context, lplan, args.from_dir)
+    test, tmiss = read_site("test", args.test_context, tplan, args.from_dir)
     diffs, fired = compare(live, test, spec, chart._normalized,
                            skip=set(lmiss) | set(tmiss) | set(lunread) | set(tunread))
     rows = classify(diffs, spec)
@@ -1296,9 +860,14 @@ def run(args):
     _table(out)
     if lunread or tunread:
         print("  UNREAD-BY-DESIGN: %s" % UNREAD_REASON)
-    if lchanged or tchanged:
-        print("  NOTE: a sentinel value changed which objects render, or landed nowhere, for "
-              "%d leaf(s); each is counted as a gap" % (len(lchanged) + len(tchanged)))
+
+    held = [(site, key, path, why) for site, objs in (("live", live), ("test", test))
+            for key, rec in sorted(objs.items()) for path, why in rec["withheld"]]
+    print("\nWITHHELD (a value or name broke its rule; never printed)")
+    for site, key, path, why in held:
+        print("  site=%s object=%s path=%s breaks %s" % (site, key, _safe_path(path), why))
+    if not held:
+        print("  none")
 
     print("\nrunning image digests: not read (the role has no pod access, by design)")
 
@@ -1309,14 +878,14 @@ def run(args):
     if not drift:
         print("  none")
 
-    # a declared difference about an object that is read on neither site is not checked at all
-    # (cold review of 0e77ac3, I-4); not counted, the object is already a gap
+    # a declared difference about an object that is read on neither site is not checked at all;
+    # not counted, the object is already a gap
     never = set(lunread) | set(tunread) | set(lnc) | set(tnc)
     for ei, d in enumerate(spec.get("differences") or []):
         obj = str(d.get("object"))
         if obj not in live and obj not in test and (obj in never or obj.startswith("Secret/")):
             print("NOTE: declared difference #%d (%s) is not checked: the object is not read"
-                  % (ei, _safe_path(obj)))
+                  % (ei, obj if NAME_RE.fullmatch(obj) else "<name withheld>"))
 
     statuses = [r[4] for r in rows]
     undeclared = sum(s == "UNDECLARED" for s in statuses)
@@ -1327,24 +896,19 @@ def run(args):
     unread_n = len(lunread) + len(tunread)
     nc_n = len(lnc) + len(tnc)
     print("\nSUMMARY: declared=%d undeclared=%d missing=%d uncheckable=%d stale=%d drift=%d "
-          "unread=%d not-compared=%d same-after-normalize=%d" % (
-              declared, undeclared, missing, uncheck, stale, len(drift), unread_n, nc_n, same))
-    unplaced = [c for c in lchanged + tchanged if c.endswith(UNPLACED)]
-    odd = [c for c in lchanged + tchanged if c.endswith(UNADDRESSABLE)]
-    moved = len(lchanged) + len(tchanged) - len(unplaced) - len(odd)  # a leaf that changed which objects render
-    code = exit_code(undeclared, missing, stale, drift,
-                     unread_n + nc_n + len(unplaced) + moved + len(odd), uncheck)
+          "unread=%d not-compared=%d withheld=%d same-after-normalize=%d" % (
+              declared, undeclared, missing, uncheck, stale, len(drift), unread_n, nc_n, len(held), same))
+    code = exit_code(undeclared, missing, stale, drift, unread_n + nc_n + len(held), uncheck)
     if code == 3:
-        print("LEVEL WITH GAPS: %d unread, %d uncheckable, %d list leaves unplaced, "
-              "%d leaves that change which objects render, %d keys --set cannot address, "
-              "%d objects of kinds not compared "
-              "(no undeclared difference in what was read)"
-              % (unread_n, uncheck, len(unplaced), moved, len(odd), nc_n))
+        print("LEVEL WITH GAPS: %d unread, %d uncheckable, %d objects of kinds not compared, "
+              "%d values or names withheld (no undeclared difference in what was read)"
+              % (unread_n, uncheck, nc_n, len(held)))
     return code
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(usage=argparse.SUPPRESS, description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--live-context", required=True)
     ap.add_argument("--test-context", required=True)
     ap.add_argument("--from-dir")
