@@ -10,6 +10,8 @@ interface ReportModalProps {
     // 'received' only when the server confirmed the report was stored; 'invalid_reply_email' when the
     // server refused the reply address (nothing was stored); 'failed' for anything else.
     onSubmit: (issueType: string, description: string, replyEmail: string) => Promise<ReportResult>;
+    // True when the report carries a search or an answer to point at (App's reportContext query or trace id).
+    hasContext: boolean;
 }
 
 export type ReportResult = 'received' | 'invalid_reply_email' | 'failed';
@@ -30,10 +32,14 @@ const FIRST_TYPE: Record<ReportContextKind, string> = {
     after_failure: 'site_problem',
     who_we_are: 'question_or_hello',
 };
+// The server refuses a message with no words for these choices when it has no search or answer to point at
+// (worker/feedback.js NEEDS_WORDS).  The form asks for the words itself, so the visitor is not told their
+// message "did not reach us" and to try again, which could never work.
+const NEEDS_WORDS = ['question_or_hello', 'other'];
 const MAX_DETAILS = 4000;
 const MAX_EMAIL = 254; // worker/email.js EMAIL_MAX
 
-const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubmit }) => {
+const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubmit, hasContext }) => {
     const types = TYPES;
     const firstType = FIRST_TYPE[kind];
     const [issueType, setIssueType] = useState(firstType);
@@ -42,6 +48,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
     const [failed, setFailed] = useState(false);
     const [replyEmail, setReplyEmail] = useState('');
     const [badEmail, setBadEmail] = useState(false);
+    const [noWords, setNoWords] = useState(false);
 
     // Each opening starts from the first type that fits where it was opened.
     useEffect(() => {
@@ -49,14 +56,21 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
             setIssueType(firstType);
             setFailed(false);
             setBadEmail(false);
+            setNoWords(false);
         }
     }, [isOpen, firstType]);
 
     if (!isOpen) return null;
 
+    const wordsNeeded = NEEDS_WORDS.includes(issueType) && !hasContext;
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (sending) return;
+        if (wordsNeeded && description.trim() === '') {
+            setNoWords(true);
+            return;
+        }
         setSending(true);
         setFailed(false);
         setBadEmail(false);
@@ -110,14 +124,21 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                     </div>
 
                     <div>
-                        <label className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">Your message (Optional)</label>
+                        <label htmlFor="report-message" className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">Your message{wordsNeeded ? '' : ' (Optional)'}</label>
                         <textarea
+                            id="report-message"
+                            aria-invalid={noWords}
                             className="w-full p-3 border border-[#BCAAA4] rounded bg-white text-[#3E2723] placeholder-[#A1887F] focus:outline-none focus:ring-2 focus:ring-[#8D6E63] focus:border-transparent font-serif shadow-inner resize-none h-24 text-sm"
                             placeholder="Tell us what happened, or what is on your mind..."
                             value={description}
                             maxLength={MAX_DETAILS}
-                            onChange={(e) => setDescription(e.target.value)}
+                            onChange={(e) => { setDescription(e.target.value); setNoWords(false); }}
                         />
+                        {noWords && wordsNeeded && (
+                            <p role="alert" className="mt-1 text-sm text-red-800 font-serif">
+                                Please write a few words, so we know what you would like to say.
+                            </p>
+                        )}
                     </div>
 
                     <div>
