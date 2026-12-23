@@ -21,57 +21,48 @@ interface VerseHoverProps {
 
 import { createPortal } from 'react-dom';
 
-// Portal-based Smart Tooltip to avoid all clipping
+// Portal-based Smart Tooltip to avoid all clipping.
+// The box is placed from its real size, measured before it is painted (and again when its text arrives), not from a
+// guessed 320 x 150: it is never wider than the screen less a margin each side, it goes above the reference when it
+// fits there and below when it fits there, it is kept on screen, and its arrow stays inside it.
+const TIP_GAP = 10;        // between the reference and the box
+const TIP_PAD = 16;        // between the box and the screen's edge
+const TIP_ARROW_INSET = 10; // the arrow's centre stays this far inside the box's ends
+type TipPos = { top: number; left: number; arrow: number; place: 'top' | 'bottom' };
 const SimpleTooltip: React.FC<{ content: string; children: React.ReactNode }> = ({ content, children }) => {
     const [isVisible, setIsVisible] = React.useState(false);
-    const [coords, setCoords] = React.useState({ top: 0, left: 0 });
-    const [arrowLeft, setArrowLeft] = React.useState(0);
-    const [placement, setPlacement] = React.useState<'top' | 'bottom'>('top');
-    const triggerRef = React.useRef<HTMLDivElement>(null);
+    const [anchor, setAnchor] = React.useState<DOMRect | null>(null);
+    const [pos, setPos] = React.useState<TipPos | null>(null);
+    const triggerRef = React.useRef<HTMLSpanElement>(null);
+    const boxRef = React.useRef<HTMLDivElement>(null);
     const tooltipId = React.useId();
 
     const handleMouseEnter = () => {
         if (triggerRef.current) {
-            const rect = triggerRef.current.getBoundingClientRect();
-            const TOOLTIP_WIDTH = 320; // Estimated max width
-            const TOOLTIP_HEIGHT = 150; // Estimated max height (conservative)
-            const GAP = 10;
-            const SCREEN_PADDING = 16;
-
-            // 1. Calculate Top/Bottom Placement
-            let top = rect.top - gap_adjustment(rect.height) - GAP; // Default: Above
-            let place: 'top' | 'bottom' = 'top';
-
-            // Flip to bottom if not enough space on top
-            if (rect.top < TOOLTIP_HEIGHT) {
-                top = rect.bottom + GAP;
-                place = 'bottom';
-            }
-
-            // 2. Calculate Left/Right (Clamping)
-            let left = rect.left + (rect.width / 2) - (TOOLTIP_WIDTH / 2);
-
-            // Clamp to screen edges
-            if (left < SCREEN_PADDING) {
-                left = SCREEN_PADDING;
-            } else if (left + TOOLTIP_WIDTH > window.innerWidth - SCREEN_PADDING) {
-                left = window.innerWidth - TOOLTIP_WIDTH - SCREEN_PADDING;
-            }
-
-            // 3. Arrow Position (Relative to tooltip box)
-            // Arrow should point to center of trigger
-            // arrowX_page = rect.left + rect.width/2
-            // arrowX_local = arrowX_page - tooltipLeft
-            const arrowL = (rect.left + rect.width / 2) - left;
-
-            setCoords({ top, left });
-            setArrowLeft(arrowL);
-            setPlacement(place);
+            setAnchor(triggerRef.current.getBoundingClientRect());
+            setPos(null);
             setIsVisible(true);
         }
     };
 
-    const gap_adjustment = (_h: number) => 0; // Placeholder if needed
+    React.useLayoutEffect(() => {
+        const el = boxRef.current;
+        if (!isVisible || !anchor || !el) return;
+        // Measure at the left edge, where the box takes its natural width, then put it back for React.
+        const prevLeft = el.style.left;
+        el.style.left = '0px';
+        const w = el.offsetWidth, h = el.offsetHeight;
+        el.style.left = prevLeft;
+        const vw = document.documentElement.clientWidth, vh = window.innerHeight;
+        const roomAbove = anchor.top - TIP_GAP - TIP_PAD, roomBelow = vh - anchor.bottom - TIP_GAP - TIP_PAD;
+        const place: 'top' | 'bottom' = h <= roomAbove || (h > roomBelow && roomAbove >= roomBelow) ? 'top' : 'bottom';
+        let top = place === 'top' ? anchor.top - TIP_GAP - h : anchor.bottom + TIP_GAP;
+        top = Math.min(Math.max(top, TIP_PAD), Math.max(TIP_PAD, vh - h - TIP_PAD));
+        const cx = anchor.left + anchor.width / 2;
+        const left = Math.min(Math.max(cx - w / 2, TIP_PAD), Math.max(TIP_PAD, vw - w - TIP_PAD));
+        const arrow = Math.min(Math.max(cx - left, TIP_ARROW_INSET), w - TIP_ARROW_INSET);
+        setPos({ top, left, arrow, place });
+    }, [isVisible, anchor, content]);
 
     return (
         <>
@@ -93,18 +84,21 @@ const SimpleTooltip: React.FC<{ content: string; children: React.ReactNode }> = 
                 <div
                     id={tooltipId}
                     role="tooltip"
-                    className="fixed z-[99999] px-3 py-2 bg-gray-900 text-white text-xs rounded shadow-2xl min-w-[200px] max-w-[320px] pointer-events-none transition-opacity duration-200"
+                    ref={boxRef}
+                    className="fixed z-[99999] px-3 py-2 bg-gray-900 text-white text-xs rounded shadow-2xl pointer-events-none transition-opacity duration-200"
                     style={{
-                        top: coords.top,
-                        left: coords.left,
-                        transform: placement === 'top' ? 'translateY(-100%)' : 'translateY(0)'
+                        top: pos ? pos.top : 0,
+                        left: pos ? pos.left : 0,
+                        minWidth: `min(200px, calc(100vw - ${2 * TIP_PAD}px))`,
+                        maxWidth: `min(320px, calc(100vw - ${2 * TIP_PAD}px))`,
+                        visibility: pos ? 'visible' : 'hidden'
                     }}
                 >
                     {content}
                     {/* Arrow */}
                     <div
-                        className={`absolute w-3 h-3 bg-gray-900 rotate-45 transform -translate-x-1/2 ${placement === 'top' ? '-bottom-1.5' : '-top-1.5'}`}
-                        style={{ left: arrowLeft }}
+                        className={`absolute w-3 h-3 bg-gray-900 rotate-45 transform -translate-x-1/2 ${pos?.place === 'bottom' ? '-top-1.5' : '-bottom-1.5'}`}
+                        style={{ left: pos ? pos.arrow : 0 }}
                     />
                 </div>,
                 document.body
