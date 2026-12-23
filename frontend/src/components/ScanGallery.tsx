@@ -43,12 +43,19 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const scrollAnchorRef = useRef<HTMLDivElement>(null);
     const [loaded, setLoaded] = useState(false);
+    const [failed, setFailed] = useState(false);
 
     // Trigger onLoaded when image loads
     const handleLoad = () => {
         setLoaded(true);
+        setFailed(false);
         if (onLoaded) onLoaded();
     };
+
+    // A new address for the same page gets a fresh try: show the image again.
+    useEffect(() => {
+        setFailed(false);
+    }, [page.url]);
 
     // Draw Function wrapped in useCallback for reuse
     const draw = React.useCallback(() => {
@@ -129,9 +136,17 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
                 ref={imgRef}
                 src={page.url}
                 alt={page.printedLabel}
-                className="w-full h-auto block rounded-sm bg-white"
+                className={`w-full h-auto rounded-sm bg-white ${failed ? 'hidden' : 'block'}`}
                 onLoad={handleLoad}
+                onError={() => { setFailed(true); if (onLoaded) onLoaded(); }}
             />
+            {failed && (
+                // Page-shaped (the scans are 5400 high, 3360 to 3584 wide): the
+                // wrapper is shrink-to-fit, so the note needs a width of its own.
+                <div role="note" className="w-[36rem] max-w-full aspect-[3424/5400] flex items-center justify-center rounded-sm bg-black/20 text-amber-200/70 text-sm font-serif">
+                    This page scan could not be loaded.
+                </div>
+            )}
             <canvas
                 ref={canvasRef}
                 className={`absolute top-0 left-0 pointer-events-none z-10 transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
@@ -266,7 +281,9 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
 
                 // Get the image element inside to calculate scale
                 const img = element.querySelector('img');
-                if (!img) return;
+                // A scan that failed (hidden, height 0) draws no box, so it
+                // adds nothing to the span the scroll centres on.
+                if (!img || img.clientHeight === 0) return;
 
                 const pageTop = element.offsetTop;
                 const sourceH = (originalDims ? originalDims.h : 3800); // fallback
