@@ -218,20 +218,21 @@ Lane A1 reread the code at each finding and reran each repro offline (`unshare -
   - **The rule:** the span work of one question costs at most one round, whatever the question's length. The whole question may cost one more, so at most 2 rounds in all.
   - **F19-a:** a 24-word question that matches no key. Today it takes 46 rounds.
   - **F19-b:** the embedder answers the whole question and fails every call that carries a span. The run must take at most 2 rounds and set the degraded flag. Today it takes 44 rounds.
-  - **Six preconditions:**
+  - **Seven preconditions:**
     - the round counter tells serial, gathered and batched calls apart;
     - the two questions match no key and share no span, so a span cache filled by one cannot answer the other;
     - the span tier still finds a concept in a 2-word span of a short question;
     - the whole question is embedded;
-    - the span tier still finds a concept in the last 3-word span of a long question. A "fix" that embeds only the first spans, or only the 2-word ones, therefore exits 2.
-  - **Exits 2** on any socket or subprocess event, any raise, a run over 20 s, or a whole process over 60 s.
-- **Mutants**, each a copy of query_expansion.py, 27 runs in all:
+    - the span tier still finds a concept in the last 3-word span of a long question. A "fix" that embeds only the first spans, or only the 2-word ones, therefore exits 2. The order of the span lengths is free, but the order within the 3-word spans is pinned: a fix that reorders them exits 2 (cold review CB, CB-2);
+    - F19-b's scenario held: the whole question was sent and answered, or sent in one call with the spans. A fix that changes the text of the whole question (for example by stripping its end punctuation) would otherwise have the whole-question call refused, make no span call, and pass F19-b falsely (CB-1).
+  - **Exits 2** on any socket or subprocess event, any raise, a run over 20 s, or a whole process over 60 s. The 60 s watchdog does not cover a C call that never returns, or code that replaces the alarm signal handler (CB-3).
+- **Mutants**, each a copy of query_expansion.py, 32 runs in all:
 
   | Exit | Shapes |
   |---|---|
   | 0 | a batched span list, a gather of the spans, one call carrying everything, a gather with case-folded spans |
-  | 1 | today's code, a span cache, a semaphore of 2 or of 8, a circuit breaker, removal of duplicate spans, the other span-length order, stripping "?" from the question |
-  | 2 | the span tier deleted, the first 8 or 10 spans only, 2-word spans only, a hang, a blocking sleep, code that swallows the cancellation |
+  | 1 | today's code, a span cache, a semaphore of 2 or of 8, a circuit breaker, removal of duplicate spans, the other span-length order, stripping "?" from the question, a batch with a serial fallback per span that strips the end punctuation of the whole question (CB-1) |
+  | 2 | the span tier deleted, the first 8 or 10 spans only, 2-word spans only, the 3-word spans sorted (CB-2), a hang, a busy loop, a blocking sleep, code that swallows the cancellation |
 - **F19 expects one shape of fix.** A bounded-concurrency fix (a semaphore of N) shortens the wait but takes ceil(spans / N) rounds, so it reads as not fixed. A fix that moves the span work out of `expand_query` also reads as not fixed. Both are judged by hand from the printed counts.
 - **Cold reviews:**
   - **BZ** found four IMPORTANT faults in the first version, all now dealt with:
@@ -240,7 +241,8 @@ Lane A1 reread the code at each finding and reran each repro offline (`unshare -
     - BZ-3: a one-call batch fix was refused;
     - BZ-4: a span cache could pass.
   - **CA** reviewed the revision. Its one IMPORTANT finding, CA-1, was that the other span-length order exited 2; this is fixed. CA-2 found that code swallowing the cancellation ran past the watchdog; the hard 60 s watchdog fixes it. CA-3 (stripping "?") and CA-5 (the count in a comment) are also fixed.
-  - **The changes made after CA are not reviewed.**
+  - **CB** reviewed the next revision. CB-1 (IMPORTANT): a fix that stripped the end punctuation of the whole question passed F19-b falsely: the whole-question call was refused, so no span call was made, although the fix still waits on failing spans one after another; the new precondition PRE-6 fixes it, and that mutant now exits 1. CB-2 (the order within the 3-word spans is pinned) and CB-3 (what the watchdog does not cover) are now stated. CB-4 (an exception in a helper thread is not counted) is left. CB-5 (a long comment line) is fixed. CB found CA-2 fixed.
+  - **The changes made after CB are not reviewed.**
 - **Not measured:** the real time per embedding call. The test counts rounds of calls with a fake embedder. It does not time the real one.
 
 ### Passed to Lane B (their code)
