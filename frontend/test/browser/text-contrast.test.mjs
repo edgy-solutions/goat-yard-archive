@@ -2,7 +2,7 @@
 // Helpful / Report Issue, the footer's Privacy / Terms / Write to us, Close buttons, the example-card labels, the search
 // and report-form placeholders and the Privacy, Terms, About and Contact pages) was pale grey-brown on cream, #8D6E63
 // (4.31:1 on #F9F7F1) or #A1887F (3.09:1), below the 4.5:1 that WCAG AA asks for small text.  They are now #81645A and #866C63.  The dark gallery footer's #8D6E63
-// (4.09:1 on #15100D) is now #98796E (4.76:1): the same hue made LIGHTER, since a darker brown is worse on a dark background.
+// (4.09:1 on #15100D) is now #98796E (4.76:1 on the footer's #15100D, 4.60:1 on the #1A1410 pane above it): the same hue made LIGHTER, since a darker brown is worse on a dark background.
 // The test opens the site at desktop and phone width, reaches eight states (home, an answer shown, About, Contact, Privacy,
 // Terms, the "Write to us" form, the report form) and, for every visible element with its own text (or an input with a
 // placeholder) whose computed colour is one of the old or new colours, or within 12 in every RGB channel of one of them,
@@ -170,8 +170,10 @@ test('over all states and both sizes at least 25 elements were found in the new 
 });
 
 // Source check, for the states the browser part does not open (loading, errors, footnotes, the consent box, ...):
-// no text class in an old colour anywhere in src, and no class list that puts a new colour together with an opacity
-// below 100 (a fade would undo the darkening).  An ancestor's fade is seen only by the browser part.
+// no text class or style colour in an old colour anywhere in src; no new colour with an alpha suffix (text-[#81645A]/60);
+// and no class list that puts a new colour together with a fade: opacity below 100 (with or without a hover:/group-
+// prefix, numbered or in brackets) or animate-pulse (opacity 1 to 0.5).  An ancestor's fade in a different class list
+// is seen only by the browser part, for the states it opens.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -181,20 +183,24 @@ test('source: no text in the old colours, and no new-colour text faded by opacit
     const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name);
         if (e.isDirectory()) walk(p); else if (/\.(tsx?|jsx?|css)$/.test(e.name)) files.push(p); } };
     walk(src);
-    assert.ok(files.length >= 10, `only ${files.length} source files found under ${src}`);
-    const oldText = /(?:^|[\s"'`{])(?:[a-z-]+:)*(?:text|placeholder|decoration)-\[#(?:8D6E63|A1887F)\]/gi;
+    // Floors near 80% of what src holds today (21 files, 312 class lists on 23 Dec): a walk that misses a folder fails.
+    assert.ok(files.length >= 16, `only ${files.length} source files found under ${src}`);
+    const oldText = /(?:^|[\s"'`{])(?:[a-z-]+:)*(?:text|placeholder|decoration)-\[#(?:8D6E63|A1887F)\]|color:\s*['"]?#(?:8D6E63|A1887F)\b/gi;
+    const newAlpha = /(?:text|placeholder|decoration)-\[#(?:81645A|866C63|98796E)\]\/\[?[\d.]+/gi;
+    const fade = /(?:^|\s)(?:[a-z-]+:)*(?:opacity-(?!100\b)(?:\d+|\[[^\]]*\])|animate-pulse)(?=\s|$)/;
     const bad = [], faded = [];
     let classLists = 0;
     for (const f of files) {
         const body = fs.readFileSync(f, 'utf8');
         for (const m of body.matchAll(oldText)) bad.push(`${path.relative(src, f)}: ${m[0].trim()}`);
-        for (const m of body.matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\})/g)) {
+        for (const m of body.matchAll(newAlpha)) faded.push(`${path.relative(src, f)}: ${m[0]}`);
+        for (const m of body.matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\}|\{'([^']*)'\}|\{"([^"]*)"\})/g)) {
             classLists++;
-            const cl = m[1] ?? m[2];
-            if (/text-\[#(?:81645A|866C63|98796E)\]/i.test(cl) && /(?:^|\s)opacity-(?!100\b)\d+/.test(cl)) faded.push(`${path.relative(src, f)}: ${cl.slice(0, 120)}`);
+            const cl = m[1] ?? m[2] ?? m[3] ?? m[4];
+            if (/text-\[#(?:81645A|866C63|98796E)\]/i.test(cl) && fade.test(cl)) faded.push(`${path.relative(src, f)}: ${cl.slice(0, 120)}`);
         }
     }
-    assert.ok(classLists >= 100, `only ${classLists} class lists read: the scan is not seeing the source`);
+    assert.ok(classLists >= 250, `only ${classLists} class lists read: the scan is not seeing the source`);
     assert.deepEqual(bad, [], 'text in an old colour');
-    assert.deepEqual(faded, [], 'new-colour text faded by an opacity class');
+    assert.deepEqual(faded, [], 'new-colour text faded by an opacity, a pulse or an alpha suffix');
 });

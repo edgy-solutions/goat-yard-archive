@@ -633,7 +633,8 @@ function App() {
 
                     {/* Loading State */}
                     {loading && (
-                        <div className="flex items-center justify-center py-10 space-x-3 text-[#81645A] animate-pulse">
+                        <div className="flex items-center justify-center py-10 space-x-3 text-[#81645A]">
+                            {/* No animate-pulse on the text: at its half-opacity trough small text cannot reach 4.5:1 in any colour.  The dots show it is working. */}
                             <div className="w-1.5 h-1.5 bg-[#8D6E63] rounded-full animate-bounce" style={{ animationDelay: '0s' }}></div>
                             <div className="w-1.5 h-1.5 bg-[#8D6E63] rounded-full animate-bounce" style={{ animationDelay: '0.1s' }}></div>
                             <div className="w-1.5 h-1.5 bg-[#8D6E63] rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></div>
