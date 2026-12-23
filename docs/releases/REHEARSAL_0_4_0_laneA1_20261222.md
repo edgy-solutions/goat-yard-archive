@@ -25,8 +25,8 @@ commits and no rebase:
 | #32 Weaviate option 1 | 4aa0eb9 | clean |
 | #33 KJV Scripture marks | a450916 | clean |
 | #37 chart version 0.4.0 (carries #35, #36) | f267bde | clean |
-| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783, e83469d, a9b43cd, 62e2509, 5aa4b1d, f3b809c, b530b70, cab760f, 5e69003 | clean |
-| #41 P0-4 read-only parity check against live | 077869c, then 6ebfe84, 0e77ac3, 6e1fac5, e33a362, d7c7dfd, c99ca99 | clean |
+| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783, e83469d, a9b43cd, 62e2509, 5aa4b1d, f3b809c, b530b70, cab760f, 5e69003, f482ea4, 50192c6, 68b7b21 (docs) | clean |
+| #41 P0-4 read-only parity check against live | 077869c, then 6ebfe84, 0e77ac3, 6e1fac5, e33a362, d7c7dfd, c99ca99, f473f13, b3feaef (docs) | clean |
 
 #15 and #4 were merged after the others, so their conflicts are resolved
 against the whole stack.
@@ -92,10 +92,13 @@ docs/reviews/COLD_REVIEW_REHEARSAL_AND_PORTS_20261222.md records the review and 
 
 ## The fault register (#40), listed apart from the green suites
 
-Each check asserts the correct behaviour, so it fails while its fault is present. On this tree, at 8cb9905 (#40 at 5e69003, #41 at c99ca99), the same as at ecbfd77 and 0ed80df:
+Each check asserts the correct behaviour, so it fails while its fault is present. On this tree, at 6182b10 (#40 at 50192c6, #41 at f473f13), the same as at 8cb9905, ecbfd77 and 0ed80df:
 - `backend/test_answer_path_faults.py`: rc 1, 12 preconditions pass, 12 checks. F2 ×2 pass (fixed by #30), and 10 fail: F4 ×4, F5 ×2, F6 ×2, F7 and F8.
 - `frontend/test/answerPathFaults.test.mjs`: 5 pass (3 preconditions, F2, the F3 badge) and 5 fail (F1, F5 on the page, and the three F3 field reads). Page F5 is new in a2ff9a1.
 - The a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783 and e83469d merges change only #40's two test files and its review documents. The 6ebfe84, 0e77ac3 and 6e1fac5 merges change only tools/ (the tool, its test, and the parity role) and review documents. The green suites and the helm render are not rerun for these merges. For them, charts/test_gyatest_parity is 20/20 and tools/test_parity_test_live 44/44, both offline at 0ed80df. At ecbfd77, charts/test_gyatest_parity is 20/20 and tools/test_parity_test_live is 41/52 (R10). The later merges (#40 a9b43cd to 5e69003, #41 e33a362 to c99ca99) change only #40's test file, its read-through and its review documents, and #41's tools/ files and its review documents. At 8cb9905, tools/test_parity_test_live is 75/75 (R10 and R11 resolved), and the fault register and page are as above.
+
+- At 6182b10: tools/test_parity_test_live 75/75 and charts/test_gyatest_parity 20/20, offline. The merges after it (68b7b21, b3feaef) add review documents only and are not rerun.
+- Ruling 20261222d stopped the patching of #40's F8 and #41's detectors. The cold review of 50192c6 found four false passes in F8's source reader that stay open, so a PASS of F8 on a later tree is not evidence that the 429 text is fixed until F8 is redesigned. F8 fails here, which is the expected state.
 
 Still open on the stack: F1, F4, F5, F6, F7, F8 and the three F3 reads.
 
