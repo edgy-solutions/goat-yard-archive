@@ -7,6 +7,10 @@
 //   node --test --test-concurrency=1 test/browser/*.test.mjs   (from frontend/; CHROME=<path> if Chrome is elsewhere)
 //
 // A missing build or a missing Chrome fails the test; it is never a skip.
+//
+// Optional `scans` (openSite option): maps a /scans/... path to [status, bytes, contentType], e.g.
+// { '/scans/vol7_page41_image7.png': [200, pngBytes, 'image/png'] }.  A /scans/ path not listed gets 404.
+// Without `scans` nothing changes (a /scans/ request falls through to the site's own files, as before).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,7 +32,7 @@ export const DESKTOP = { width: 1366, height: 900, mobile: false };
 const b64 = (s) => Buffer.from(s).toString('base64');
 
 /** Open the site. `api` maps a path ('/api/search') to a function (bodyText) => [status, jsonValue]. */
-export async function openSite({ size = DESKTOP, api = {}, cpuThrottle = 1, query = '' } = {}) {
+export async function openSite({ size = DESKTOP, api = {}, scans = null, cpuThrottle = 1, query = '' } = {}) {
     if (!fs.existsSync(path.join(DIST, 'index.html'))) throw new Error(`no build at ${DIST}: run npm run build first`);
     if (!fs.existsSync(CHROME)) throw new Error(`no Chrome at ${CHROME}: set CHROME`);
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'site-browser-'));
@@ -75,6 +79,12 @@ export async function openSite({ size = DESKTOP, api = {}, cpuThrottle = 1, quer
             if (!fn) return reply(404, '{"detail":"Not Found"}', 'application/json');
             const [status, value] = await fn(request.postData ?? '');
             return reply(status, JSON.stringify(value), 'application/json');
+        }
+        if (scans && u.pathname.startsWith('/scans/')) {
+            const hit = scans[u.pathname];
+            if (!hit) return reply(404, 'Not Found', 'text/plain');
+            return send('Fetch.fulfillRequest', { requestId, responseCode: hit[0], body: Buffer.from(hit[1]).toString('base64'),
+                responseHeaders: [{ name: 'Content-Type', value: hit[2] }, { name: 'Cache-Control', value: 'no-store' }] });
         }
         let file = path.join(DIST, decodeURIComponent(u.pathname));
         if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, 'index.html');
