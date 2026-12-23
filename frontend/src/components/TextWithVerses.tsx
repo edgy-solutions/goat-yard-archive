@@ -7,12 +7,12 @@ import { useQuery } from '@tanstack/react-query';
 // REQUIRES: Book + Chapter + Verse (complete reference only)
 // Fix: Replaced generic `[A-Z][a-z]+` with specific book list to avoid matching "Persic v", "God i"
 // Fix2: Made verse number REQUIRED to avoid matching incomplete refs like "Gen. x". Fix3: "Kings" (Gill's spelling; "Kgs" never matched it)
-const BOOKS = "Gen|Exod|Lev|Num|Numb|Deut|Josh|Judg|Ruth|Sam|Kgs|Kings|Chr|Ezra|Neh|Est|Job|Ps|Psal|Prov|Eccl|Cant|Isa|Jer|Lam|Ezek|Dan|Hos|Joel|Amos|Obad|Jon|Mic|Nah|Hab|Zeph|Hag|Zech|Mal|Matt|Mark|Luke|John|Acts|Rom|Cor|Gal|Eph|Phil|Col|Thess|Tim|Tit|Phm|Heb|Jas|Pet|Jude|Rev";
-// Pattern: [optional 1-3] Book[suffix][. or ,] chapter. verse[,verse,verse...] (verse is REQUIRED)
+const BOOKS = "Gen|Genesis|Exod|Exodus|Lev|Levit|Leviticus|Num|Numb|Numbers|Deut|Deuteronomy|Josh|Joshua|Judg|Judges|Ruth|Sam|Samuel|Kgs|Kings|Chr|Chron|Chronicles|Ezra|Neh|Nehem|Nehemiah|Est|Esth|Esther|Job|Ps|Psa|Psal|Psalm|Psalms|Prov|Proverbs|Eccl|Eccles|Ecclesiastes|Cant|Isa|Isaiah|Jer|Jeremiah|Lam|Lamentations|Ezek|Ezekiel|Dan|Daniel|Hos|Hosea|Joel|Amos|Obad|Obadiah|Jon|Jonah|Mic|Micah|Nah|Nahum|Hab|Habakkuk|Zeph|Zephaniah|Hag|Hagg|Haggai|Zech|Zechariah|Mal|Malachi|Matt|Matth|Matthew|Mark|Luke|John|Acts|Rom|Romans|Cor|Corinthians|Gal|Galatians|Eph|Ephesians|Phil|Philippians|Col|Colossians|Thess|Thessalonians|Tim|Timothy|Tit|Titus|Phm|Philem|Philemon|Heb|Hebrews|Jas|James|Pet|Peter|Jude|Rev|Revelation";
+// Pattern: [optional 1-3] Book (one exact spelling above, not a prefix: "Habbechira", "Galba" are not books)[. or ,] chapter. verse[,verse,verse...] (verse is REQUIRED)
 // Include all Roman numeral letters: i, v, x, l, c, d, m
 // Support verse lists like "14,15" or "14, 15"
 // Support comma after book: "1 John, iii. 8"
-const GILL_REF_REGEX = new RegExp(`[1-3]?\\s?(?:${BOOKS})[a-z]*[.,]?[\\s\\xa0]+[ivxlcdmIVXLCDM0-9]+[.:]\\s*[0-9]+(?:[,\\s]*[0-9]+)*\\.?`, 'g');
+const GILL_REF_REGEX = new RegExp(`[1-3]?\\s?(?:${BOOKS})(?![a-z])[.,]?[\\s\\xa0]+[ivxlcdmIVXLCDM0-9]+[.:]\\s*[0-9]+(?:[,\\s]*[0-9]+)*\\.?`, 'g');
 
 interface VerseHoverProps {
     reference: string;
