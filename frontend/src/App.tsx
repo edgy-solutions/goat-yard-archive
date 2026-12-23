@@ -954,8 +954,11 @@ function App() {
                             </span>
                         </div>
 
-                        {/* Mobile-only: Copyright, Privacy, Terms footer */}
-                        <div className="md:hidden mt-2">
+                        {/* Mobile-only: Copyright, Privacy, Terms footer.  The bar around it lets taps through to
+                            the answer behind (pointer-events-none), so the footer's buttons turn them back on, as the
+                            search pill does; without it a tap on Privacy, Terms or Write to us did nothing on a phone.
+                            Only the buttons: the rest of the strip still lets a drag through to the answer. */}
+                        <div className="md:hidden mt-2 [&_button]:pointer-events-auto">
                             <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
                         </div>
                     </div>
