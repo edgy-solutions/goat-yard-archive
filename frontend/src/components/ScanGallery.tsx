@@ -226,11 +226,26 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
         hasScrolledRef.current = false;
     }, [pages]);
 
+    // True while the scroll container has a real height (on a phone the panel is hidden until "View Scan")
+    const [containerVisible, setContainerVisible] = useState(false);
+    useEffect(() => {
+        const el = containerRef.current;
+        if (!el) return;
+        const update = () => setContainerVisible(el.clientHeight > 0);
+        update();
+        const ro = new ResizeObserver(update);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
+
     // Auto-scroll logic: Global Centering
     useEffect(() => {
         // If we've already scrolled for this evidence set, don't do it again.
         // This effectively stops the "fighting back" behavior on manual scroll.
         if (hasScrolledRef.current) return;
+
+        // Hidden panel measures as zeros: wait until it is shown (this effect re-runs then).
+        if (!containerVisible) return;
 
         // Wait for all relevant images to load? Or just the ones with highlights?
         // Let's assume we need layout to be stable.
@@ -257,6 +272,8 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
                 // Get the image element inside to calculate scale
                 const img = element.querySelector('img');
                 if (!img) return;
+
+                if (img.clientHeight === 0) return; // not laid out yet: do not measure zeros
 
                 const pageTop = element.offsetTop;
                 const sourceH = (originalDims ? originalDims.h : 3800); // fallback
@@ -298,7 +315,7 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
         }, 100);
 
         return () => clearTimeout(timeout);
-    }, [pages, imagesLoaded, originalDims]);
+    }, [pages, imagesLoaded, originalDims, containerVisible]);
 
     // Unified Render
     return (
