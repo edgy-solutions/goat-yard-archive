@@ -25,8 +25,8 @@ Over volumes 1 and 7 there were 5894 matches before and 5863 after: 37 lost and 
 - Every lost match is another work or OCR damage ("Joshi.", "Jonab", "Ruthi.", "Lamm.", "Psiai.").
 - None of the lost hovers worked before, because none of those words is a lookup key.
 - Lane A1's first version also dropped "Psa." (Psalm). It was found by the same comparison and added to the list
-  before review. "James" was added after review (BS-4). That one change is not reviewed. Lane A1 reran the
-  comparison, the #40 page tests (test 6 and preconditions 1, 2 and 7 ok) and tsc (0 errors).
+  before review. "James" was added after review (BS-4). The joint cold review BV, below, reviewed that one
+  change. Lane A1 reran the comparison, the #40 page tests (test 6 and preconditions 1, 2 and 7 ok) and tsc (0 errors).
 
 ## Findings and what was done
 
@@ -42,8 +42,37 @@ Over volumes 1 and 7 there were 5894 matches before and 5863 after: 37 lost and 
 What held, per BS: BS-1 and BS-2 above. Test 3 (the F13 spellings stay underlined) and test 6 are ok, and so are
 preconditions 1, 2 and 7.
 
+## Joint cold review BV (ruling 20261222h)
+
+Chris's ruling of 22 December: "The changes made after cold review (#51, #55, #56, #59) get one cold review together
+before any of them is marked ready." Cold reviewer BV read this PR at 75def0b, without having seen it written, as
+part B of that joint review. BV also reviewed it joined with #54 (Kings) in the rehearsal, as part F.
+
+BV's own comparison, old regex against this PR, over four sets (raw OCR pages for volumes 1 and 7, and vision-model
+pages for volumes 1 and 7):
+- 10 matches gained. All are "James v. N", real references.
+- 71 matches lost. BV classified each by reading its context: titles and Latin (about 66) and OCR-garbled book names
+  (about 5). BV normalised each lost match's book the way the backend's `normalize_reference` does and looked it up
+  in BOOK_MAP. 0 of the 71 had a key, so no hover that worked was lost.
+- 2 matches changed extent. BV gives this example: a match that was garbage ("Ruthi. 1. 1") now starts at the
+  real reference "1Sam. xvii. 12.". The backend has no key "1sam" (BS-3, above).
+- Joined with #54, the rehearsal also gains 288 "Kings" matches. 0 hovers that worked were lost; 284 were gained.
+
+| # | Rating | Finding | Disposition |
+|---|---|---|---|
+| BV-4 | NIT, confirmed | The old prefix rule underlined the spellings "Hebr.", "Revel.", "Ephes.", "Jerem." and "Thes.". The exact list does not. BOOK_MAP lacks them too, so no hover is lost. 0 of them occur in volumes 1 and 7. | Left, and stated under "Does NOT solve". |
+| BV-11 | NIT, confirmed (rehearsal, with #54) | 14 of the gained "Kings" matches have no number before them ("Kings i. 88.") or have it glued on ("2Kings xvi. 9."). BOOK_MAP has "kings" only with 1 or 2, so these underline with "Verse text not found". | Left. It belongs with the glued-number gap (BS-3) in the backend's `normalize_reference`. |
+
+What held, per BV: the exact list loses only matches that were not Bible references, or whose hovers never worked.
+"James" is gained.
+
+The "James" change made after BS is now reviewed. No code changed after BV. Lane B has been asked to check this fix
+in a browser at desktop and phone width.
+
 ## Does NOT solve
 
+- BV-4: the spellings "Hebr.", "Revel.", "Ephes.", "Jerem." and "Thes." are no longer underlined. None
+  occurs in volumes 1 and 7, and none has a backend key.
 - BS-3: one hover gets worse, on "1Sam." glued by OCR.
 - A title of another work that is spelled exactly like a book abbreviation (for example "Acts" of a council) is still
   underlined.
