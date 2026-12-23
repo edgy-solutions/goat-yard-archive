@@ -199,6 +199,63 @@ A second helper, with no part in the code, read the three parts the first pass l
 - Each underlined reference fetches its verse as soon as it renders, not on hover.
 - Importing `backend.bible_api` tries to download the verse index when no local copy is present.
 
+## Third read-through: retrieval, the verse lookup and the feedback worker (F19)
+
+**What was read:** a helper with no part in the code (reader BX) read these files on a copy of the rehearsal tree at 2f046ad:
+- in full: backend/gill_search.py, query_expansion.py, bible_api.py and printed_pages.py, frontend/src/searchRequest.ts, and worker/feedback.js;
+- the call sites only: main.py, App.tsx, TextWithVerses.tsx and visibleText.ts.
+
+Lane A1 reread the code at each finding and reran each repro offline (`unshare -rn`, `requests` stubbed) on that tree. Every repro failed on its asserted line.
+
+### F19. Every question waits for one embedding call per two- or three-word span before retrieval starts
+- **What a visitor sees:** a slower answer on nearly every question. When the embedder answers the first call and then fails or stalls, the visitor gets the timeout message.
+  - The narrow-vocabulary step embeds the whole question once. Then it embeds every 2- and 3-word span of the question, one call after another. The only early stop is when all five thesaurus keys have matched, which almost never happens.
+  - A 24-word question makes 46 calls in a row, so the wait before retrieval is 46 times the time of one call.
+  - Each real call can take up to 3 attempts with a 40 s read timeout (gill_search.py:20-27). A failed span call only moves on to the next span. So when the embedder fails after the first call, the spans run past the page's 90 s limit (searchRequest.ts:14).
+  - When the embedder is down from the first call, no span call is made: the span tier runs only after the whole question has been embedded (cold review BZ, BZ-1).
+- **Where:** backend/query_expansion.py:357-385 (the span loop, `span_vec = await embed_fn(span)`), called from main.py:511.
+- **Test:** backend F19 (`backend/test_answer_path_faults_bx.py`). It drives `expand_query` with a fake embedder and counts rounds of calls. A round is a wave: a new round starts when a call starts while none is in flight. One batched call, or spans started together, is one round.
+  - **The rule:** the span work of one question costs at most one round, whatever the question's length. The whole question may cost one more, so at most 2 rounds in all.
+  - **F19-a:** a 24-word question that matches no key. Today it takes 46 rounds.
+  - **F19-b:** the embedder answers the whole question and fails every call that carries a span. The run must take at most 2 rounds and set the degraded flag. Today it takes 44 rounds.
+  - **Six preconditions:**
+    - the round counter tells serial, gathered and batched calls apart;
+    - the two questions match no key and share no span, so a span cache filled by one cannot answer the other;
+    - the span tier still finds a concept in a 2-word span of a short question;
+    - the whole question is embedded;
+    - the span tier still finds a concept in the last 3-word span of a long question. A "fix" that embeds only the first spans, or only the 2-word ones, therefore exits 2.
+  - **Exits 2** on any socket or subprocess event, any raise, a run over 20 s, or a whole process over 60 s.
+- **Mutants**, each a copy of query_expansion.py, 27 runs in all:
+
+  | Exit | Shapes |
+  |---|---|
+  | 0 | a batched span list, a gather of the spans, one call carrying everything, a gather with case-folded spans |
+  | 1 | today's code, a span cache, a semaphore of 2 or of 8, a circuit breaker, removal of duplicate spans, the other span-length order, stripping "?" from the question |
+  | 2 | the span tier deleted, the first 8 or 10 spans only, 2-word spans only, a hang, a blocking sleep, code that swallows the cancellation |
+- **F19 expects one shape of fix.** A bounded-concurrency fix (a semaphore of N) shortens the wait but takes ceil(spans / N) rounds, so it reads as not fixed. A fix that moves the span work out of `expand_query` also reads as not fixed. Both are judged by hand from the printed counts.
+- **Cold reviews:**
+  - **BZ** found four IMPORTANT faults in the first version, all now dealt with:
+    - BZ-1: the wording overstated the fully-down case;
+    - BZ-2: a semaphore fix fails; this is now stated in the file;
+    - BZ-3: a one-call batch fix was refused;
+    - BZ-4: a span cache could pass.
+  - **CA** reviewed the revision. Its one IMPORTANT finding, CA-1, was that the other span-length order exited 2; this is fixed. CA-2 found that code swallowing the cancellation ran past the watchdog; the hard 60 s watchdog fixes it. CA-3 (stripping "?") and CA-5 (the count in a comment) are also fixed.
+  - **The changes made after CA are not reviewed.**
+- **Not measured:** the real time per embedding call. The test counts rounds of calls with a fake embedder. It does not time the real one.
+
+### Passed to Lane B (their code)
+The two findings in worker/feedback.js were sent to Lane B (packet FROM_laneA1_20261222_feedback_worker_two_findings.md). They are not tested here.
+- A report is refused whole (413) when the question it carries is over 1,000 characters. The search box and the backend take longer questions, and the page shows the plain failure message.
+- On release-0.4.0, the Helpful path forwards the raw request with no check and no limit, and passes the backend's reply through. Lane B's #39 (269d4ca) already fixes this on main.
+
+## Seen but not tested, third read-through (internal, nothing a visitor sees today)
+- `expand_query` is annotated and documented as returning 3 values, but it returns 4 (query_expansion.py:259, 392, 396). main.py unpacks 4.
+- The direct verse lookup ignores the volume filter. Its filter is the verse filter alone (gill_search.py:258-268), while `volume_filter` (line 185) is used only on the other paths. The page never sends `volume_limit`.
+- `/api/verse` cannot answer a range ("Rom. viii. 28-30" → "ROM 8:28-30") or a book with one chapter ("Jude 5" → " 500:5"; normalize_reference, bible_api.py:143-195). The page's underline pattern (TextWithVerses.tsx:15) needs a chapter, then "." or ":", then digits, and takes no "-", so it sends neither shape. Fix needed only if that pattern is widened.
+- The verse index is loaded once, at import (bible_api.py:11-50). If both the local file and the MinIO fetch fail, every hover answers "Verse not found" until the process restarts. Nothing marks the index as empty.
+- Read only, PLAUSIBLE, not checked: Tier 3 BM25 entity lookup on the whole question may add names when no tier matched (gill_search.py:659-676); `used_hybrid_fallback` is always False (dead code); `extract_potential_entities` swallows every exception (it runs only when no entities are passed).
+- Nothing found in printed_pages.py, in searchRequest.ts, or in the worker's Slack path.
+
 ## What this does NOT do
 - **No fault is fixed here.** Fixes go in 0.4.0 drafts, each one turning its checks green.
 - **Many checks copy code instead of calling it.** These are F1, F2 (page half) and the F3 badge on the page side, the main.py regex line in F5, and the label rule in F6. Each copy is marked COPY, and a precondition fails if the copied source is gone or reordered. The badge precondition checks the branch order; the F6 precondition reads ingest.py. A fix that changes the shape of that code fails its precondition and must update the copy.
@@ -207,6 +264,7 @@ A second helper, with no part in the code, read the three parts the first pass l
   - F5 mirrors main.py's `refused` rule;
   - F6 expects `_norm_sid` to keep the "?";
   - F18 expects an `onError` on the page's `<img>` that calls the settle function, and does not run it (see F18);
+  - F19 expects the span embeddings in one round; a bounded-concurrency fix, or one that moves the span work out of `expand_query`, reads as not fixed (see F19);
   - F8 runs the handler on a fake request; what it reports is a property of the handler main.py registers, read from the bytes it sends (ruling 20261222e). Stated limits:
     - the fake request carries only the limit inside the exception, the request state the auth step sets and a bearer header. A fix that tells the visitor apart some other way (re-checking the sign-in token, say) reads as not fixed (exit 1). A handler written to tell this fake from a real request can pass falsely.
     - middleware outside the exception layer (CORS, the auth step) is not run. A body in an encoding other than JSON or plain UTF-8 text is read as sent; a content-encoded body exits 2.
@@ -237,4 +295,4 @@ A second helper, with no part in the code, read the three parts the first pass l
 - **A green F2 is not by itself proof of a fix; nor is a green F8.** Every cold review of the source-reading F8 found a shape that turned it green without fixing what a visitor sees, which is why F8 now runs the handler (ruling 20261222e). F2 still reads main.py's source and runs only its failure block, not the route. A fix is accepted on its green checks AND a cold review of the fix itself.
 - **Two page-side false fails are known.** A docstring or log string in bot.py that holds "Verification Failed", or a `#` comment inside `CITATION_CHECK_FAILED`'s parentheses that quotes a word, fails page F2 on a correct tree. The backend half reads by ast and is not affected.
 - **F6's reach and F7's status are open questions**, as above.
-- **Coverage is partial.** It covers what one read-through and eight repros reached. It is not a proof that nothing else is wrong. The second read-through covered the sign-in flow, the reader view and Hebrew and Greek, by reading code and running functions. Nothing was viewed in a browser.
+- **Coverage is partial.** It covers what one read-through and eight repros reached. It is not a proof that nothing else is wrong. The second read-through covered the sign-in flow, the reader view and Hebrew and Greek, by reading code and running functions. The third covered retrieval, query expansion, the verse lookup, printed pages, the page's request client and the feedback worker. Nothing was viewed in a browser.
