@@ -44,6 +44,9 @@ export default function AnalyticsManager() {
                 if (posthog.has_opted_in_capturing()) {
                     posthog.opt_out_capturing();
                 }
+                // A box that opens again (signed in again without consent) starts without an old sign-out alert,
+                // even if an earlier signOut() rejected after Clerk had already reported the visitor signed out.
+                setSignOutFailed(false);
                 setShowConsentModal(true);
             }
         }

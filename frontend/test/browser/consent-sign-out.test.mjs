@@ -209,6 +209,20 @@ for (const [name, size] of [['desktop 1366x900', DESKTOP], ['phone 390x844', PHO
         });
     });
 
+    test(`${name}: signed out, then signOut() rejects late, then signing in again: the box shows with no old alert`, async () => {
+        await withPage(size, '?flipfail=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const out = await waitFor(s, (x) => !x.boxText);
+            assert.equal(out.boxText, false, 'signing out did not close the box');
+            await s.sleep(400);   // the late rejection lands while signed out
+            await s.ev('window.__signBackIn()');
+            const again = await waitFor(s, (x) => x.headings > 0 && x.buttons.length === 2 && x.buttons.every((b) => !b.disabled));
+            assert.equal(again.headings, 1, 'the box did not show again');
+            assert.equal(again.alert, null, `an old "Could not sign out" alert is showing: ${again.alert}`);
+        });
+    });
+
     test(`${name}: keyboard: Tab reaches Sign out, Enter signs out and the box closes`, async () => {
         await withPage(size, '', async (s) => {
             await waitFor(s, (x) => x.headings > 0, 5000);

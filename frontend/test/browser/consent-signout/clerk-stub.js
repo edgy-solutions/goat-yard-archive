@@ -6,6 +6,8 @@
 import { useSyncExternalStore } from 'react';
 
 window.__signOutFails = new URLSearchParams(location.search).get('fail') === '1';
+// With ?flipfail=1 the first call signs the visitor out and THEN rejects (Clerk cleared the session, the request failed).
+window.__signOutFlipFails = new URLSearchParams(location.search).get('flipfail') === '1';
 const listeners = new Set();
 const signedIn = {
     user: { id: 'user_test', unsafeMetadata: {}, publicMetadata: {}, primaryEmailAddress: { emailAddress: 'a@b.test' }, update: () => { window.__updateCalls = (window.__updateCalls || 0) + 1; return Promise.resolve(); } },
@@ -14,7 +16,8 @@ const signedIn = {
 const signedOut = { user: null, isSignedIn: false, isLoaded: true };
 let current = signedIn;
 const subscribe = (f) => { listeners.add(f); return () => listeners.delete(f); };
-window.__signBackIn = () => { current = { ...signedIn }; listeners.forEach((f) => f()); };
+// A new user object each time, as Clerk hands back after a fresh sign-in.
+window.__signBackIn = () => { current = { ...signedIn, user: { ...signedIn.user, unsafeMetadata: {} } }; listeners.forEach((f) => f()); };
 
 export const useUser = () => useSyncExternalStore(subscribe, () => current);
 export const useClerk = () => ({
@@ -23,6 +26,7 @@ export const useClerk = () => ({
         if (window.__signOutFails && window.__signOutCalls === 1) return Promise.reject(new Error('network down'));
         current = signedOut;
         listeners.forEach((f) => f());
+        if (window.__signOutFlipFails && window.__signOutCalls === 1) return new Promise((_, no) => setTimeout(() => no(new Error('late failure')), 100));
         return Promise.resolve();
     },
 });
