@@ -8,8 +8,10 @@
 // until the fix lands. Backend half (F9, F10, F11, F13): backend/test_answer_path_faults_bc.py.
 //
 // Tests named "PRECONDITION ..." must pass: they show the source lines this file reads still exist, so an
-// F test cannot pass (or fail) on nothing. The page regex is rebuilt from the source text of
-// src/components/TextWithVerses.tsx; nothing is imported from npm.
+// F test cannot pass (or fail) on nothing. node --test has no "could not judge" exit: a red PRECONDITION
+// means this file could not judge, and its F lines are not read. The page regex is rebuilt from the source
+// text of src/components/TextWithVerses.tsx; nothing is imported from npm. F12 reads the regex only: a fix
+// made in the component's split code instead is not seen (cold review BF-6).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -22,8 +24,9 @@ const regexLine = src.match(/^const GILL_REF_REGEX = new RegExp\(`([^`]+)`, 'g'\
 // The source is a JS template literal: `\\s` there is `\s` in the pattern. Interpret it the same way.
 function build() {
     if (!booksLine || !regexLine) return null;
-    const template = regexLine[1].replace(/\\\\/g, '\\');
-    return new RegExp(template.replace('${BOOKS}', booksLine[1]), 'g');
+    const template = regexLine[1].replace(/\\\\/g, '\\').replaceAll('${BOOKS}', booksLine[1]);
+    if (template.includes('${')) return null; // another interpolation: cannot rebuild it faithfully
+    return new RegExp(template, 'g');
 }
 const re = build();
 const matchesOf = (s) => (re ? [...s.matchAll(new RegExp(re.source, 'g'))].map((m) => m[0]) : []);
@@ -45,7 +48,9 @@ test('PRECONDITION the rebuilt regex matches Matt. v. 3 and Isa. liii. 5 whole',
     assert.ok(wholeMatch('Isa. liii. 5'), JSON.stringify(matchesOf('Isa. liii. 5')));
 });
 
-test('PRECONDITION the F13 spellings ARE underlined (so F13 is "underlined but not found")', () => {
+// F13 page guard: these spellings are underlined today, which makes backend F13 "underlined but not found".
+// It passes today. A fix of F15 that stops underlining them fails it: dropping the underline is not a fix of F13.
+test('F13-page the F13 spellings stay underlined', () => {
     const notWhole = F13_SPELLINGS.filter((s) => !wholeMatch(s));
     assert.deepEqual(notWhole, [], 'not underlined whole: ' + notWhole.join(' | '));
 });

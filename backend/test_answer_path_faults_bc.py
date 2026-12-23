@@ -23,7 +23,6 @@ EXPECTED_CHECKS = 4
 EXPECTED_PRES = 7
 results = {"pre": [], "check": []}
 events = []
-importing = [True]
 
 
 def _hook(event, args):
@@ -48,8 +47,8 @@ def check(name, ok, detail=""):
     _report("check", name, ok, detail)
 
 
-def main():
-    os.chdir(tempfile.mkdtemp())
+def main(workdir):
+    os.chdir(workdir)
     with open("kjv_fast_lookup.json", "w") as fh:
         fh.write("{}")
     os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -64,6 +63,8 @@ def main():
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                             serialization.NoEncryption())
+    other_pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
     jwk.update({"kid": "k1", "use": "sig", "alg": "RS256"})
     fetches = [0]
@@ -74,14 +75,13 @@ def main():
 
     jwt.jwks_client.PyJWKClient.fetch_data = fake_fetch
 
-    def token(exp_offset):
+    def token(exp_offset, signer=None):
         now = int(time.time())
         return jwt.encode({"iss": issuer, "sub": "user_probe", "iat": now, "exp": now + exp_offset},
-                          pem, algorithm="RS256", headers={"kid": "k1"})
+                          signer or pem, algorithm="RS256", headers={"kid": "k1"})
 
     from backend import main as bmain
     from backend import bot, bible_api
-    importing[0] = False
     if events:
         print("import opened a connection; not judged: " + "; ".join(events))
         return 2
@@ -110,12 +110,16 @@ def main():
     pre("F9 valid token reaches the probe as user_probe", st == 200 and got == ["user_probe"], (st, got))
     st, got = call(None)
     pre("F9 no header reaches the probe as anonymous", st == 200 and got == [None], (st, got))
-    st, got = call(token(-3600))
-    # Passes on a 4xx refusal that never reaches the route, or on the route seeing the signed-in user.
-    # A crash (5xx) or a silent anonymous serve fails.
-    check("F9 an expired token is not served as anonymous",
-          (got == [] and 400 <= st < 500) or got == ["user_probe"],
-          "status %s, recorded user_id %s" % (st, got))
+    # F9 passes only when both failing tokens are refused with a 4xx before the route runs. Served as anonymous
+    # (today) fails; served as the signed-in user fails too (an expired or forged token honoured is not a fix,
+    # cold review BF-1); a crash raises in the test client and exits 2.
+    refused = []
+    for label, tok in (("expired", token(-3600)), ("bad signature", token(300, other_pem))):
+        st, got = call(tok)
+        if not (got == [] and 400 <= st < 500):
+            refused.append("%s: status %s, recorded user_id %s" % (label, st, got))
+    check("F9 a token that fails verification is refused, not served as anonymous", not refused,
+          "; ".join(refused))
 
     # F10 (sign-in speed). main.py builds a new PyJWKClient per request, so its key cache is discarded.
     # Visitor sees: every signed-in search waits on a fetch to the sign-in provider, and the call blocks the
@@ -123,9 +127,10 @@ def main():
     pre("F10 the patched fetch ran for the valid request above", fetches[0] >= 1, fetches[0])
     fetches[0] = 0
     tok = token(300)
-    for _ in range(3):
-        call(tok)
-    check("F10 three requests fetch the key set at most once", fetches[0] <= 1, "fetch_data called %d times" % fetches[0])
+    served = [call(tok) for _ in range(3)]
+    all_signed_in = all(s == (200, ["user_probe"]) for s in served)
+    check("F10 three signed-in requests fetch the key set at most once, and each is served as the user",
+          fetches[0] <= 1 and all_signed_in, "fetch_data called %d times; served %r" % (fetches[0], served))
 
     # F11 (Hebrew quotes). bot._NON_WORD_RE = [^\w\s] turns Hebrew points (combining marks) into spaces, so a
     # quote whose points differ from Gill's is "verified" with no repair and no failure. Visitor sees: a Hebrew
@@ -163,17 +168,15 @@ def main():
     # F13 (verse hover, backend half). References the page underlines map to no book here, so the hover says
     # "Verse text not found". Census over Gill: 1/2 Chron. 631, Esth. 82, Levit. 70, Hagg. 33, Eccles. 18,
     # Nehem. 8, Philem. 4.
-    codes = set(bible_api.BOOK_MAP.values())
     pre("F13 Matt. v. 3 maps to MAT 5:3", bible_api.normalize_reference("Matt. v. 3") == ["MAT 5:3"],
         bible_api.normalize_reference("Matt. v. 3"))
-    refs = ["1 Chron. xvi. 8", "2 Chron. vii. 14", "Esth. iv. 16", "Levit. xvi. 8", "Hagg. ii. 7",
-            "Eccles. xii. 1", "Nehem. i. 1", "Philem. i. 7"]
-    bad = []
-    for ref in refs:
-        got = bible_api.normalize_reference(ref)
-        if not got or any(not item.split() or item.split()[0] not in codes for item in got):
-            bad.append("%s -> %r" % (ref, got))
-    check("F13 every underlined spelling maps to a book", not bad, "; ".join(bad))
+    # The exact reference each must give (book code, chapter, verse); a map to the wrong book fails (BF-3).
+    want = {"1 Chron. xvi. 8": ["1CH 16:8"], "2 Chron. vii. 14": ["2CH 7:14"], "Esth. iv. 16": ["EST 4:16"],
+            "Levit. xvi. 8": ["LEV 16:8"], "Hagg. ii. 7": ["HAG 2:7"], "Eccles. xii. 1": ["ECC 12:1"],
+            "Nehem. i. 1": ["NEH 1:1"], "Philem. i. 7": ["PHM 1:7"]}
+    bad = ["%s -> %r" % (ref, bible_api.normalize_reference(ref)) for ref, exp in want.items()
+           if bible_api.normalize_reference(ref) != exp]
+    check("F13 every underlined spelling maps to its own book, chapter and verse", not bad, "; ".join(bad))
 
     if len(results["check"]) != EXPECTED_CHECKS or len(results["pre"]) != EXPECTED_PRES:
         print("wrong count: %d checks (expected %d), %d pres (expected %d)" % (
@@ -188,10 +191,13 @@ def main():
 
 
 if __name__ == "__main__":
+    tmp = tempfile.TemporaryDirectory()
     try:
-        code = main()
+        code = main(tmp.name)
     except BaseException:
         traceback.print_exc()
         print("unexpected exception; not judged")
         code = 2
+    os.chdir(ROOT)
+    tmp.cleanup()
     sys.exit(code)

@@ -50,8 +50,9 @@ Added 2026-12-22T15:12Z (Tue Dec 22 09:12:04 CST 2026), after the release rehear
 
 - A second, smaller pair holds the faults from the second read-through (sign-in, reader view, Hebrew and Greek):
   - `backend/test_answer_path_faults_bc.py` (standalone; run it from the tree root under `unshare -rn`). 7 preconditions, 4 checks (F9, F10, F11, F13). On this branch all 4 fail, exit 1. Exit 2 when a precondition fails, the count moves, the backend imports make a socket or subprocess call, or anything raises.
-  - `frontend/test/answerPathFaultsBC.test.mjs` (`node --test`). 3 PRECONDITION tests pass; F12, F14 and F15 fail.
+  - `frontend/test/answerPathFaultsBC.test.mjs` (`node --test`). 2 PRECONDITION tests and the F13-page guard pass; F12, F14 and F15 fail.
   - They are kept apart from the first register on purpose: each check is a few plain lines that call the real code.
+  - Cold review BF of 30fa39b found three false passes (F9, F10, F13), all fixed in one disposition commit: `docs/reviews/COLD_REVIEW_ANSWER_PATH_FAULTS_BC_30fa39b_20261222.md`.
 
 **Shown to be able to pass** (each proof run on a scratch copy, never on the branch):
 - F5: a case-insensitive `_SID_IN_ANSWER_RE` in main.py makes both backend F5 checks pass. Widening App.tsx's two reasoning-panel regexes makes page F5 pass.
@@ -126,13 +127,13 @@ A second helper, with no part in the code, read the three parts the first pass l
 ### F9. A signed-in visitor whose sign-in token fails verification is served as anonymous, without a word
 - **What a visitor sees:** the page still shows them signed in. They get the 10-a-day anonymous allowance and the "sign in" wording. Nothing tells them their sign-in was not honoured.
 - **Where:** main.py `auth_middleware` (lines 301-321). A bare `except: pass` covers an expired token, a bad signature and a failed key fetch alike.
-- **Test:** backend F9. A key pair is made at run time, and the key-set fetch is replaced by one that returns its public key. A valid token reaches a probe route as the user (precondition). An expired token must not reach it as anonymous. F9 passes on a 4xx refusal or on the user being recognised. A crash exits 2.
+- **Test:** backend F9. A key pair is made at run time, and the key-set fetch is replaced by one that returns its public key. A valid token reaches a probe route as the user (precondition). An expired token and a token signed by another key must each be refused with a 4xx before the route runs. Served as anonymous (today) fails; served as the signed-in user fails too, since an expired or forged token honoured is not a fix (cold review BF-1). A crash exits 2.
 - **Not tested:** a 5-second clock difference (`jwt.decode` has no leeway), and a lower-case or double-spaced `Bearer`. The page always sends exactly `Bearer <token>`.
 
 ### F10. Every signed-in request fetches the sign-in key set again
 - **What a visitor sees:** every signed-in search first waits on a fetch to the sign-in provider. The fetch blocks inside the async middleware, so every other visitor's request waits too while the provider is slow.
 - **Where:** main.py builds a new `PyJWKClient` for each request, so its key cache is thrown away.
-- **Test:** backend F10 counts calls to the key-set fetch over three requests with one token. Today it is 3; F10 allows at most 1.
+- **Test:** backend F10 counts calls to the key-set fetch over three requests with one token. Today it is 3; F10 allows at most 1, and each of the three must be served as the user, so a sign-in that stops working cannot pass it (BF-2).
 
 ### F11. A Hebrew word with one vowel point changed still passes as a verified Gill quote
 - **What a visitor sees:** a quote with the Verified badge whose Hebrew pointing differs from Gill's printed text.
@@ -148,7 +149,7 @@ A second helper, with no part in the code, read the three parts the first pass l
 ### F13. Eight of Gill's book spellings are underlined, but their hover says "Verse text not found"
 - **What a visitor sees:** an underlined reference whose hover finds no verse. By count over Gill's text: "1 Chron."/"2 Chron." 631, "Esth." 82, "Levit." 70, "Hagg." 33, "Eccles." 18, "Nehem." 8, "Philem." 4.
 - **Where:** the page's book list accepts any lower-case ending on a known start. backend `bible_api.BOOK_MAP` (lines 121-134) is looked up exactly.
-- **Test:** backend F13 (each spelling maps to a book the map knows) plus a page precondition that each one IS underlined.
+- **Test:** backend F13: each spelling gives its own exact reference (for example "1CH 16:8", "EST 4:16"), so a map to the wrong book fails (BF-3). The page test "F13-page" checks that each one IS underlined. It passes today, and it fails if a fix of F15 stops underlining them (BF-5).
 
 ### F14. "1 Kings" is never underlined
 - **What a visitor sees:** a plain reference among underlined ones. 577 "1 Kings"/"2 Kings" references in Gill's text. The backend already maps them; the page's book list has "Kgs", not "Kings".
