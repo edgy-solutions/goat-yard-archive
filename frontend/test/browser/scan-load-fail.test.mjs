@@ -20,8 +20,10 @@ const chunk = (type, data) => {
 };
 const W = 336, H = 540;
 const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; // 8-bit greyscale
+const raw = Buffer.alloc((W + 1) * H, 255);
+for (let y = 0; y < H; y++) raw[y * (W + 1)] = 0;   // each row starts with filter type 0 (none), then white pixels
 const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
-    chunk('IDAT', zlib.deflateSync(Buffer.alloc((W + 1) * H, 255))), chunk('IEND', Buffer.alloc(0))]);
+    chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 
 // Highlights low on page 41 (y 4500-4700 of 5400) and on page 42; page 42 is the one that fails to load.
 const answer = cannedAnswer(2);
@@ -56,7 +58,10 @@ const look = (s) => s.ev(`(()=>{
 })()`);
 
 for (const [name, size] of [['desktop', DESKTOP], ['phone', PHONE]]) {
-    test(`${name}: a scan that fails to load shows a "not available" box, and the gallery still scrolls to the highlight that loaded`, async () => {
+    const title = size.mobile
+        ? `${name}: a scan that fails to load shows a "not available" box, and the page that did load still shows`
+        : `${name}: a scan that fails to load shows a "not available" box, and the gallery still scrolls to the highlight that loaded`;
+    test(title, async () => {
         const s = await openSite({ size, api, scans });
         try {
             await askAndWait(s, 'the multitudes');

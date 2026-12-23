@@ -23,6 +23,9 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
     const scrollAnchorRef = useRef<HTMLDivElement>(null);
     const [loaded, setLoaded] = useState(false);
     const [failed, setFailed] = useState(false);
+    // The gallery keys pages by page number, so another volume's page with the same number reuses this
+    // component: a new picture gets a fresh try, not the old one's "not available" note.
+    useEffect(() => { setFailed(false); }, [page.url]);
 
     // A scan that cannot be fetched (missing, or past the end of the volume) is settled, not pending:
     // the gallery must not wait on it before scrolling to the highlights on the pages that did load.
