@@ -2,6 +2,7 @@
 
 argv: PORT MODE. MODE: ok | ok_backlog5 | slow_canary | drop_digest | change_version | fail_embeds | tags_500 | canary_500
       | echo_addr (CF-B2: the address inside a model name and a details field the server returns)
+      | version_not_json | duration_str (CX: malformed replies must be run faults, exit 2)
 Embeddings are hash-derived (24 dims), so old and new see the same vector for the same text.
 Each /api/embed sleeps 5 ms (holding the request), so concurrent requests overlap.
 """
@@ -40,6 +41,14 @@ class H(BaseHTTPRequestHandler):
             with LOCK:
                 STATE["version_calls"] += 1
                 n = STATE["version_calls"]
+            if MODE == "version_not_json":
+                # CX: a reply that is not JSON must be a run fault (exit 2), not a traceback with exit 1
+                b = b"<html>not json</html>"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return
             v = "0.40.16" if (MODE != "change_version" or n == 1) else "0.40.17"
             return self.send({"version": v})
         if self.path == "/api/tags":
@@ -76,6 +85,8 @@ class H(BaseHTTPRequestHandler):
             return self.send({"error": "boom"}, 500)
         toks = len(text.split())
         total = int(1e9 * (10.0 if (canary and MODE == "slow_canary") else 0.01))
+        if MODE == "duration_str":
+            total = "ten"  # CX: a string duration must be a run fault (exit 2)
         self.send({"embeddings": [vec(text)], "total_duration": total, "load_duration": 0,
                    "prompt_eval_count": toks})
 

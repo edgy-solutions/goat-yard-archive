@@ -41,3 +41,7 @@ run cap_in_init $L/lock_cap3.json "$T/old.py" "$W"
 run empty_guard $L/lock_ok.json "$T/old.py" "$W" "$T/stub_guard_empty.py"
 printf 'changed\n' >> $L/tracked_note.txt; run dirty $L/lock_ok.json "$T/old.py" "$W"; git checkout -q -- $L/tracked_note.txt; stop
 serve echo_addr; run echo_addr $L/lock_ok.json "$T/old.py" "$W"; stop
+# CX: crashes are run faults (rc 2), never rc 1 "ran, degraded"
+serve version_not_json; run version_not_json $L/lock_ok.json "$T/old.py" "$W"; stop
+serve duration_str; run duration_str $L/lock_ok.json "$T/old.py" "$W"; stop
+mkdir "$T/out_out_exists"; serve ok; run out_exists $L/lock_ok.json "$T/old.py" "$W"; stop

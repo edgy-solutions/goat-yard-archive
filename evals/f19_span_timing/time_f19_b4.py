@@ -316,6 +316,7 @@ async def main() -> int:
            "endpoint_id": lock["endpoint_id"], "guard_sha256": sha256_file(args.guard),
            "old_sha256": sha256_file(args.old), "new_sha256": sha256_file(args.new),
            "spans_per_question": [len(old._extract_spans(q)) for q in lock["questions"]],
+           "script_sha256": sha256_file(os.path.abspath(__file__)),  # CX: the timing script itself is recorded
            "runs": [], "canaries": []}
     b4 = B4(base, lock)
     try:
@@ -359,6 +360,10 @@ async def main() -> int:
     except CapReached:
         # A canary crossed the cap (CD-3); inside expand_query the flag above catches it.
         abort(rec, "over the lock's max_embed_calls (%d)" % b4.max_calls)
+    except Exception as e:
+        # CX: anything else (a reply that is not JSON, a list where a dict was expected, a string duration) is a
+        # run fault, exit 2, never "ran, degraded". Only the type name is kept: the message may hold the address.
+        abort(rec, "run fault (not a measurement): %s" % type(e).__name__)
     finally:
         await b4.client.aclose()
         rec["total_embed_calls"] = b4.calls
@@ -382,5 +387,15 @@ async def main() -> int:
     return 0
 
 
+def entry() -> int:
+    """CX: a crash before or after the server part (an --out folder that exists, a summary over a bad record)
+    exits 2 as a run fault, never 1, which means "ran, degraded". Only the exception's type name is printed."""
+    try:
+        return asyncio.run(main())
+    except Exception as e:
+        print("ABORT: run fault (not a measurement): %s" % type(e).__name__, file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(entry())

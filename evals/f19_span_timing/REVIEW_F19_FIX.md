@@ -133,6 +133,28 @@ no_witness, dirty, empty_guard, no_server, cap, slow_canary, drop_digest, tags_5
 cap_in_init and change_version. ok and echo_addr exit 0, and ok_backlog5 and fail_embeds exit 1. leak_control is
 the positive control. The changes made after CF go to one more cold review before the B4 run.
 
+## Cold review CX (of 5c49701), and the last review before the run
+
+CX reviewed the script and harness at 5c49701 from the code, not from this record. One should-fix, six notes.
+Under Chris's ruling of 23 Dec (one cold review, then one check of the fixes; more only for a fault that could
+reach published text, live or a secret), CX is the check after CF. Its should-fix is an exit code, not a leak,
+so no further review follows: the fixes below are committed and the B4 run goes ahead.
+
+| # | CX finding | Done |
+|---|---|---|
+| 1 | should-fix: only HTTP, EmbedFailed and CapReached errors exit 2. A server answering /api/version with HTML, a list from /api/tags or the canary, a string `total_duration`, or an existing `--out` folder crashes with a traceback and exit 1, which the docstring says means "ran, but degraded" | fixed: any other exception aborts as "run fault (not a measurement): <type name>", exit 2, at two levels (inside `main`, so the record is written, and around it). The message carries the type name only. New cases version_not_json, duration_str and out_exists each exit 2 with a leak count of 0/0 |
+| 2 | note: `redact` is a substring replace of the bare host; a short hostname would rewrite hex in digests and shas | not changed: B4 is a dotted address in the guard. Stated below |
+| 3 | note: split and re-encoded address forms are not replaced | already stated below; CX's runs agree |
+| 4 | note: no case for a failed `git status`, a `--new` that differs from HEAD, or a thesaurus-key mismatch | not added; these rest on reading the code |
+| 5 | note: the timing script's own bytes are not recorded; any guard path is accepted | fixed for the script: the record now carries `script_sha256`. The guard path is not pinned; stated below |
+| 6 | note: the dirty refusal misfires only on tracked changes, and names the remedy | no change |
+| 7 | note: this record's claims match the runs | no change |
+
+Harness after CX: 22 lines, i.e. 21 cases and the leak control. Expected exit codes, all seen: 0 for ok and
+echo_addr; 1 for ok_backlog5 and fail_embeds; 2 for the other 17. Leak count host=0 port=0 in all 21 cases;
+the control shows host=2 port=2. (cases.sh itself ends with exit 143: that is `wait` on the fake server it has
+just stopped, not a case.)
+
 ## Does NOT solve
 
 - **What the redaction covers.** The address is replaced where it appears whole: the base URL, host:port and the
@@ -150,5 +172,9 @@ the positive control. The changes made after CF go to one more cold review befor
   already have done the work. Offline: 391,515 old calls vs 564,197 new.
 - **The production embedder's own print.** `_get_embedding` prints a `[TIMING]` line per call. More calls start,
   and their lines come in finishing order, not span order.
+- **A short host name.** If the guard ever gave a short bare hostname, `redact` would also replace it inside
+  hex digests and shas in the record. B4's address is a dotted one, so this does not arise on the B4 run.
+- **The guard file is not pinned.** The run records which guard it imported and the address role "B4", but
+  any guard path is accepted.
 - **B4 is not production.** The saving measured on B4 is what B4's own parallelism gives. E/F behind the LiteLLM
   proxy may give more or less.
