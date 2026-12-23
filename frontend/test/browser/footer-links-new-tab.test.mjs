@@ -14,7 +14,7 @@ const pages = async (s) => (await s.send('Target.getTargets')).targetInfos.filte
 const linkCentre = (s, href) => s.ev(`(()=>{for(const a of document.querySelectorAll('footer a')){
     if(a.getAttribute('href')!==${JSON.stringify(href)})continue;
     const r=a.getBoundingClientRect();if(r.width===0||r.height===0)continue;
-    return {x:r.left+r.width/2,y:r.top+r.height/2};}return null})()`);
+    return {x:r.left+r.width/2,y:r.top+r.height/2,rel:(a.getAttribute('rel')||'').split(/\\s+/)};}return null})()`);
 
 /** Click every external footer link; assert the site stays and a new tab opens each time.  Returns the click count. */
 async function clickEach(s, where) {
@@ -22,6 +22,9 @@ async function clickEach(s, where) {
     for (const href of HREFS) {
         const pos = await linkCentre(s, href);
         assert.ok(pos, `${where}: no visible footer link to ${href}`);
+        // The new tab must not get a handle on this one (window.opener), and the other site must not learn which page sent it.
+        for (const word of ['noopener', 'noreferrer'])
+            assert.ok(pos.rel.includes(word), `${where}: the link to ${href} lacks rel="${word}" (has ${JSON.stringify(pos.rel)})`);
         const before = (await pages(s)).length;
         await s.press(pos);
         clicks++;
