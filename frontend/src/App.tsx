@@ -755,9 +755,11 @@ function App() {
                                                                     </span>
                                                                 );
                                                             }
-                                                            // A group that resolves to nothing falls through to the prose below. Ids in it
-                                                            // (GENESIS_1_End_S00) are removed there by stripSentenceIds, which owns the rule;
-                                                            // other bracketed words, such as "[in spirit]" or "[sic]", are the answer's own.
+                                                            // A group that resolves to nothing is hidden when any item in it has an underscore:
+                                                            // it is an id the model wrote, in any spelling (GENESIS_1_End_S00, MATTHEW_5_s02), and
+                                                            // printing the rest would leave debris such as "[, in spirit]". Prose has no
+                                                            // underscores, so other groups ("[in spirit]", "[sic]") are the answer's own words.
+                                                            if (ids.some(id => id.includes('_'))) return null;
                                                         }
                                                         // Render prose via TextWithVerses (not raw ReactMarkdown)
                                                         // so `[^N]` footnote markers in quoted Gill text become

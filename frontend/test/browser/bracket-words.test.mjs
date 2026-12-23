@@ -12,6 +12,7 @@ const sid = (k) => `MATTHEW_5_1_S${String(k).padStart(2, '0')}`;
 const PARAS = [
     `Blessed are the poor [in spirit] and the meek [sic] [${sid(1)}].`,
     `The next line cites a sentence that is not in the evidence [GENESIS_1_End_S00] and a real one [${sid(2)}].`,
+    `Other id spellings [MATTHEW_5_s02] and a mixed group [GENESIS_1_End_S00, in spirit] leave nothing behind [${sid(2)}].`,
 ];
 const SENTENCES = [
     { sentence_id: sid(1), text: 'The first sentence of the passage.' },
@@ -54,6 +55,12 @@ test('bracketed words in an answer are shown, and an id-shaped group with no mat
         const chips = await s.ev(`[...document.querySelectorAll('div.mb-4 span.inline-flex')].length`);
         assert.ok(chips >= 2, `expected a citation for each real sentence id, found ${chips}`);
         assert.ok(await lineOf(s, 'and the meek'), 'the words after the bracket are lost');
+
+        // Control: id-like groups in other spellings, and a group mixing an id with words, are hidden whole.
+        const third = await answerLine(s, 'Other id spellings');
+        assert.ok(third, 'the third answer line is not on the page');
+        for (const bit of ['_s02', 's02', 'End_S00', '[,', ', in spirit', '[ ', ' ]'])
+            assert.ok(!third.includes(bit), `the line shows ${JSON.stringify(bit)}: ${JSON.stringify(third.slice(0, 140))}`);
     } finally {
         await s.close();
     }
