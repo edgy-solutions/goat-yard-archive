@@ -493,16 +493,13 @@ function App() {
 
     // The system Back button: an overlay or the mobile scan view is plain state, so it gets one history entry when it
     // opens (Back then closes it instead of leaving the site) and its own Close button steps back over that entry.
-    // A page opened straight onto an overlay by ?view= has no such entry, and its Close just sets the state.
+    // After Back then Forward we sit on an old layer entry (state.layer): reuse it instead of pushing a second one.
     const layerOpen = view !== 'chat' || showMobileGallery;
     const layerEntry = useRef(false);
-    const firstRun = useRef(true);
     useEffect(() => {
-        const atLoad = firstRun.current;
-        firstRun.current = false;
         if (!layerOpen) { layerEntry.current = false; return; }
-        if (atLoad || layerEntry.current) return;
-        window.history.pushState({ layer: true }, '');
+        if (layerEntry.current) return;
+        if (!window.history.state?.layer) window.history.pushState({ layer: true }, '');
         layerEntry.current = true;
     }, [layerOpen]);
     useEffect(() => {
@@ -510,13 +507,17 @@ function App() {
             layerEntry.current = false;
             setView('chat');
             setShowMobileGallery(false);
+            setReportModalOpen(false);
         };
         window.addEventListener('popstate', onPop);
         return () => window.removeEventListener('popstate', onPop);
     }, []);
     const closeLayer = () => {
-        if (layerEntry.current) window.history.back();
-        else { setView('chat'); setShowMobileGallery(false); }
+        if (layerEntry.current) {
+            // Clear first: a second Close in the same tick must not step back again (that would leave the site).
+            layerEntry.current = false;
+            window.history.back();
+        } else { setView('chat'); setShowMobileGallery(false); }
     };
 
     // Close overlays

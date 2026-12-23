@@ -21,6 +21,14 @@ async function systemBack(s) {
     await s.send('Page.navigateToHistoryEntry', { entryId: h.entries[h.currentIndex - 1].id });
     await s.sleep(600);
 }
+/** The system Forward button. */
+async function systemForward(s) {
+    const h = await s.send('Page.getNavigationHistory');
+    assert.ok(h.currentIndex + 1 < h.entries.length, 'no forward entry to step to');
+    await s.send('Page.navigateToHistoryEntry', { entryId: h.entries[h.currentIndex + 1].id });
+    await s.sleep(600);
+}
+const index = async (s) => (await s.send('Page.getNavigationHistory')).currentIndex;
 const where = (s) => s.ev('location.origin + location.pathname');
 
 async function stillOnAnswer(s, what) {
@@ -59,20 +67,36 @@ for (const name of ['Contact']) {
     });
 }
 
-test('phone: Close on About, then Back, does not reopen it or pile up entries', async () => {
+// After the screen's own Close the visitor must be on the site at the history index they had before it opened (a Close
+// that only set state would leave the index one too high; one that popped twice would leave the site), Forward must
+// show nothing, and Back from there must behave as before.
+async function closedCleanly(s, start, what, stillOpen) {
+    assert.equal(await where(s), SITE + '/', `after Close (${what}) the visitor is no longer on the site`);
+    assert.equal(await stillOpen(), false, `Close did not close ${what}`);
+    assert.equal(await s.ev(ANSWER), true, `the answer is missing after Close (${what})`);
+    assert.equal(await index(s), start, `Close (${what}) left the history index at ${await index(s)}, not back at ${start}: a stray entry`);
+    await systemForward(s);
+    assert.equal(await where(s), SITE + '/', `Forward after Close (${what}) left the site`);
+    assert.equal(await stillOpen(), false, `Forward after Close (${what}) reopened it`);
+    assert.equal(await s.ev(ANSWER), true, `the answer is missing after Forward (${what})`);
+    await systemBack(s);
+    assert.equal(await where(s), SITE + '/', `Back after Close then Forward (${what}) left the site`);
+    assert.equal(await index(s), start, `Back after Close then Forward (${what}) is not at index ${start}`);
+    assert.equal(await stillOpen(), false, `Back after Close (${what}) reopened it`);
+}
+const overlayOpen = (s) => async () => (await s.ev(OVERLAY)) !== null;
+const scanOpen = (s) => async () => (await s.centreOf('button', '← Back to Chat')) !== null;
+
+test('phone: Close on About leaves no stray entry and Back/Forward after it show nothing', async () => {
     const s = await openSite({ size: PHONE, api: API() });
     try {
         await askAndWait(s, 'who is blessed');
-        const before = (await s.send('Page.getNavigationHistory')).entries.length;
+        const start = await index(s);
         await s.press(await s.centreOf('nav button', 'About'));
+        assert.equal(await index(s), start + 1, 'opening About did not add one history entry');
         await s.press(await s.centreOf('.fixed button', 'Close'));
-        assert.equal(await s.ev(OVERLAY), null, 'the Close button did not close About');
-        await s.sleep(400);
-        const after = (await s.send('Page.getNavigationHistory')).entries.length;
-        assert.equal(await s.ev(ANSWER), true, 'the answer is missing after Close');
-        assert.ok(after <= before + 1, `opening and closing About left ${after - before} extra history entries`);
-        await systemBack(s);
-        assert.equal(await s.ev(OVERLAY), null, 'Back after Close reopened About');
+        await s.sleep(600);
+        await closedCleanly(s, start, 'About', overlayOpen(s));
     } finally { await s.close(); }
 });
 
@@ -92,17 +116,78 @@ test('phone: Back from the scan view returns to the answer on the site', async (
     } finally { await s.close(); }
 });
 
-test('phone: "Back to Chat" closes the scan view and Back after it does not reopen it', async () => {
+test('phone: "Back to Chat" leaves no stray entry and Back/Forward after it show nothing', async () => {
     const s = await openSite({ size: PHONE, api: API() });
     try {
         await askAndWait(s, 'who is blessed');
         await s.press(await s.centreOf(CITATION));
+        const start = await index(s);
         await s.press(await s.centreOf('button', 'View Scan →'));
+        assert.equal(await index(s), start + 1, 'opening the scan view did not add one history entry');
         await s.press(await s.centreOf('button', '← Back to Chat'));
-        await s.sleep(400);
-        assert.equal(await s.centreOf('button', '← Back to Chat'), null, '"Back to Chat" did not close the scan view');
-        assert.equal(await s.ev(ANSWER), true, 'the answer is missing after "Back to Chat"');
+        await s.sleep(600);
+        await closedCleanly(s, start, 'the scan view', scanOpen(s));
+    } finally { await s.close(); }
+});
+
+test('phone: Back, Forward, then opening About again leaves no stray entry (one Back closes it)', async () => {
+    const s = await openSite({ size: PHONE, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        const start = await index(s);
+        await s.press(await s.centreOf('nav button', 'About'));
         await systemBack(s);
-        assert.equal(await s.centreOf('button', '← Back to Chat'), null, 'Back after "Back to Chat" reopened the scan view');
+        await systemForward(s);
+        assert.equal(await s.ev(OVERLAY), null, 'Forward reopened About by itself');
+        await s.press(await s.centreOf('nav button', 'About'));
+        assert.ok(await s.ev(OVERLAY), 'tapping About after Forward did not open it');
+        await systemBack(s);
+        await stillOnAnswer(s, 'About after Back/Forward');
+        assert.equal(await index(s), start, 'one Back did not return to the starting entry: a stray entry was pushed');
+    } finally { await s.close(); }
+});
+
+test('phone: two Close taps in the same tick step back once and stay on the site', async () => {
+    const s = await openSite({ size: PHONE, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        const start = await index(s);
+        await s.press(await s.centreOf('nav button', 'About'));
+        await s.ev("(()=>{const b=[...document.querySelectorAll('.fixed button')].find(x=>x.textContent.trim()==='Close'); b.click(); b.click(); return 1})()");
+        await s.sleep(900);
+        assert.equal(await where(s), SITE + '/', 'two Close taps in one tick left the site');
+        assert.equal(await s.ev(OVERLAY), null, 'About is still open');
+        assert.equal(await index(s), start, 'two Close taps did not land back on the starting entry');
+    } finally { await s.close(); }
+});
+
+test('phone: a page opened with ?view=privacy shows it and Back closes it, staying on the site', async () => {
+    const s = await openSite({ size: PHONE, api: API(), query: '?view=privacy' });
+    try {
+        await s.sleep(800);
+        assert.ok(await s.ev(OVERLAY), '?view=privacy did not open Privacy');
+        const start = await index(s);
+        await systemBack(s);
+        assert.equal(await where(s), SITE + '/', 'Back from a ?view=privacy page left the site');
+        assert.equal(await s.ev(OVERLAY), null, 'Back did not close Privacy');
+        assert.equal(await index(s), start - 1, 'Back did not step exactly one entry');
+    } finally { await s.close(); }
+});
+
+test('phone: Back with the feedback form open over Contact closes both and stays on the site', async () => {
+    const s = await openSite({ size: PHONE, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        const start = await index(s);
+        await s.press(await s.centreOf('nav button', 'Contact'));
+        await s.ev("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Submit Feedback').click()");
+        await s.sleep(400);
+        const FORM = "!!document.querySelector('[class*=bg-black]')";
+        assert.equal(await s.ev(FORM), true, 'Submit Feedback did not open the feedback form');
+        await systemBack(s);
+        assert.equal(await where(s), SITE + '/', 'Back left the site');
+        assert.equal(await s.ev(FORM), false, 'Back left the feedback form floating over the page');
+        assert.equal(await s.ev(OVERLAY), null, 'Back did not close Contact');
+        assert.equal(await index(s), start, 'Back did not return to the starting entry');
     } finally { await s.close(); }
 });
