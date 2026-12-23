@@ -22,3 +22,5 @@ export const useUser = () => {
     const user = useSyncExternalStore(subscribe, () => current);
     return { user, isSignedIn: true, isLoaded: true };
 };
+// The box also offers Sign out (the consent sign-out change); this test does not press it, so signOut only counts.
+export const useClerk = () => ({ signOut: () => { window.__signOutCalls = (window.__signOutCalls || 0) + 1; return Promise.resolve(); } });

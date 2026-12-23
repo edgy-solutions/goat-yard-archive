@@ -1,13 +1,19 @@
-import { useEffect, useState } from 'react';
-import { useUser } from '@clerk/clerk-react';
+import { useEffect, useRef, useState } from 'react';
+import { useUser, useClerk } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
 
 export default function AnalyticsManager() {
     const { user, isSignedIn, isLoaded } = useUser();
+    const { signOut } = useClerk();
     const posthog = usePostHog();
     const [showConsentModal, setShowConsentModal] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [saveFailed, setSaveFailed] = useState(false);
+    const [signingOut, setSigningOut] = useState(false);
+    const [signOutFailed, setSignOutFailed] = useState(false);
+    // Which sign-out attempt is current.  Clerk reporting the visitor signed out ends every attempt so far, so a
+    // signOut() that rejects after that (even after the visitor has signed in again) is not shown as a failure.
+    const signOutAttempt = useRef(0);
 
     useEffect(() => {
         // 1. Wait for Clerk to load
@@ -48,6 +54,12 @@ export default function AnalyticsManager() {
 
         // 3. ANONYMOUS STRATEGY (The "Visitor")
         else if (!isSignedIn) {
+            // Signed out (for instance from the consent box): the box has no one to ask.  Reset the sign-out state
+            // too, so a visitor who signs in again without consent gets a box whose buttons work.
+            setShowConsentModal(false);
+            setSigningOut(false);
+            setSignOutFailed(false);
+            signOutAttempt.current += 1;
             // Ensure we are NOT tracking anonymous users (as per your compromise)
             if (posthog.has_opted_in_capturing()) {
                 posthog.opt_out_capturing();
@@ -78,19 +90,35 @@ export default function AnalyticsManager() {
         }
     };
 
+    const handleSignOut = async () => {
+        const attempt = ++signOutAttempt.current;
+        setSigningOut(true);
+        setSignOutFailed(false);
+        try {
+            await signOut();
+            // The effect above closes the box once Clerk reports the visitor signed out.
+        } catch (err) {
+            console.error("Failed to sign out:", err);
+            if (signOutAttempt.current !== attempt) return;   // the visitor was signed out after all
+            setSignOutFailed(true);
+            setSigningOut(false);
+        }
+    };
+
     if (!showConsentModal) return null;
 
     // Force Consent Modal
     return (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-300">
-            <div className="bg-[#FDFBF7] border border-[#8D6E63] rounded-lg shadow-2xl max-w-lg w-full p-6 text-center">
+            {/* max-h-full + overflow-y-auto: on a short screen (a phone held sideways) the box scrolls, so both buttons can be reached. */}
+            <div className="bg-[#FDFBF7] border border-[#8D6E63] rounded-lg shadow-2xl max-w-lg w-full max-h-full overflow-y-auto p-6 text-center">
                 <h2 className="text-xl font-bold text-[#3E2723] mb-4 uppercase tracking-wide font-serif">
                     Update to Legal Terms
                 </h2>
                 <p className="text-[#5D4037] mb-6 leading-relaxed">
                     We have updated our <strong>Terms of Use</strong> and <strong>Privacy Policy</strong> to better protect your data and explain our use of AI.
                     <br /><br />
-                    To continue using Dr. Voluminous, you must acknowledge these updates.
+                    To stay signed in, you must acknowledge these updates. You can also sign out and keep using Dr. Voluminous without an account.
                 </p>
 
                 <div className="flex justify-center gap-4 text-sm mb-8">
@@ -107,11 +135,22 @@ export default function AnalyticsManager() {
 
                 <button
                     onClick={handleAccept}
-                    disabled={submitting}
+                    disabled={submitting || signingOut}
                     className="w-full bg-wood text-gold py-3 rounded font-bold uppercase tracking-wider hover:bg-[#2D1B18] transition-colors disabled:opacity-50 shadow-md"
                 >
                     {submitting ? "Saving..." : "I Agree & Continue"}
                 </button>
+                <button
+                    type="button"
+                    onClick={handleSignOut}
+                    disabled={submitting || signingOut}
+                    className="w-full mt-3 border border-[#8D6E63] text-[#5D4037] py-3 rounded font-bold uppercase tracking-wider hover:text-[#3E2723] hover:border-[#3E2723] transition-colors disabled:opacity-50"
+                >
+                    {signingOut ? "Signing out..." : "Sign out"}
+                </button>
+                {signOutFailed && (
+                    <p role="alert" className="mt-3 text-sm font-bold text-[#3E2723]">Could not sign out. Please try again.</p>
+                )}
             </div>
         </div>
     );
