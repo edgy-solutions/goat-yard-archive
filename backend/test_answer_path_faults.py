@@ -596,7 +596,10 @@ def _unread_routes(tree):
                     % (ast.unparse(first), _class_root_unsafe(tree, root.id, parts)), node)
         else:
             add("a registration whose first argument (%s) is not a bare class name" % ast.unparse(first), node)
-    return sorted(set(found), key=lambda x: x[1])
+    # Round 19 (Lane A1, from implementer AV's rerun): sorted by line, then text. Sorted by line alone, two
+    # clauses on one line kept the set's order, which follows the per-process string hash, so the reason's
+    # clause order changed between runs (the verdict never did).
+    return sorted(set(found), key=lambda x: (x[1], x[0]))
 
 
 _ROUTES = _unread_routes(ast.parse(MAIN_SRC))
@@ -1706,8 +1709,9 @@ def _text_of(e, top=False):
             # Round 18 (cold review of 5e69003, AQ-4): `return _limited(429, "new")` read only its arguments, while
             # `_limited`'s own body put the old text in the response; a method on a call's result
             # (`_resp(request).init_headers(...)`) did the same. Neither is read now (exit 2).
-            return _refuse(_callee_root(e.func), "the 429 response is built by a main.py function or by a method on "
-                           "a call's result, and only a response class's arguments are read")
+            # Round 19 (AU-1 to AU-3): the reason states the allow-list, not only the round-18 cases.
+            return _refuse(_callee_root(e.func), "the 429 response is not built by a response class imported from "
+                           "fastapi or starlette and bound by nothing else, and only such a class's arguments are read")
         else:
             return None  # any other call (a helper outside main.py, `lookup(request)`): unreadable, fails closed (I-4)
     if parts is None:
@@ -1735,13 +1739,41 @@ def _refuse(name, why):
     return None
 
 
+# Round 19 (cold review of f482ea4, AU-1 to AU-3): round 18 declined only a callee rooted at a main.py top-level def,
+# so anything else was read as a response class: a JSONResponse subclass defined in main.py whose `__init__` or
+# `render` sends the old text, a staticmethod, a def nested in the handler, a local alias of a main.py function, a
+# function imported from another backend module, and `JSONResponse = _limited` at module level all passed F8 while the
+# visitor got the old text. The rule is now an allow-list: the response is read by its arguments only when its callee
+# is a name, or a dotted path from a name, that main.py binds ONLY by imports from fastapi or starlette (no relative
+# import), whose last part is a class name ending in "Response", and that no code on this read and nothing in main.py
+# binds otherwise. Anything else is declined and named (exit 2). Stated over-match: a correct fix that imports its
+# response class from anywhere else (a backend module that re-exports it) exits 2.
+_RESPONSE_PKGS = ("fastapi", "starlette")
+
+
 def _plain_callee(f):
-    """The response itself is read by its arguments only when it is called by a plain name or dotted path
-    (`JSONResponse`, `responses.JSONResponse`) whose root is not a function defined at the top of main.py (round 18,
-    AQ-4). Not solved: a root bound at module level to something else that builds the response (`make = partial(...)`)."""
+    """The response itself is read by its arguments only when its callee is a response class imported from fastapi
+    or starlette and bound by nothing else (round 19, AU-1 to AU-3; replaces round 18's deny-list)."""
+    attrs = []
     while isinstance(f, ast.Attribute):
+        attrs.append(f.attr)
         f = f.value
-    return isinstance(f, ast.Name) and f.id not in _TOP_FNS
+    if not isinstance(f, ast.Name):
+        return False
+    imps = [(n, a) for n in ast.walk(_REG_TREE) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
+            if (a.asname or a.name.split(".")[0]) == f.id]
+    if not imps:
+        return False
+    for n, a in imps:
+        if isinstance(n, ast.ImportFrom) and (n.level or (n.module or "").split(".")[0] not in _RESPONSE_PKGS):
+            return False
+        if isinstance(n, ast.Import) and a.name.split(".")[0] not in _RESPONSE_PKGS:
+            return False
+        last = attrs[0] if attrs else (a.name if isinstance(n, ast.ImportFrom) else "")
+        if not last.endswith("Response"):
+            return False
+    scopes = [_REG_TREE] + list(globals().get("FNS", [])) + [_TOP_FNS[h] for h in globals().get("_HELPERS_OPEN", [])]
+    return not any(_binds_name(x, f.id, imports=False) for x in scopes)
 
 
 def _callee_root(f):
@@ -1750,9 +1782,9 @@ def _callee_root(f):
     return f.id if isinstance(f, ast.Name) else "a call"
 
 
-def _binds_name(fn, name):
+def _binds_name(fn, name, imports=True):
     """True when `name` is bound anywhere inside fn (nested scopes included): assignment, def, class, lambda or def
-    parameter, import, for/with/except target, walrus, global/nonlocal, match capture."""
+    parameter, import (unless imports=False), for/with/except target, walrus, global/nonlocal, match capture."""
     for x in ast.walk(fn):
         if isinstance(x, ast.Name) and isinstance(x.ctx, (ast.Store, ast.Del)) and x.id == name:
             return True
@@ -1760,7 +1792,8 @@ def _binds_name(fn, name):
             return True
         if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and x is not fn and x.name == name:
             return True
-        if isinstance(x, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name.split(".")[0]) == name for a in x.names):
+        if imports and isinstance(x, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name.split(".")[0]) == name
+                                                                            for a in x.names):
             return True
         if (isinstance(x, ast.ExceptHandler) and x.name == name) or (isinstance(x, (ast.Global, ast.Nonlocal)) and name in x.names):
             return True
@@ -1798,7 +1831,9 @@ def _helper_text(call, awaited=False):
            # Round 18 (cold review of 5e69003, AQ-3): a generator's text is what it yields, which this file does not
            # read (`"".join(_limit_text(request))` read as ""); a helper with no `return` of a value gives no text
            else "it yields" if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in _own_nodes(f))
+           # Round 19 (AU-6): `return None` is no value either (the visitor got null; it read as "")
            else "it returns no value" if not any(isinstance(n, ast.Return) and n.value is not None
+                                                 and not (isinstance(n.value, ast.Constant) and n.value.value is None)
                                                  for n in _own_nodes(f))
            else "it is async and not awaited" if isinstance(f, ast.AsyncFunctionDef) and not awaited
            else "it is awaited and not async" if awaited and not isinstance(f, ast.AsyncFunctionDef)
