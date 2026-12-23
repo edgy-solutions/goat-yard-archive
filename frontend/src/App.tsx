@@ -551,6 +551,19 @@ function App() {
     // Close overlays
     const closeOverlay = closeLayer;
 
+    // Escape closes the top layer, as its own Close button does: the feedback form first, then an overlay or the
+    // phone scan view. One layer per key press: a held key's repeats and a key another handler already used do nothing.
+    useEffect(() => {
+        if (!layerOpen) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape' || e.isComposing || e.repeat || e.defaultPrevented) return;
+            e.preventDefault();
+            if (reportModalOpen) closeReport(); else closeLayer();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    });
+
     // Memoize the pages so we don't re-trigger ScanGallery's auto-scroll on every render (like when visiblePage updates)
     const galleryPages = useMemo(() => getGalleryPages(activeEvidence), [activeEvidence]);
 
