@@ -107,11 +107,12 @@ const SimpleTooltip: React.FC<{ content: string; children: React.ReactNode }> = 
 // 2. The Hover Component
 const VerseHover: React.FC<VerseHoverProps> = ({ reference, children }) => {
     // Fetch verse text on hover (or pre-fetch)
-    const { data, isLoading } = useQuery({
+    const { data, isLoading, isError } = useQuery({
         queryKey: ['verse', reference],
         queryFn: async () => {
             const res = await fetch(`/api/verse/${encodeURIComponent(reference)}`);
-            if (!res.ok) throw new Error("Not found");
+            if (res.status === 404) return { text: null }; // the verse genuinely does not exist
+            if (!res.ok) throw new Error("Could not load verse");
             return res.json();
         },
         enabled: true, // Eager load for now to test, or we can make it lazy on hover? 
@@ -119,7 +120,7 @@ const VerseHover: React.FC<VerseHoverProps> = ({ reference, children }) => {
         retry: false
     });
 
-    const tooltipContent = isLoading ? "Loading..." : (data?.text || "Verse text not found");
+    const tooltipContent = isLoading ? "Loading..." : isError ? "Could not load this verse. Try again later." : (data?.text || "Verse text not found");
 
     return (
         <SimpleTooltip content={tooltipContent}>
