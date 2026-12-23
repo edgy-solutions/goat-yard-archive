@@ -20,7 +20,7 @@ const SENTENCES = [
     { sentence_id: sid(2), text: 'The second sentence, with **heavy words[^1] around a mark** in it.' },
     // Text that merely looks like the links used inside TextWithVerses must not break the passage.  (In the answer
     // App.tsx takes every [word] for a citation group first, so this can only be tried in the passage.)
-    { sentence_id: sid(3), text: 'The third sentence, with odd [here](#gill-verse:%E0%A4%A) and [there](#gill-footnote:x) links.' },
+    { sentence_id: sid(3), text: 'The third sentence, with odd [here](#gill-verse:%E0%A4%A) and [there](#gill-footnote:x) links, [a mark](#gill-footnote:1e3) and [a blank](#gill-verse:%20) too.' },
     { sentence_id: sid(4), text: 'The fourth sentence.' },
 ];
 const answer = () => ({
@@ -72,7 +72,13 @@ test('the evidence pane shows no raw asterisks around a reference or a footnote 
             assert.ok(!line.includes('*'), `the passage shows raw asterisks: ${JSON.stringify(line.slice(0, 90))}`);
         }
         const odd = await lineOf(s, 'The third sentence');
-        assert.ok(odd && odd.includes('here') && odd.includes('there') && odd.includes('links.'), `the passage with odd links reads ${JSON.stringify(odd)}`);
+        assert.ok(odd && odd.includes('here') && odd.includes('there') && odd.includes('a mark') && odd.includes('a blank too.'), `the passage with odd links reads ${JSON.stringify(odd)}`);
+        // Odd links show as plain words: no footnote mark such as [1000], no verse popup, no link to nowhere.
+        assert.ok(!odd.includes('[1000]'), `an odd footnote link became a footnote mark: ${JSON.stringify(odd)}`);
+        const oddLinks = await s.ev(`(()=>{let best=null; for (const e of document.querySelectorAll('div,p,span'))
+            if (e.textContent.includes('The third sentence') && (!best || e.textContent.length < best.textContent.length)) best=e;
+            return best ? best.querySelectorAll('a, .cursor-help, .align-super').length : -1})()`);
+        assert.equal(oddLinks, 0, 'an odd link in the passage is shown as a link, a verse or a footnote mark');
         assert.ok(await s.ev(`[...document.querySelectorAll('#evidence-scroll-container .cursor-help')].some(e=>e.textContent.includes('Rom. i. 4'))`),
             '"Rom. i. 4" in the passage is no longer a verse reference');
         // Redraws (the search finishing, the citation click) must not remount the verse popups: each verse is

@@ -177,16 +177,19 @@ const MarkdownFootnote: React.FC<{ fnIndex: number }> = ({ fnIndex }) => (
 const MARKDOWN_COMPONENTS: Components = {
     p: ({ node, ...props }) => <span {...props} />,
     a: ({ node, href, children, ...props }) => {
-        // A link that only looks like ours (text that happens to contain one) falls through to a plain link,
-        // never to an error that would blank the answer.
+        // A link that only looks like ours (text that happens to contain one) is shown as its plain words,
+        // never as an error that would blank the answer, and never as a link that goes nowhere.
         if (href?.startsWith(VERSE_HREF)) {
-            let reference: string | null = null;
-            try { reference = decodeURIComponent(href.slice(VERSE_HREF.length)); } catch { reference = null; }
+            let reference = '';
+            try { reference = decodeURIComponent(href.slice(VERSE_HREF.length)).trim(); } catch { reference = ''; }
             if (reference) return <VerseHover reference={reference}>{children}</VerseHover>;
+            return <span>{children}</span>;
         }
         if (href?.startsWith(FOOTNOTE_HREF)) {
-            const fnIndex = Number(href.slice(FOOTNOTE_HREF.length));
-            if (Number.isInteger(fnIndex) && fnIndex > 0) return <MarkdownFootnote fnIndex={fnIndex} />;
+            const digits = href.slice(FOOTNOTE_HREF.length);
+            const fnIndex = /^[0-9]+$/.test(digits) ? Number(digits) : NaN;
+            if (Number.isSafeInteger(fnIndex) && fnIndex > 0) return <MarkdownFootnote fnIndex={fnIndex} />;
+            return <span>{children}</span>;
         }
         return <a href={href} {...props}>{children}</a>;
     },
