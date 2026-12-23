@@ -27,6 +27,29 @@ test('a message whose server never answers ends in "did not reach us", not "Send
         while (Date.now() - started < LIMIT_MS + 5000 && !(st && st.failed)) { await s.sleep(250); st = await state(); }
         assert.deepEqual(st, { button: 'Send', disabled: false, failed: true },
             `${Math.round((Date.now() - started) / 1000)} s after Send the form still shows ${JSON.stringify(st)}`);
+        // Not too soon either: a slow server still gets its full time.
+        const waited = Date.now() - started;
+        assert.ok(waited >= LIMIT_MS - 2000, `the form gave up after only ${Math.round(waited / 1000)} s`);
+    } finally {
+        await s.close();
+    }
+});
+
+// The control: a server that answers slowly but well, inside the limit, still closes the form as received.
+test('a message the server takes 8 s to receive still closes the form, with no "did not reach us"', async () => {
+    const slow = () => new Promise(r => setTimeout(() => r([202, { status: 'received' }]), 8000));
+    const s = await openSite({ size: DESKTOP, api: { ...BOOKS, '/api/feedback': slow } });
+    const open = () => s.ev(`(()=>{const f=document.querySelector(${JSON.stringify(FORM)});return f?{failed:f.textContent.includes('did not reach us')}:null})()`);
+    try {
+        await s.press(await s.centreOf('footer button', 'Write to us'));
+        await s.press(await s.centreOf(`${FORM} textarea`));
+        await s.type('The scan does not load');
+        await s.press(await s.centreOf(`${FORM} button`, 'Send'));
+        const started = Date.now();
+        let st = await open();
+        while (Date.now() - started < 12_000 && st && !st.failed) { await s.sleep(250); st = await open(); }
+        assert.equal(st, null, `${Math.round((Date.now() - started) / 1000)} s after Send the form shows ${JSON.stringify(st)}`);
+        assert.ok(Date.now() - started >= 7000, 'the form closed before the server answered');
     } finally {
         await s.close();
     }
