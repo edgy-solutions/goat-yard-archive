@@ -494,7 +494,8 @@ function App() {
     // The system Back button: an overlay or the mobile scan view is plain state, so it gets one history entry when it
     // opens (Back then closes it instead of leaving the site) and its own Close button steps back over that entry.
     // After Back then Forward we sit on an old layer entry (state.layer): reuse it instead of pushing a second one.
-    const layerOpen = view !== 'chat' || showMobileGallery;
+    // The feedback form counts too: opened from the footer's "Write to us" it is the only layer, and Back must close it.
+    const layerOpen = view !== 'chat' || showMobileGallery || reportModalOpen;
     const layerEntry = useRef(false);
     useEffect(() => {
         if (!layerOpen) { layerEntry.current = false; return; }
@@ -518,6 +519,14 @@ function App() {
             layerEntry.current = false;
             window.history.back();
         } else { setView('chat'); setShowMobileGallery(false); }
+    };
+    // The feedback form's own close (✕, Cancel, or after it is received). Over another layer it closes only itself and
+    // that layer keeps the entry; alone, it steps back over the entry it opened, as closeLayer does.
+    const closeReport = () => {
+        if (view === 'chat' && !showMobileGallery && layerEntry.current) {
+            layerEntry.current = false;
+            window.history.back();
+        } else { setReportModalOpen(false); }
     };
 
     // Close overlays
@@ -543,7 +552,7 @@ function App() {
             <ReportModal
                 isOpen={reportModalOpen}
                 kind={reportContext?.kind ?? 'before_search'}
-                onClose={() => setReportModalOpen(false)}
+                onClose={closeReport}
                 onSubmit={handleReportSubmit}
             />
 

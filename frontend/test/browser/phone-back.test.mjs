@@ -191,3 +191,65 @@ test('phone: Back with the feedback form open over Contact closes both and stays
         assert.equal(await index(s), start, 'Back did not return to the starting entry');
     } finally { await s.close(); }
 });
+
+// The feedback form opened from the footer's "Write to us" on the answer page, with no other screen open. It is
+// clicked through the page because on a phone that footer button cannot be tapped until the footer-taps fix lands.
+const FORM_OPEN = (s) => async () => (await s.ev("!!document.querySelector('[class*=bg-black]')")) === true;
+async function openFormFromFooter(s) {
+    const n = await s.ev("(()=>{const b=[...document.querySelectorAll('footer button')].filter(x=>x.textContent.trim()==='Write to us'); if (b[0]) b[0].click(); return b.length})()");
+    assert.ok(n > 0, 'no "Write to us" button in the footer');
+    await s.sleep(400);
+    assert.equal(await FORM_OPEN(s)(), true, '"Write to us" did not open the feedback form');
+}
+
+test('phone: Back with the feedback form open from the footer closes it and stays on the site', async () => {
+    const s = await openSite({ size: PHONE, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        const start = await index(s);
+        await openFormFromFooter(s);
+        assert.equal(await index(s), start + 1, 'opening the feedback form did not add one history entry');
+        await systemBack(s);
+        assert.equal(await where(s), SITE + '/', 'Back from the feedback form left the site');
+        assert.equal(await FORM_OPEN(s)(), false, 'Back did not close the feedback form');
+        assert.equal(await s.ev(ANSWER), true, 'the answer is missing after Back');
+        assert.equal(await index(s), start, 'Back did not return to the starting entry');
+    } finally { await s.close(); }
+});
+
+test('phone: Cancel on the feedback form opened from the footer leaves no stray entry', async () => {
+    const s = await openSite({ size: PHONE, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        const start = await index(s);
+        await openFormFromFooter(s);
+        const c = await s.centreOf('button', 'Cancel');
+        assert.ok(c, 'no Cancel button on the feedback form');
+        await s.press(c);
+        await s.sleep(600);
+        await closedCleanly(s, start, 'the feedback form', FORM_OPEN(s));
+    } finally { await s.close(); }
+});
+
+test('phone: Cancel on the feedback form over Contact closes only the form; Back then closes Contact', async () => {
+    const s = await openSite({ size: PHONE, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        const start = await index(s);
+        await s.press(await s.centreOf('nav button', 'Contact'));
+        await s.ev("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Submit Feedback').click()");
+        await s.sleep(400);
+        assert.equal(await FORM_OPEN(s)(), true, 'Submit Feedback did not open the feedback form');
+        const c = await s.centreOf('button', 'Cancel');
+        assert.ok(c, 'no Cancel button on the feedback form');
+        await s.press(c);
+        await s.sleep(600);
+        assert.equal(await FORM_OPEN(s)(), false, 'Cancel did not close the feedback form');
+        assert.ok(await s.ev(OVERLAY), 'Cancel on the form also closed Contact');
+        assert.equal(await index(s), start + 1, 'Cancel on the form moved the history index');
+        await systemBack(s);
+        assert.equal(await where(s), SITE + '/', 'Back after Cancel left the site');
+        assert.equal(await s.ev(OVERLAY), null, 'Back did not close Contact');
+        assert.equal(await index(s), start, 'Back did not return to the starting entry');
+    } finally { await s.close(); }
+});
