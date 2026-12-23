@@ -647,7 +647,12 @@ function App() {
 
                     {/* Empty State */}
                     {!response && !loading && !error && (
-                        <div className="flex-1 flex flex-col items-center justify-center text-center opacity-60 mt-10">
+                        // Scrolls on its own: the wrapper does not scroll, and on a phone the
+                        // example questions are taller than the room above the search bar.
+                        // my-auto (not justify-center) keeps them centred when they fit without
+                        // cutting off the top when they do not.
+                        <div className="flex-1 overflow-y-auto flex flex-col mt-10 custom-scrollbar">
+                        <div className="my-auto flex flex-col items-center text-center opacity-60">
                             <div className="text-4xl text-[#D7CCC8] mb-4">❦</div>
                             <h2 className="text-xl font-bold text-[#5D4037] mb-2 font-display italic">The Library is Open</h2>
                             <p className="text-sm text-[#8D6E63] max-w-xs mx-auto mb-8 font-ui">
@@ -675,6 +680,7 @@ function App() {
                                     </button>
                                 ))}
                             </div>
+                        </div>
                         </div>
                     )}
 
