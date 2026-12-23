@@ -548,7 +548,7 @@ function App() {
 
                     {/* Empty State */}
                     {!response && !loading && !error && (
-                        <div className="flex-1 flex flex-col items-center justify-center text-center opacity-60 mt-10">
+                        <div className="flex-1 flex flex-col items-center justify-center text-center mt-10">
                             <div className="text-4xl text-[#D7CCC8] mb-4">❦</div>
                             <h2 className="text-xl font-bold text-[#5D4037] mb-2 font-display italic">The Library is Open</h2>
                             <p className="text-sm text-[#8D6E63] max-w-xs mx-auto mb-8 font-ui">
