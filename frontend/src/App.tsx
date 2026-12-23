@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import ScanGallery from './components/ScanGallery';
 import Header from './components/Header';
 import { useAuth } from '@clerk/clerk-react';
@@ -497,6 +497,11 @@ function App() {
     const overlayOpen = view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms';
     const overlayRef = useDialogFocus<HTMLDivElement>(overlayOpen, view);
     const OVERLAY_LABEL: Record<string, string> = { about: 'About', contact: 'Contact', privacy: 'Privacy', terms: 'Terms' };
+    // A click or tap on the dimmed page around the box closes it, but only when the press both began and ended there.
+    // A press that starts on one side and is let go on the other (selecting the box's text, say) still fires a click
+    // on the dimmed page, and must not close the box.  Each click clears the record, so a click with no press at all
+    // (Enter on a button in the box) never finds one left over from an earlier opening.
+    const backdropPress = useRef({ down: false, up: false });
 
     // Memoize the pages so we don't re-trigger ScanGallery's auto-scroll on every render (like when visiblePage updates)
     const galleryPages = useMemo(() => getGalleryPages(activeEvidence), [activeEvidence]);
@@ -524,7 +529,12 @@ function App() {
 
             {/* Modal Backdrop & Container */}
             {overlayOpen && (
-                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#2C241B]/40 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+                <div
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-[#2C241B]/40 backdrop-blur-sm p-4 animate-in fade-in duration-200"
+                    onPointerDown={(e) => { backdropPress.current.down = e.target === e.currentTarget; }}
+                    onPointerUp={(e) => { backdropPress.current.up = e.target === e.currentTarget; }}
+                    onClick={() => { const p = backdropPress.current; if (p.down && p.up) closeOverlay(); p.down = p.up = false; }}
+                >
                     <div ref={overlayRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={OVERLAY_LABEL[view]} className="w-full max-w-4xl max-h-[85vh] overflow-hidden rounded-xl shadow-2xl border border-[#D7CCC8] bg-[#FDFBF7] animate-in zoom-in-95 duration-200 flex flex-col outline-none">
                         <div className="flex-1 overflow-y-auto custom-scrollbar">
                             {view === 'about' && <About onClose={closeOverlay} />}
