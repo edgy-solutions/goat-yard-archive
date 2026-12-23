@@ -1657,6 +1657,15 @@ def test_zzn_the_checksum_exemption_is_an_annotation_with_64_hex_and_nothing_els
     for bad in (_DIGEST[:63], _DIGEST + "0", _DIGEST.upper(), _DIGEST + "\n", "g" * 64, 7, None):
         obj = {"kind": "ConfigMap", "metadata": {"name": "x", "annotations": {key: bad}}}
         assert P.b_findings(obj) == [ann], repr(bad)
+    # cold review of c99ca99, AR-1: the value rule on the pod template, where the exemption applies
+    tann = "template.metadata.annotations.checksum/secret (key)"
+    for bad in (_DIGEST[:63], _DIGEST + "0", _DIGEST.upper(), _DIGEST + "\n", "g" * 64, 7, None):
+        t1 = {"kind": "Deployment", "metadata": {"name": "d"}, "spec": {"template": {
+            "metadata": {"annotations": {key: bad}}, "spec": {"containers": []}}}}
+        assert P.b_findings(t1) == [tann], repr(bad)
+    t2 = {"kind": "StatefulSet", "metadata": {"name": "d"}, "spec": {"template": {
+        "metadata": {"annotations": {"checksum/secrets": _DIGEST[:63]}}, "spec": {"containers": []}}}}
+    assert P.b_findings(t2) == ["template.metadata.annotations.checksum/secrets (key)"]
     assert "AG-6" in P.__doc__ and "AK-8" in P.__doc__
 
 
@@ -1946,8 +1955,15 @@ def test_zzp_a_values_key_with_a_whole_token_word_is_a_leaf_of_a():
     yes = ["webhook", "slackWebhook", "webhook_url", "webhookURL", "pw", "adminPw", "pin", "adminPin", "otp",
            "otpSeed", "psk", "wifi-psk", "pat", "gitPat", "totp",
            "webhooks", "slackWebhooks", "PINS", "otps", "gitPats"]  # plurals: Lane A1, round 10
+    # cold review of c99ca99, AR-3: a capitals word ends before a digit or a Capitalized word
+    yes += ["PINCode", "OTPCode", "TOTPSeed", "PWHash", "WEBHOOKUrl", "PW2", "PIN1", "WEBHOOK1"]
     no = ["spindle", "pinned", "spinDown", "path", "pattern", "patch", "upward", "output", "topology",
           "imagePullPolicy", "capacity", "spins", "paths", "patches", "outputs", "topologys"]
+    # cold review of c99ca99, AR-2: the left guard (?<![A-Z]) of a capitals word is what keeps SPIN and UPPIN
+    # out; ADMINPIN is the glued, no-case-change limit already stated. AR-3: no end before a capital that
+    # goes on (WEBHOOKURL, PATCH, PATHS, PINNED, PINE), and PINs is a capitals word with a lower-case plural
+    # (a stated limit)
+    no += ["SPIN", "UPPIN", "ADMINPIN", "ADMINPINCODE", "WEBHOOKURL", "PATCH", "PATHS", "PINNED", "PINE", "PINs"]
     tree = {"alerting": {k: "" for k in yes}, "plain": {k: "" for k in no}}
     got = {p for p, _ in P.credential_leaf_info(tree)[0]}
     assert got == {"alerting." + k for k in yes}, sorted({"alerting." + k for k in yes} ^ got)
@@ -1959,6 +1975,7 @@ def test_zzp_a_values_key_with_a_whole_token_word_is_a_leaf_of_a():
     assert P.credential_leaf_info(glued)[0] == []
     for phrase in ("adminpin", "AK-1"):
         assert phrase in P.__doc__ and phrase in open(P.__file__, encoding="utf-8").read(), phrase
+    assert "PINs" in open(P.__file__, encoding="utf-8").read() and "AR-3" in open(P.__file__, encoding="utf-8").read()
     # end to end: .Values.alerting.webhook reaches a ConfigMap under a neutral key; A marks it, B cannot
     cm = ("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-zz-extra\n"
           "data:\n  alert.yaml: |\n    slack_api_url: {{ .Values.alerting.webhook | quote }}\n")
@@ -2013,9 +2030,24 @@ def test_zzr_a_reference_with_a_default_carries_a_literal():
     assert P._redis_cli_a("redis-cli -a ${X:-" + FK + "}") and not P._redis_cli_a("redis-cli -a ${X:-}")
     # the capitals rule is kept: $NAME in capitals is a reference, $name is not
     assert not P._value_shape("password=$ECRETNAME") and P._value_shape("password=$lower" + FK)
+    # cold review of c99ca99, AR-4: a positional or special parameter has a default too
+    pos = ["redis-cli -a ${1:-" + FK + "} ping", "password=${1:-" + FK + "}", "password=${@:-" + FK + "}",
+           "password=${10:-" + FK + "}", "password=${*:=" + FK + "}"]
+    for v in pos:
+        assert P._value_shape(v) and P._NOT_REF_RE.match(v[v.index("${"):]), v.replace(FK, "<v>")
+    assert P._redis_cli_a(pos[0]) and not P._redis_cli_a("redis-cli -a ${1} ping")
+    for v in ("password=${1}", "password=${1:-}", "password=${@}", "password=${@:1}", "password=${#}",
+              "redis-cli -a ${1:-} ping", "redis-cli -a ${@} ping"):
+        assert not P._value_shape(v), v
+    # Lane A1, round 11: the other special parameters are read as references (a stated limit)
+    for v in ("password=${?:-" + FK + "}", "password=${$:-" + FK + "}", "password=${!:-" + FK + "}",
+              "password=${-:-" + FK + "}"):
+        assert not P._value_shape(v), v.replace(FK, "<v>")
+    assert "`${?:-w}`, `${$:-w}`" in open(P.__file__, encoding="utf-8").read()
     # linear: 80 000 characters
     for s in ("password=${X:-" * 6153, "password=${" * 7272, "password=${A" * 6666, "${X:" * 16000, "${A-" * 20000,
-              "password " + "${X:-" * 16000):
+              "password " + "${X:-" * 16000, "password=${1:-" * 6153, "password=${" + "1" * 80000, "${@:" * 20000,
+              "password=${10" * 6153):
         _timed(P._value_shape, s)
         _timed(P.PW_ASSIGN_RE.search, s)
 
@@ -2102,6 +2134,13 @@ def test_zzv_the_hadoop_pair_reads_past_an_element_between_name_and_value():
            nm + "<description>a</description><!-- b --><description>c</description><value>" + FK + "</value>",
            nm + "\n<value>" + FK + "</value>", nm + "<value>\n" + FK + "</value>",  # the old forms
            "<property>" + nm + "<description>d</description><value>" + FK + "</value></property>"]
+    # cold review of c99ca99, AR-5: a value before its name, and tags with whitespace or attributes
+    vf = "<value>" + FK + "</value>"
+    hit += ["<property>" + vf + nm + "</property>", vf + "\n<description>d</description>\n" + nm,
+            '<property><value a="b">' + FK + "</value>" + nm + "</property>",
+            "<name >fs.s3a.sec" + "ret.key</name><value >" + FK + "</value>",
+            '<name a="b">fs.s3a.sec' + 'ret.key</name>\n<value a="b" c>' + FK + "</value>",
+            "<value\n>" + FK + "</value>" + nm]
     for v in hit:
         assert P._hadoop_pair(v) and P._value_shape(v), v.replace(FK, "<v>")
     clean = [nm + "\n<description>x</description>\n<value></value>", nm + "\n<!-- c -->\n<value>${S3_KEY}</value>",
@@ -2110,11 +2149,20 @@ def test_zzv_the_hadoop_pair_reads_past_an_element_between_name_and_value():
              # the value of the NEXT property is not this name's
              "<property>" + nm + "</property><property><name>a.b</name><value>" + FK + "</value></property>",
              "<property>" + nm + "<description>x</description></property>\n<value>" + FK + "</value>",
-             nm + "<name>a.b</name><value>" + FK + "</value>"]
+             nm + "<name>a.b</name><value>" + FK + "</value>",
+             # AR-5, value first: a </property> between, a reference or empty value, a name that is no credential,
+             # a credential name in an element other than <name>
+             "<property>" + vf + "</property><property>" + nm + "</property>", vf + "</property>" + nm,
+             "<value>${S3_KEY}</value>" + nm, "<value></value>" + nm, vf + "<name>a.b</name>",
+             vf + "<title>fs.s3a.sec" + "ret.key</title>", "<title>fs.s3a.sec" + "ret.key</title>" + vf]
     for v in clean:
         assert not P._hadoop_pair(v) and not P._value_shape(v), v.replace(FK, "<v>")
     # the second of two names is paired with the value that follows it
     assert P._hadoop_pair(nm + "<name>x</name>" + nm + "<description>d</description><value>" + FK + "</value>")
+    # Lane A1, round 11: overmatch, stated: with no <property> wrapper, a value is paired with the credential
+    # name that follows it although another name came before the value
+    assert P._hadoop_pair("<name>a.b</name><value>" + FK + "</value>" + nm)
+    assert "`<name>a</name><value>L</value><name>CRED</name>`" in open(P.__file__, encoding="utf-8").read()
     # linear: 80 000 characters of adversarial input, each under 1 s
     n = 80000
     adv = [("<name>password</name>" * (n // 21)), "<property><name>" * (n // 16), "<name>password" * (n // 14),
@@ -2123,6 +2171,13 @@ def test_zzv_the_hadoop_pair_reads_past_an_element_between_name_and_value():
     for s in adv:
         _timed(P._hadoop_pair, s)
         _timed(P._value_shape, s)
+    # cold review of c99ca99, AR-5: 320 000 characters of value tags and of unclosed tags, each under 1 s
+    n = 320000
+    for s in ("<value>x</value>" * (n // 16), "<name " * (n // 6), "<value " * (n // 7)):
+        assert len(s) <= n + 16
+        _timed(P._hadoop_pair, s)
+        _timed(P._value_shape, s)
+    assert "AR-5" in open(P.__file__, encoding="utf-8").read()
 
 
 def test_zzw_the_checksum_exemption_holds_on_a_pod_template_only():
@@ -2144,6 +2199,9 @@ def test_zzw_the_checksum_exemption_holds_on_a_pod_template_only():
     for text in (P.__doc__, P.b_findings.__doc__):
         assert "cannot tell a sha256 from a raw 64-hex key" in text
     assert "AK-8" in open(P.__file__, encoding="utf-8").read()
+    # cold review of c99ca99: the round is named, and AR-6 (other positional credential flags) is stated
+    assert "cold review of c99ca99, AR-1 to AR-6" in P.__doc__
+    assert "ldapsearch -w" in P.__doc__ and "AR-6" in P.__doc__
 
 
 if __name__ == "__main__":

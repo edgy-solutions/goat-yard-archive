@@ -99,7 +99,8 @@ Does NOT see:
     camelCase whole-token names in a RENDERED object (an env or data key authPin; a VALUES key is read by
     A since d7c7dfd, AK-1). Overmatch, by statement: any line with a credential word
     and a token after it is a finding (LINE_CRED_RE comment); `-a` is a credential only
-    beside `redis-cli`.
+    beside `redis-cli`; other positional credential flags are not read (`ldapsearch -w V`,
+    `mc alias set NAME URL USER V`; cold review of c99ca99, AR-6).
   - Does NOT solve (cold review of d7c7dfd, AK-1 to AK-8; each is pinned in a test):
       * a values key that holds a whole-token word with no case change, `adminpin`, `webhookurl`,
         `ADMINPINCODE`, `WEBHOOKURL` (the boundary is a non-alphanumeric character or a case change);
@@ -109,9 +110,18 @@ Does NOT see:
         default that is itself a reference, `${X:-$Y}`, is read as a literal (overmatch);
       * the KEYS of the pod spec's other free-form maps (anything but csi.volumeAttributes and
         flexVolume.options): their values get the shape test only;
-      * the Hadoop pair when the <value> comes after a </property> or another <name>;
+      * the Hadoop pair: a <value> that comes after a </property> or another <name>; a value that comes
+        BEFORE its name with a </property> between (the name is in another property); a credential name in
+        an element other than <name> (read since c99ca99, AR-5: a <name> or <value> tag with whitespace or
+        attributes, and a value before its name in the same property);
       * META_KEY_EXEMPT, on a pod template's annotations: it cannot tell a sha256 from a raw 64-hex key
         stored under checksum/secret or checksum/secrets (AK-8, owner decision).
+  - Does NOT solve (cold review of c99ca99, AR-1 to AR-6; each is pinned in a test): AR-1 the 64-hex
+    value rule of the checksum exemption is tested on the pod template; AR-2 SPIN, UPPIN and ADMINPIN are not
+    leaves of A (the left guard of a capitals word; ADMINPIN is the glued limit); AR-3 a capitals word ends
+    before a digit or a Capitalized word (PINCode, PW2) but a capitals word with a lower-case plural (PINs)
+    is not a token; AR-4 `${1:-V}`, `${10:-V}`, `${@:-V}`, `${*:=V}` are defaults, as are named ones;
+    AR-5 and AR-6 are named above.
   - Does NOT solve (F6b): a subchart's own default values are not swept by A; B is the
     backstop (on 6e1fac5 none reaches a non-Secret object).
   - Does NOT solve (ruling 20261222c): an exempt leaf of A_EXEMPT_LEAVES that someone
@@ -293,15 +303,19 @@ USER_NAME_RE = re.compile(r"USER", re.I)  # a credential only when paired with a
 # whole-token words (_WHOLE_WORDS; cold review of d7c7dfd, AK-1) as whole tokens of a values KEY. Values
 # keys are camelCase, so a token boundary is: the start or end of the key, a non-alphanumeric character,
 # or a case change. A word written in capitals (PIN, WEBHOOK) is a token between non-capitals and before
-# a non-alphanumeric or the end; a word written lower-case or Capitalized (pin, Pin) starts at a
+# a non-alphanumeric, a digit, a Capitalized word or the end (PINCode, OTPCode, WEBHOOKUrl, PW2, PIN1;
+# cold review of c99ca99, AR-3); a word written lower-case or Capitalized (pin, Pin) starts at a
 # non-alphanumeric or the start (lower-case) or after a lower-case letter, digit or non-alphanumeric
 # (Capitalized: slackWebhook, adminPin) and ends before a capital, a digit, a non-alphanumeric or the
 # end (webhookURL, pinCode). spindle, pinned, spinDown, path, pattern, patch, upward, output, topology
 # are not selected. A plural with one s is the word too (webhooks, slackWebhooks, PINS; Lane A1, round
 # 10: a `webhooks:` map is a usual values shape). Limit (stated, pinned in a test): a glued name with no
 # case change (adminpin,
-# webhookurl, ADMINPINCODE, WEBHOOKURL) is not a token.
-_LEAF_WHOLE = ("(?-i:(?<![A-Z])(?:" + "|".join(w.upper() for w in _WHOLE_WORDS) + ")S?(?![A-Za-z0-9])"
+# webhookurl, ADMINPINCODE, WEBHOOKURL, ADMINPIN) is not a token; the left guard (?<![A-Z]) of a capitals
+# word keeps SPIN and UPPIN out (cold review of c99ca99, AR-2), and ADMINPIN is the glued, no-case-change
+# limit. A capitals word with a lower-case plural (PINs) is not a token either: the `s` is a lower-case
+# letter, the plural of a capitals word is PINS (stated limit, pinned in a test; AR-3).
+_LEAF_WHOLE = ("(?-i:(?<![A-Z])(?:" + "|".join(w.upper() for w in _WHOLE_WORDS) + ")S?(?![a-z]|[A-Z](?![a-z]))"
                + "|(?<![A-Za-z0-9])(?:" + "|".join("[%s%s]%s" % (w[0], w[0].upper(), w[1:]) for w in _WHOLE_WORDS)
                + ")s?(?![a-z])"
                + "|(?<=[a-z0-9])(?:" + "|".join(w.capitalize() for w in _WHOLE_WORDS) + ")s?(?![a-z]))")
@@ -327,12 +341,16 @@ CRED_SHORT_RE = re.compile(r"(^|\s)(-u\s*\S*:\S+|--user[=\s]\s*\S*:\S+|-p(?!\d+(
 # are references; `${NAME:-word}`, `${NAME-word}`, `${NAME:=word}`, `${NAME=word}`, `${NAME:+word}`,
 # `${NAME+word}` with a non-empty word are tested as a literal. Overmatch accepted: `${X:-$Y}` is a literal.
 # Not defaults, still references: `${#X}`, `${!X}`, `${X%w}`, `${X#w}`, `${X/a/b}`.
+# A positional or special parameter has a default too (cold review of c99ca99, AR-4): `${1:-w}`, `${10:-w}`,
+# `${@:-w}`, `${*:=w}` are literals; `${1}`, `${1:-}`, `${@}`, `${@:1}`, `${#}` stay references.
+# Limit (stated, pinned in a test; Lane A1, round 11): the other special parameters, `${?:-w}`, `${$:-w}`,
+# `${!:-w}`, `${-:-w}`, are read as references, not as defaults.
 # LiteLLM's reference form os.environ/NAME (NAME in capitals, digits, _) is a reference too, but
 # only when NAME is followed by the end, a space, a quote or a comma (cold review of 0e77ac3, N-4).
 # Limit (I-2): a literal that starts with $ and capitals is read as a reference.
 # (?-i:...): capitals mean capitals even inside a regex compiled with re.I.
 # Linear: the name run and the operator are possessive; the lookahead looks at one position.
-_REF = (r"(?!(?-i:\$\(|\$\{(?![A-Za-z_][A-Za-z0-9_]*+:?[-=+][^}])|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])"
+_REF = (r"(?!(?-i:\$\(|\$\{(?![A-Za-z_][A-Za-z0-9_]*+:?[-=+][^}]|[0-9]++:?[-=+][^}]|[@*]:?[-=+][^}])|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])"
         r"|os\.environ/[A-Z0-9_]+(?=$|[\s\"',])))")
 _NOT_REF_RE = re.compile(_REF)
 # userinfo in a URL: `scheme://user:pw@`, `scheme://:pw@` (empty user), and `scheme://tok@` (a user,
@@ -396,22 +414,39 @@ LINE_CRED_RE = re.compile(
 # text is not empty and not a reference. A function that walks the text once: each credential <name>
 # is found by one regex; the scan for the next token (</property>, <name> or <value>) starts at the end
 # of that name and stops at the first of the three, so a long run with no value, or with no close, is
-# read once. Limit: a <value> that comes after a </property> or another <name> is not paired.
-_HNAME_RE = re.compile(r"<name>[ \t]*+" + _NAME_WORD + r"[ \t]*+</name>", re.I)
-_HTOK_RE = re.compile(r"</property>|<name>|<value>", re.I)
+# read once. Cold review of c99ca99, AR-5: a <name> or <value> tag may carry whitespace or attributes
+# (`<name >`, `<name a="b">`; the attribute part is possessive and stops at the next < or >, so a run of
+# unclosed tags is scanned once), and the VALUE may come BEFORE the NAME in the same property: for each
+# <value> tag whose text is a literal, one forward search from its end for the first of </property>,
+# <name...>, <value...>; if that is a <name...> that _HNAME_RE matches at that position, it is a pair.
+# Each direction is one forward search per tag. NOT read (stated): a value that comes after a </property>
+# or another <name> (name first), a value before a </property> with its name in another property (value
+# first), and a credential name in an element other than <name>. Overmatch (stated, pinned in a test; Lane A1,
+# round 11): with no <property> wrapper, a literal value is paired with the credential <name> that follows it
+# even when another <name> came before the value (`<name>a</name><value>L</value><name>CRED</name>`).
+_TAGEND = r"(?:\s[^<>]*+)?>"
+_HNAME_RE = re.compile(r"<name" + _TAGEND + r"[ \t]*+" + _NAME_WORD + r"[ \t]*+</name>", re.I)
+_HTOK_RE = re.compile(r"</property>|(?P<n><name" + _TAGEND + r")|(?P<v><value" + _TAGEND + r")", re.I)
+_HVALUE_OPEN_RE = re.compile(r"<value" + _TAGEND, re.I)
 _HVALUE_RE = re.compile(r"\s*+" + _REF + r"(?!</value>)\S", re.I)
 
 
 def _hadoop_pair(v):
     pos = 0
-    while True:
+    while True:  # name first
         m = _HNAME_RE.search(v, pos)
         if not m:
-            return False
+            break
         t = _HTOK_RE.search(v, m.end())
-        if t and t.group().lower() == "<value>" and _HVALUE_RE.match(v, t.end()):
+        if t and t.lastgroup == "v" and _HVALUE_RE.match(v, t.end()):
             return True
         pos = m.end()
+    for vm in _HVALUE_OPEN_RE.finditer(v):  # value first
+        if _HVALUE_RE.match(v, vm.end()):
+            t = _HTOK_RE.search(v, vm.end())
+            if t and t.lastgroup == "n" and _HNAME_RE.match(v, t.start()):
+                return True
+    return False
 
 
 # redis-cli takes its password after -a: in one line, `redis-cli` and later ` -a ` and a token that is not
