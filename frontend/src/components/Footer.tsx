@@ -13,13 +13,13 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
         return (
             <footer className="mt-auto w-full">
                 <div className="px-4 py-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs">
-                    <span className="text-[#8D6E63] italic">
+                    <span className="text-[#81645A] italic">
                         © {new Date().getFullYear()} Dr. Voluminous
                     </span>
                     {onOpenPrivacy && (
                         <button
                             onClick={onOpenPrivacy}
-                            className="text-[#8D6E63] hover:text-[#5D4037] underline decoration-dotted transition-colors"
+                            className="text-[#81645A] hover:text-[#5D4037] underline decoration-dotted transition-colors"
                         >
                             Privacy
                         </button>
@@ -27,7 +27,7 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
                     {onOpenTerms && (
                         <button
                             onClick={onOpenTerms}
-                            className="text-[#8D6E63] hover:text-[#5D4037] underline decoration-dotted transition-colors"
+                            className="text-[#81645A] hover:text-[#5D4037] underline decoration-dotted transition-colors"
                         >
                             Terms
                         </button>
@@ -35,7 +35,7 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
                     {onReport && (
                         <button
                             onClick={onReport}
-                            className="text-[#8D6E63] hover:text-[#5D4037] underline decoration-dotted transition-colors"
+                            className="text-[#81645A] hover:text-[#5D4037] underline decoration-dotted transition-colors"
                         >
                             Write to us
                         </button>
@@ -66,13 +66,13 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
     return (
         <footer className="mt-auto w-full">
             <div className="px-6 py-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs">
-                <span className="text-[#8D6E63] italic">
+                <span className="text-[#98796E] italic">
                     © {new Date().getFullYear()} Dr. Voluminous
                 </span>
                 {onOpenPrivacy && (
                     <button
                         onClick={onOpenPrivacy}
-                        className="text-[#8D6E63] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
+                        className="text-[#98796E] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
                     >
                         Privacy
                     </button>
@@ -80,7 +80,7 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
                 {onOpenTerms && (
                     <button
                         onClick={onOpenTerms}
-                        className="text-[#8D6E63] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
+                        className="text-[#98796E] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
                     >
                         Terms
                     </button>
@@ -88,7 +88,7 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
                 {onReport && (
                     <button
                         onClick={onReport}
-                        className="text-[#8D6E63] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
+                        className="text-[#98796E] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
                     >
                         Write to us
                     </button>

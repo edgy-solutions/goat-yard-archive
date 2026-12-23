@@ -12,7 +12,7 @@ const Terms: React.FC<TermsProps> = ({ onClose }) => {
                 <h1 className="text-[#3E2723] font-serif font-bold text-xl uppercase tracking-wide">Terms of Use</h1>
                 <button
                     onClick={onClose}
-                    className="text-[#8D6E63] hover:text-[#3E2723] flex items-center gap-2 font-bold px-3 py-1 rounded hover:bg-[#D7CCC8]/30 transition-colors"
+                    className="text-[#81645A] hover:text-[#3E2723] flex items-center gap-2 font-bold px-3 py-1 rounded hover:bg-[#D7CCC8]/30 transition-colors"
                     title="Close"
                 >
                     <span className="text-lg">✕</span>
@@ -24,7 +24,7 @@ const Terms: React.FC<TermsProps> = ({ onClose }) => {
 
                 {/* Date Header */}
                 <div className="border-b border-[#D7CCC8] pb-6 mb-8">
-                    <p className="text-[#8D6E63] font-serif italic">Last updated: December 31, 2025</p>
+                    <p className="text-[#81645A] font-serif italic">Last updated: December 31, 2025</p>
                 </div>
 
                 {/* Main Content */}
@@ -58,7 +58,7 @@ const Terms: React.FC<TermsProps> = ({ onClose }) => {
                     {/* --- CUSTOM CLAUSE: RESEARCH & AI LIMITATIONS --- */}
                     <div className="bg-[#EFEBE9] border-l-4 border-[#8D6E63] p-6 my-6 rounded-r shadow-inner">
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">2. RESEARCH ALPHA & AI LIMITATIONS</h2>
-                        <ul className="list-decimal pl-5 space-y-3 marker:text-[#8D6E63]">
+                        <ul className="list-decimal pl-5 space-y-3 marker:text-[#81645A]">
                             <li>
                                 <strong>Alpha Status:</strong> You acknowledge that "Dr. Voluminous" is in a pre-alpha research state. The Service may contain bugs, errors, and may experience significant downtime. We reserve the right to wipe data or reset accounts at any time without notice.
                             </li>
@@ -91,7 +91,7 @@ const Terms: React.FC<TermsProps> = ({ onClose }) => {
                     <section>
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">4. USER REPRESENTATIONS</h2>
                         <p>By using the Services, you represent and warrant that:</p>
-                        <ol className="list-decimal pl-5 space-y-1 marker:text-[#8D6E63]">
+                        <ol className="list-decimal pl-5 space-y-1 marker:text-[#81645A]">
                             <li>You have the legal capacity and you agree to comply with these Legal Terms;</li>
                             <li>You are not a minor in the jurisdiction in which you reside;</li>
                             <li>You will not access the Services through automated or non-human means, whether through a bot, script or otherwise;</li>
@@ -103,7 +103,7 @@ const Terms: React.FC<TermsProps> = ({ onClose }) => {
                     <section>
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">5. PROHIBITED ACTIVITIES</h2>
                         <p>You may not access or use the Services for any purpose other than that for which we make the Services available. As a user of the Services, you agree not to:</p>
-                        <ul className="list-disc pl-5 space-y-1 marker:text-[#8D6E63]">
+                        <ul className="list-disc pl-5 space-y-1 marker:text-[#81645A]">
                             <li>Systematically retrieve data or other content from the Services to create or compile, directly or indirectly, a collection, compilation, database, or directory without written permission from us.</li>
                             <li>Trick, defraud, or mislead us and other users, especially in any attempt to learn sensitive account information such as user passwords.</li>
                             <li>Circumvent, disable, or otherwise interfere with security-related features of the Services.</li>

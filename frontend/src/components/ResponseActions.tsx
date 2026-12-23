@@ -35,7 +35,7 @@ const ResponseActions: React.FC<ResponseActionsProps> = ({ responseId, traceId, 
     };
 
     return (
-        <div className="flex gap-3 text-xs text-[#8D6E63] items-center">
+        <div className="flex gap-3 text-xs text-[#81645A] items-center">
             <span className="opacity-60 uppercase tracking-widest text-[10px]">Feedback:</span>
             <button
                 onClick={handlePositive}

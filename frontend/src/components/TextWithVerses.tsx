@@ -186,7 +186,7 @@ export const TextWithVerses: React.FC<TextWithVersesProps> = ({ text, renderMark
                     };
 
                     return (
-                        <span key={index} className="cursor-pointer align-super text-[10px] text-[#8D6E63] font-bold hover:text-[#5D4037]" onClick={scrollToFootnote}>
+                        <span key={index} className="cursor-pointer align-super text-[10px] text-[#81645A] font-bold hover:text-[#5D4037]" onClick={scrollToFootnote}>
                             <SimpleTooltip content={fnContent}>
                                 <span className="underline decoration-dotted decoration-[#D7CCC8]">[{fnIndex}]</span>
                             </SimpleTooltip>
