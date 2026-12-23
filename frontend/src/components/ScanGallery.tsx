@@ -22,6 +22,25 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const scrollAnchorRef = useRef<HTMLDivElement>(null);
     const [loaded, setLoaded] = useState(false);
+    const [failed, setFailed] = useState(false);
+    // The gallery keys pages by page number, so another volume's page with the same number reuses this
+    // component: a new picture starts fresh, with neither the old one's "not available" note nor its highlight
+    // boxes.  Reset while rendering, not in an effect, so a load or error event for the new picture can never
+    // arrive before the reset and be undone by it.
+    const [shownUrl, setShownUrl] = useState(page.url);
+    if (shownUrl !== page.url) {
+        setShownUrl(page.url);
+        setFailed(false);
+        setLoaded(false);
+    }
+
+    // A scan that cannot be fetched (missing, or past the end of the volume) is settled, not pending:
+    // the gallery must not wait on it before scrolling to the highlights on the pages that did load.
+    const handleError = () => {
+        setFailed(true);
+        setLoaded(false);
+        if (onLoaded) onLoaded();
+    };
 
     // Trigger onLoaded when image loads
     const handleLoad = () => {
@@ -104,17 +123,27 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
             {/* Invisible Scroll Target Anchor */}
             <div ref={scrollAnchorRef} className="absolute left-0 w-1 h-1 pointer-events-none" style={{ top: 0 }} />
 
-            <img
-                ref={imgRef}
-                src={page.url}
-                alt={`Page ${page.page}`}
-                className="w-full h-auto block rounded-sm bg-white"
-                onLoad={handleLoad}
-            />
-            <canvas
-                ref={canvasRef}
-                className={`absolute top-0 left-0 pointer-events-none z-10 transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
-            />
+            {failed ? (
+                <div role="note" className="w-full min-h-[12rem] flex items-center justify-center rounded-sm bg-[#2C241B] border border-amber-200/30 text-amber-100/80 font-serif text-sm text-center p-6">
+                    Scan of page {page.page} is not available.
+                </div>
+            ) : (
+                <img
+                    ref={imgRef}
+                    src={page.url}
+                    alt={`Page ${page.page}`}
+                    className="w-full h-auto block rounded-sm bg-white"
+                    onLoad={handleLoad}
+                    onError={handleError}
+                />
+            )}
+            {/* No highlight canvas over a scan that failed: nothing is under it to highlight. */}
+            {!failed && (
+                <canvas
+                    ref={canvasRef}
+                    className={`absolute top-0 left-0 pointer-events-none z-10 transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+                />
+            )}
         </div>
     );
 };
