@@ -174,7 +174,38 @@ const FootnotesContext = React.createContext<string[]>([]);
 const MarkdownFootnote: React.FC<{ fnIndex: number }> = ({ fnIndex }) => (
     <FootnoteRef fnIndex={fnIndex} footnotes={React.useContext(FootnotesContext)} />
 );
+const ENTITY_BANG = '&#33;';
+const ENTITY_SLASH = '&#92;';
+// Inside a code span or block Markdown makes no link, so the link written for a reference or footnote mark would
+// show as its raw text: read it back and show the same reference or footnote mark as outside code, and write back
+// the "!" or backslash that was turned into an entity just before it.
+const CODE_LINK = new RegExp(
+    `(${ENTITY_BANG}|${ENTITY_SLASH})?(?:\\[([^\\]\\[]+)\\]\\(${VERSE_HREF}([^)\\s]*)\\)|\\[\\\\\\[(\\d+)\\\\\\]\\]\\(${FOOTNOTE_HREF}(\\d+)\\))`, 'g');
+const restoreInCode = (text: string): React.ReactNode[] => {
+    const out: React.ReactNode[] = [];
+    let last = 0;
+    for (const m of text.matchAll(CODE_LINK)) {
+        let node: React.ReactNode = null;
+        if (m[3] !== undefined) {
+            let reference = '';
+            try { reference = decodeURIComponent(m[3]).trim(); } catch { reference = ''; }
+            if (reference) node = <VerseHover reference={reference}>{m[2]}</VerseHover>;
+        } else if (m[4] !== undefined && m[4] === m[5] && Number(m[4]) > 0 && Number.isSafeInteger(Number(m[4]))) {
+            node = <MarkdownFootnote fnIndex={Number(m[4])} />;
+        }
+        if (node === null) continue;
+        const escaped = m[1] === ENTITY_BANG ? '!' : m[1] === ENTITY_SLASH ? '\\' : '';
+        out.push(text.slice(last, m.index) + escaped);
+        out.push(<React.Fragment key={out.length}>{node}</React.Fragment>);
+        last = (m.index ?? 0) + m[0].length;
+    }
+    out.push(text.slice(last));
+    return out;
+};
 const MARKDOWN_COMPONENTS: Components = {
+    code: ({ node, children, ...props }) => (
+        <code {...props}>{typeof children === 'string' ? restoreInCode(children) : children}</code>
+    ),
     p: ({ node, ...props }) => <span {...props} />,
     a: ({ node, href, children, ...props }) => {
         // A link that only looks like ours (text that happens to contain one) is shown as its plain words,
@@ -221,14 +252,30 @@ export const TextWithVerses: React.FC<TextWithVersesProps> = ({ text, renderMark
         const trailingSpace = text.match(/(\s+)$/)?.[1] || '';
         const trimmed = text.trim();
         if (!trimmed) return <span>{text}</span>;
-        const marked = trimmed.replace(COMBINED_REGEX, (match) => {
-            const fn = match.match(/^\[\^(\d+)\]$/);
-            if (fn) return `[\\[${fn[1]}\\]](${FOOTNOTE_HREF}${fn[1]})`;
+        // Each reference and footnote mark becomes a link.  Two characters just before a link would change how
+        // Markdown reads it, so they are written as entities (the `code` renderer writes them back):
+        //  - a `!` makes `![..](..)` an image, so "end!Matt. v. 3" lost its "!" and showed a broken image, unless an
+        //    odd number of backslashes already escapes the `!`;
+        //  - a lone backslash (an odd number of them) would escape the `[`, so the link showed as raw markup.
+        let marked = '';
+        let last = 0;
+        for (const m of trimmed.matchAll(COMBINED_REGEX)) {
+            const match = m[0];
             // The reference pattern can take in the space before it: keep that space outside the link's words,
             // and keep the reference exactly as matched for the verse lookup, as before.
             const lead = match.match(/^\s*/)?.[0] || '';
-            return `${lead}[${match.slice(lead.length)}](${VERSE_HREF}${encodeURIComponent(match)})`;
-        });
+            marked += trimmed.slice(last, m.index) + lead;
+            last = (m.index ?? 0) + match.length;
+            const bang = marked.match(/(\\*)!$/);
+            const slashes = marked.match(/\\+$/);
+            if (bang && bang[1].length % 2 === 0) marked = marked.slice(0, -1) + ENTITY_BANG;
+            else if (slashes && slashes[0].length % 2 === 1) marked = marked.slice(0, -1) + ENTITY_SLASH;
+            const fn = match.match(/^\[\^(\d+)\]$/);
+            marked += fn
+                ? `[\\[${fn[1]}\\]](${FOOTNOTE_HREF}${fn[1]})`
+                : `[${match.slice(lead.length)}](${VERSE_HREF}${encodeURIComponent(match)})`;
+        }
+        marked += trimmed.slice(last);
         return (
             <span>
                 {leadingSpace}
