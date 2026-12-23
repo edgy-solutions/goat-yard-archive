@@ -34,8 +34,9 @@ process.env.DIST = out;
 const { openSite, DESKTOP } = await import('./harness.mjs');
 
 test('when saving the answer fails, the box says so in an alert and the button works again; a retry that saves closes the box', async () => {
-    const s = await openSite({ size: DESKTOP });
+    let s;
     try {
+        s = await openSite({ size: DESKTOP });   // inside try: if the browser fails to start, the temporary build is still removed
         const state = () => s.ev(`(()=>{const m=document.querySelector('.fixed.inset-0');if(!m)return null;
             const b=m.querySelector('button');const a=m.querySelector('[role=alert]');
             return {button:b.textContent.trim(),disabled:b.disabled,alert:a?a.textContent.trim():null,
@@ -54,19 +55,28 @@ test('when saving the answer fails, the box says so in an alert and the button w
             'the button is not usable again');
         assert.ok(st.alertVisible && /could not be saved/.test(st.alert),
             `after a failed save the box shows no error message: ${JSON.stringify(st)}`);
+        assert.equal(await s.ev('window.__optIns || 0'), 0, 'tracking was switched on although nothing was saved');
 
-        // The visitor tries again and this time the save goes through: the box closes.
+        // The visitor tries again and this time the save goes through: the box closes, and stays closed once the
+        // component has re-rendered with the updated user (that re-render is what switches tracking on).
         await s.press(await s.centreOf('.fixed.inset-0 button', 'I Agree & Continue'));
         let after;
         for (let k = 0; k < 30; k++) {
             after = await state();
-            if (after === null) break;
+            if (after === null && (await s.ev('window.__optIns || 0')) > 0) break;
             await s.sleep(100);
         }
         assert.equal(after, null, `after a retry that saved, the box is still open: ${JSON.stringify(after)}`);
         assert.equal(await s.ev('window.__updateCalls'), 2, 'the retry did not try to save');
+        assert.equal(await s.ev('window.__optIns || 0'), 1, 'the updated user did not reach the component (tracking never switched on)');
+        await s.sleep(1000);
+        assert.equal(await state(), null, 'the box opened again after the answer was saved');
+        // "Box gone" must not mean "page gone": the page and the component's root are still there, with no page errors.
+        assert.equal(await s.ev(`!!document.querySelector("input[placeholder='Ask a question...']") && document.getElementById('root') !== null`), true,
+            'the test page is no longer there');
+        assert.deepEqual(s.errors, [], 'the page threw errors');
     } finally {
-        await s.close();
+        if (s) await s.close();
         fs.rmSync(out, { recursive: true, force: true });
     }
 });
