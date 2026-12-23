@@ -17,18 +17,23 @@ import react from '@vitejs/plugin-react';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, 'consent');
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-dist-'));
-await build({
-    root, configFile: false, logLevel: 'error', plugins: [react()],
-    resolve: { alias: {
-        '@clerk/clerk-react': path.join(root, 'clerk-stub.js'),
-        'posthog-js/react': path.join(root, 'posthog-stub.js'),
-    } },
-    build: { outDir: out, emptyOutDir: true, minify: false },
-});
+try {
+    await build({
+        root, configFile: false, logLevel: 'error', plugins: [react()],
+        resolve: { alias: {
+            '@clerk/clerk-react': path.join(root, 'clerk-stub.js'),
+            'posthog-js/react': path.join(root, 'posthog-stub.js'),
+        } },
+        build: { outDir: out, emptyOutDir: true, minify: false },
+    });
+} catch (e) {
+    fs.rmSync(out, { recursive: true, force: true });   // a failed build leaves no temporary folder behind
+    throw e;
+}
 process.env.DIST = out;
 const { openSite, DESKTOP } = await import('./harness.mjs');
 
-test('when saving the answer fails, the box says so in an alert and the button works again', async () => {
+test('when saving the answer fails, the box says so in an alert and the button works again; a retry that saves closes the box', async () => {
     const s = await openSite({ size: DESKTOP });
     try {
         const state = () => s.ev(`(()=>{const m=document.querySelector('.fixed.inset-0');if(!m)return null;
@@ -38,13 +43,28 @@ test('when saving the answer fails, the box says so in an alert and the button w
         const before = await state();
         assert.ok(before, 'the consent box did not show');
         await s.press(await s.centreOf('.fixed.inset-0 button', 'I Agree & Continue'));
-        await s.sleep(500);
-        const st = await state();
+        let st;
+        for (let k = 0; k < 30; k++) {   // up to 3 s for the failed save to settle
+            st = await state();
+            if (st && st.calls === 1 && !st.disabled && st.alert) break;
+            await s.sleep(100);
+        }
         assert.equal(st.calls, 1, 'the click did not try to save');
         assert.deepEqual({ button: st.button, disabled: st.disabled }, { button: 'I Agree & Continue', disabled: false },
             'the button is not usable again');
         assert.ok(st.alertVisible && /could not be saved/.test(st.alert),
             `after a failed save the box shows no error message: ${JSON.stringify(st)}`);
+
+        // The visitor tries again and this time the save goes through: the box closes.
+        await s.press(await s.centreOf('.fixed.inset-0 button', 'I Agree & Continue'));
+        let after;
+        for (let k = 0; k < 30; k++) {
+            after = await state();
+            if (after === null) break;
+            await s.sleep(100);
+        }
+        assert.equal(after, null, `after a retry that saved, the box is still open: ${JSON.stringify(after)}`);
+        assert.equal(await s.ev('window.__updateCalls'), 2, 'the retry did not try to save');
     } finally {
         await s.close();
         fs.rmSync(out, { recursive: true, force: true });
