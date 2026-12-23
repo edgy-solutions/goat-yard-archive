@@ -548,10 +548,10 @@ function App() {
 
                     {/* Empty State */}
                     {!response && !loading && !error && (
-                        <div className="flex-1 flex flex-col items-center justify-center text-center opacity-60 mt-10">
+                        <div className="flex-1 flex flex-col items-center justify-center text-center mt-10">
                             <div className="text-4xl text-[#D7CCC8] mb-4">❦</div>
                             <h2 className="text-xl font-bold text-[#5D4037] mb-2 font-display italic">The Library is Open</h2>
-                            <p className="text-sm text-[#8D6E63] max-w-xs mx-auto mb-8 font-ui">
+                            <p className="text-sm text-[#81645A] max-w-xs mx-auto mb-8 font-ui">
                                 Ask Dr. Gill a question about scripture, theology, or the history of redemption.
                             </p>
 
@@ -567,11 +567,11 @@ function App() {
                                         className="bg-white border border-[#E5E0D8] p-6 rounded-xl text-[#5D4037] hover:bg-[#FAF9F5] hover:border-[#D7CCC8] hover:shadow-md transition-all text-left group h-full flex flex-col justify-between shadow-[0_2px_8px_-2px_rgba(0,0,0,0.05)]"
                                     >
                                         <div>
-                                            <span className="text-[10px] uppercase tracking-widest font-ui text-[#A1887F] mb-2 block">{item.label}</span>
+                                            <span className="text-[10px] uppercase tracking-widest font-ui text-[#866C63] mb-2 block">{item.label}</span>
                                             <span className="font-serif font-medium text-lg leading-snug block">{item.q}</span>
                                         </div>
                                         <div className="mt-4 flex justify-end">
-                                            <span className="text-[#D7CCC8] group-hover:text-[#8D6E63] transition-colors">→</span>
+                                            <span className="text-[#D7CCC8] group-hover:text-[#81645A] transition-colors">→</span>
                                         </div>
                                     </button>
                                 ))}
@@ -633,7 +633,8 @@ function App() {
 
                     {/* Loading State */}
                     {loading && (
-                        <div className="flex items-center justify-center py-10 space-x-3 text-[#8D6E63] animate-pulse">
+                        <div className="flex items-center justify-center py-10 space-x-3 text-[#81645A]">
+                            {/* No animate-pulse on the text: at its half-opacity trough small text cannot reach 4.5:1 in any colour.  The dots show it is working. */}
                             <div className="w-1.5 h-1.5 bg-[#8D6E63] rounded-full animate-bounce" style={{ animationDelay: '0s' }}></div>
                             <div className="w-1.5 h-1.5 bg-[#8D6E63] rounded-full animate-bounce" style={{ animationDelay: '0.1s' }}></div>
                             <div className="w-1.5 h-1.5 bg-[#8D6E63] rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></div>
@@ -650,7 +651,7 @@ function App() {
                                 without any anchor to the original query. */}
                             {lastSearchedQuery && (
                                 <div className="mb-3 pb-2 border-b border-[#E5E0D8]">
-                                    <div className="text-[10px] uppercase tracking-wider text-[#8D6E63] font-ui mb-0.5 font-bold">
+                                    <div className="text-[10px] uppercase tracking-wider text-[#81645A] font-ui mb-0.5 font-bold">
                                         You asked
                                     </div>
                                     <div className="text-base text-[#5D4037] font-serif italic leading-snug">
@@ -845,11 +846,11 @@ function App() {
                     {response && activeEvidence && (
                         <div className="evidence-pane-responsive">
                             <div className="evidence-pane-header">
-                                <h3 className="text-xs font-bold uppercase text-[#8D6E63] tracking-widest font-ui flex items-center gap-2">
+                                <h3 className="text-xs font-bold uppercase text-[#81645A] tracking-widest font-ui flex items-center gap-2">
                                     <span className="w-1.5 h-1.5 bg-[#8D6E63] rounded-full"></span>
                                     Primary Source Evidence
                                     {activeEvidence.citation && (
-                                        <span className="text-[#A1887F] font-normal normal-case tracking-normal ml-1 hidden sm:inline">
+                                        <span className="text-[#866C63] font-normal normal-case tracking-normal ml-1 hidden sm:inline">
                                             {activeEvidence.citation}
                                         </span>
                                     )}
@@ -898,7 +899,7 @@ function App() {
 
                                         return (
                                             <div className="mt-6 pt-4 border-t border-[#E5E0D8] text-xs">
-                                                <h4 className="font-bold text-[#8D6E63] uppercase mb-2 font-ui tracking-wider text-[10px]">Original Footnotes</h4>
+                                                <h4 className="font-bold text-[#81645A] uppercase mb-2 font-ui tracking-wider text-[10px]">Original Footnotes</h4>
                                                 <ul className="space-y-2 text-[#5D4037]/80">
                                                     {activeEvidence.footnotes.map((fn, idx) => {
                                                         const match = fn.match(/^\[(\d+)\]/);
@@ -932,7 +933,7 @@ function App() {
                     <div className="bg-[#FAF9F5] pb-6 px-4 md:px-6">
                         <div className="max-w-3xl mx-auto shadow-[0_20px_40px_-12px_rgba(0,0,0,0.15)] rounded-full bg-white border border-[#E5E0D8]/50 p-1.5 flex items-center transition-all hover:shadow-[0_25px_50px_-12px_rgba(0,0,0,0.2)] pointer-events-auto ring-1 ring-[#E5E0D8]/50">
                             <input
-                                className="flex-1 px-4 py-2 bg-transparent text-[#2C241B] placeholder-[#A1887F] focus:outline-none font-ui text-sm sm:text-base leading-relaxed"
+                                className="flex-1 px-4 py-2 bg-transparent text-[#2C241B] placeholder-[#866C63] focus:outline-none font-ui text-sm sm:text-base leading-relaxed"
                                 placeholder="Ask a question..."
                                 value={query}
                                 onChange={(e) => setQuery(e.target.value)}
@@ -949,7 +950,7 @@ function App() {
 
                         {/* Available Books - Discreet Bottom Label */}
                         <div className="text-center mt-3">
-                            <span className="text-[10px] text-[#A1887F] font-ui tracking-wide">
+                            <span className="text-[10px] text-[#866C63] font-ui tracking-wide">
                                 {availableBooks.length > 0 ? `Library Index: ${availableBooks.join(", ")}` : "Indexing Library..."}
                             </span>
                         </div>
@@ -999,7 +1000,7 @@ function App() {
                     {/* Active Page Overlay */}
                     {activeEvidence && (
                         <div className="absolute top-6 right-6 pointer-events-none z-10 text-right">
-                            <div className="text-[#8D6E63] text-sm font-ui tracking-wide uppercase bg-[#1A1410]/80 px-3 py-1 rounded-full backdrop-blur-sm border border-[#8D6E63]/30 shadow-sm text-white/90">
+                            <div className="text-sm font-ui tracking-wide uppercase bg-[#1A1410]/80 px-3 py-1 rounded-full backdrop-blur-sm border border-[#8D6E63]/30 shadow-sm text-white/90">
                                 Vol. {activeEvidence.vol} — Page {visiblePage || activeEvidence.page}
                             </div>
                         </div>
