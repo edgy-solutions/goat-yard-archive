@@ -25,7 +25,7 @@ commits and no rebase:
 | #32 Weaviate option 1 | 4aa0eb9 | clean |
 | #33 KJV Scripture marks | a450916 | clean |
 | #37 chart version 0.4.0 (carries #35, #36) | f267bde | clean |
-| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783, e83469d, a9b43cd, 62e2509, 5aa4b1d, f3b809c, b530b70, cab760f, 5e69003, f482ea4, 50192c6, 68b7b21 (docs), then c237f5e (F8 runs the handler, ruling 20261222e, with cold review BA), then d8195d9 (F9 to F15, the second read-through, with cold review BF), then dd5e0ec (F16 and F17, with cold review BI; merge 94d10fa) | clean |
+| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783, e83469d, a9b43cd, 62e2509, 5aa4b1d, f3b809c, b530b70, cab760f, 5e69003, f482ea4, 50192c6, 68b7b21 (docs), then c237f5e (F8 runs the handler, ruling 20261222e, with cold review BA), then d8195d9 (F9 to F15, the second read-through, with cold review BF), then dd5e0ec (F16 and F17, with cold review BI; merge 94d10fa), then 28e513b (F18, with cold review BK; merge f496b19) | clean |
 | #41 P0-4 read-only parity check against live | 077869c, then 6ebfe84, 0e77ac3, 6e1fac5, e33a362, d7c7dfd, c99ca99, f473f13, b3feaef (docs), then e76ce45 (fixed field list, ruling 20261222e), then cfa0c24 (cold review BB disposition) | clean |
 
 #15 and #4 were merged after the others, so their conflicts are resolved
@@ -113,8 +113,9 @@ Each check asserts the correct behaviour, so it fails while its fault is present
   - `frontend/test/answerPathFaultsBC.test.mjs`: 2 preconditions and F13-page pass; F12, F14 and F15 fail.
   - `charts/test_gyatest_parity.py`: 20/20. `tools/test_parity_test_live.py`: 38/38. R12 is resolved.
 - **After F16 and F17 (merge 94d10fa).** #40 adds two page checks to `frontend/test/answerPathFaultsBC.test.mjs`, with the disposition of cold review BI. The merge changes only that test file and two review documents. On this tree the page file gives rc 1: 7 preconditions and F13-page pass; F12, F14, F15, F16 (an italic run cut at a reference) and F17 (highlight boxes scaled by a fixed page size that most volumes do not have) fail. The F16 render-region digest and the F17 rebuild of `getOriginalDims` both hold on the stack's frontend source. Nothing else was rerun for this merge.
+- **After F18 (merge f496b19).** #40 adds one page check and two preconditions to `frontend/test/answerPathFaultsBC.test.mjs`, with the disposition of cold review BK. The merge changes only that test file and two review documents. On this tree the page file gives rc 1: 9 preconditions and F13-page pass; F12, F14, F15, F16, F17 and F18 (a page scan that fails to load stops the scroll to the citation) fail. The F18 preconditions hold on the stack's frontend source: the real `pagesBlockingScroll` is imported and its two controls pass, and the page component has one `<img>` with `onLoad={handleLoad}`. Nothing else was rerun for this merge.
 
-Still open on the stack: F1, F4, F5, F6, F7, F8, the three F3 reads, and F9 to F17.
+Still open on the stack: F1, F4, F5, F6, F7, F8, the three F3 reads, and F9 to F18.
 
 ## Does NOT show
 
