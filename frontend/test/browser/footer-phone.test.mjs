@@ -34,3 +34,20 @@ for (const size of [PHONE, DESKTOP]) {
         });
     }
 }
+
+// The fix turns pointer events back on for the footer's buttons only: the rest of the strip, between and around
+// them, must still let a touch through to the answer behind, as the bar around it always did.
+test('phone: the footer strip outside its buttons still lets a touch through', async () => {
+    const s = await openSite({ size: PHONE, api: { ...BOOKS } });
+    try {
+        const r = await s.ev(`(()=>{const f=[...document.querySelectorAll('footer')].find(f=>{const r=f.getBoundingClientRect();
+            return r.width>0&&r.height>0});if(!f)return null;const r=f.getBoundingClientRect();
+            return {x:r.left+3,y:r.top+r.height/2,buttons:f.querySelectorAll('button').length}})()`);
+        assert.ok(r, 'no footer is showing at phone width');
+        assert.equal(r.buttons, 3, 'the footer showing is not the one with Privacy, Terms and Write to us');
+        const inFooter = await s.ev(`(()=>{const e=document.elementFromPoint(${r.x},${r.y});return e?!!e.closest('footer'):'nothing there'})()`);
+        assert.equal(inFooter, false, 'a touch on the footer strip beside its buttons is caught by the footer');
+    } finally {
+        await s.close();
+    }
+});
