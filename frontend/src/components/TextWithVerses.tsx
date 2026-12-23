@@ -120,7 +120,7 @@ const VerseHover: React.FC<VerseHoverProps> = ({ reference, children }) => {
         retry: false
     });
 
-    const tooltipContent = isLoading ? "Loading..." : isError ? "Could not load this verse. Try again later." : (data?.text || "Verse text not found");
+    const tooltipContent = isLoading ? "Loading..." : (isError && !data?.text) ? "Could not load this verse. Try again later." : (data?.text || "Verse text not found");
 
     return (
         <SimpleTooltip content={tooltipContent}>

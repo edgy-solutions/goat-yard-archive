@@ -51,3 +51,42 @@ test('desktop: a verse that loads shows its text (control)', async () => {
     const text = await tooltipAfterHover(() => [200, { ref: 'ROMANS 1:4', text: 'Declared to be the Son of God with power.' }]);
     assert.match(text ?? '', /Declared to be the Son of God/, `the verse text is not shown: "${text}"`);
 });
+
+test('desktop: a verse that loaded keeps its text when a later background refetch fails', async () => {
+    // react-query refetches on window focus; when that refetch fails it keeps the verse it already had.
+    // The visitor must still see the verse, not "could not load" over text the page already holds.
+    let reply = () => [200, { ref: 'ROMANS 1:4', text: 'Declared to be the Son of God with power.' }];
+    const s = await openSite({ size: DESKTOP, api: withVerse((...a) => reply(...a)) });
+    try {
+        await askAndWait(s, 'the multitudes');
+        const hover = async () => {
+            const pos = await s.ev(`(()=>{for(const e of document.querySelectorAll('span.text-amber-700')){
+                if(!/Rom\\. i\\. 4/.test(e.textContent))continue;e.scrollIntoView({block:'center'});
+                const r=e.getBoundingClientRect();if(r.width&&r.height)return {x:r.left+r.width/2,y:r.top+r.height/2};}return null})()`);
+            assert.ok(pos, 'no "Rom. i. 4" reference to hover on the page');
+            await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
+            await s.sleep(100);
+            await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pos.x, y: pos.y });
+            let text = null;
+            for (let k = 0; k < 40 && (text === null || /Loading/.test(text)); k++) {
+                await s.sleep(100);
+                text = await s.ev(`(()=>{const t=document.querySelector('body > div.pointer-events-none');return t?t.textContent.trim():null})()`);
+            }
+            return text;
+        };
+        const first = await hover();
+        assert.match(first ?? '', /Declared to be the Son of God/, `the verse text is not shown at first: "${first}"`);
+        const verseCalls = () => s.apiCalls.filter((a) => a.path.startsWith('/api/verse/')).length;
+        const before = verseCalls();
+        reply = () => [500, { detail: 'Internal Server Error' }];
+        await s.ev(`window.dispatchEvent(new Event('visibilitychange'))`);   // what react-query hears when the tab regains focus
+        for (let k = 0; k < 30 && verseCalls() === before; k++) await s.sleep(100);
+        assert.ok(verseCalls() > before, 'the page did not refetch the verse on focus, so this test checks nothing');
+        await s.sleep(300);
+        const later = await hover();
+        assert.match(later ?? '', /Declared to be the Son of God/,
+            `after a failed background refetch the visitor no longer sees the verse the page already had: "${later}"`);
+    } finally {
+        await s.close();
+    }
+});
