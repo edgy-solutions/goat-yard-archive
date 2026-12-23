@@ -1,11 +1,11 @@
 // What a visitor saw: About, Contact, Privacy and Terms open in a box over the page, with the page dimmed around it.
 // Clicking (or, on a phone, tapping) the dimmed part did nothing; the only way out was the box's own Close button,
 // which on a long page may be scrolled out of sight inside the box.
-// These tests open each page as a visitor would, click or tap the dimmed part, and check the box has closed.  Three
-// more check what must not close it: a click on the box's own text, a mouse press that starts on the box's text and
+// These tests open each page as a visitor would, click or tap the dimmed part, and check the box has closed.  The
+// rest check what must not close it: a click on the box's own text, a mouse press that starts on the box's text and
 // is let go over the dimmed part (selecting text), the reverse, a keyboard Enter on a button in a box opened again
-// after a click on the dimmed part had closed it, and a click around the feedback form, which holds what the visitor
-// has typed (that form keeps its old behaviour, and this test guards it).
+// after a click on the dimmed part had closed it, the same after a right or middle click on the dimmed part, and a
+// click around the feedback form, which holds what the visitor has typed (that form keeps its old behaviour, and this test guards it).
 //   npx --no-install vite build --outDir <dist> && DIST=<dist> env -u TMPDIR unshare --user --map-current-user --net node --test --test-concurrency=1 test/browser/backdrop-close.test.mjs   (from frontend/)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -128,6 +128,30 @@ test('desktop: after a click on the dimmed page closed Contact, Enter on its "Su
         assert.equal(await isOpen(s, PAGE), true, 'Enter on "Submit Feedback" also closed Contact behind the form');
     } finally { await done(s); }
 });
+
+for (const [button, buttons] of [['right', 2], ['middle', 4]]) {
+    test(`desktop: after a ${button} click on the dimmed page around Contact, Enter on its "Submit Feedback" button does not close it`, async () => {
+        const s = await openSite({ size: DESKTOP, api: API() });
+        try {
+            await askAndWait(s, 'who is blessed');
+            await openFrom(s, 'nav button', 'Contact');
+            const p = await dimmed(s, PAGE);
+            assert.ok(p, 'Contact: found no dimmed point above the box to click');
+            await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y, button: 'none', buttons: 0 });
+            await s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button, buttons, clickCount: 1 });
+            await s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button, buttons: 0, clickCount: 1 });
+            await s.sleep(500);
+            assert.equal(await isOpen(s, PAGE), true, `a ${button} click on the dimmed page closed Contact`);
+            const focused = await s.ev(`(()=>{const b=[...document.querySelectorAll(${JSON.stringify(PAGE + ' button')})].find(e=>e.textContent.trim()==='Submit Feedback'&&e.getBoundingClientRect().width>0);if(!b)return false;b.focus();return document.activeElement===b})()`);
+            assert.ok(focused, 'could not put focus on Contact\'s "Submit Feedback"');
+            await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' });
+            await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+            await s.sleep(500);
+            assert.ok(await isOpen(s, FORM), 'Enter on "Submit Feedback" did not open the feedback form');
+            assert.equal(await isOpen(s, PAGE), true, `after a ${button} click on the dimmed page, Enter on "Submit Feedback" also closed Contact behind the form`);
+        } finally { await done(s); }
+    });
+}
 
 test('desktop: a click around the feedback form leaves it open with what was typed (guard: unchanged behaviour)', async () => {
     const s = await openSite({ size: DESKTOP, api: API() });
