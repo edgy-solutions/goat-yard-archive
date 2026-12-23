@@ -699,6 +699,22 @@ function App() {
                                             // here at least suppresses the raw bracket text from the UI even
                                             // when the ID won't resolve to a real chunk.
                                             const parts = line.split(/(\[[A-Za-z0-9_, -]+\])/g);
+                                            // The notes for prose part k are those of the passages its own citation
+                                            // names: the next citation tag on the line.  Notes are numbered from 1 on
+                                            // every page, so the merged list can hold two different notes "[1]", and
+                                            // the first of them is not the one this sentence quotes.  Only when the
+                                            // sentence has no citation that names a passage is the merged list used.
+                                            const notesFor = (k: number): string[] => {
+                                                for (let j = k + 1; j < parts.length; j++) {
+                                                    if (!/^\[[A-Za-z0-9_, -]+\]$/.test(parts[j])) continue;
+                                                    const ids = parts[j].replace(/^\[+|\]+$/g, '').split(',')
+                                                        .map(s => s.trim()).filter(Boolean).flatMap(expandSentenceIdRange);
+                                                    const cited = (response.evidence || []).filter(ev =>
+                                                        ev.sentence_data?.some(s => ids.includes(s.sentence_id)));
+                                                    return cited.length ? cited.flatMap(ev => ev.footnotes || []) : answerFootnotes;
+                                                }
+                                                return answerFootnotes;
+                                            };
                                             return (
                                                 <div key={i} className="mb-4">
                                                     {parts.map((part, partIdx) => {
@@ -762,11 +778,11 @@ function App() {
                                                         // superscript popups + click-to-scroll, matching the
                                                         // evidence pane. TextWithVerses also renders markdown
                                                         // (italics/bold) and Gill verse refs — a superset of what
-                                                        // ReactMarkdown did here. Footnotes are merged from the
-                                                        // answer's cited evidence chunks (answerFootnotes below).
+                                                        // ReactMarkdown did here. Footnotes are those of the
+                                                        // passage this sentence cites (notesFor above).
                                                         return (
                                                             <span key={partIdx}>
-                                                                <TextWithVerses text={stripSentenceIds(part)} renderMarkdown={true} footnotes={answerFootnotes} />
+                                                                <TextWithVerses text={stripSentenceIds(part)} renderMarkdown={true} footnotes={notesFor(partIdx)} />
                                                             </span>
                                                         );
                                                     })}
