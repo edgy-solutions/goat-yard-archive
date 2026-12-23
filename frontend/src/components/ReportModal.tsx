@@ -113,8 +113,9 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                     </div>
 
                     <div>
-                        <label className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">Your message (Optional)</label>
+                        <label htmlFor="report-message" className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">Your message (Optional)</label>
                         <textarea
+                            id="report-message"
                             className="w-full p-3 border border-[#BCAAA4] rounded bg-white text-[#3E2723] placeholder-[#A1887F] focus:outline-none focus:ring-2 focus:ring-[#8D6E63] focus:border-transparent font-serif shadow-inner resize-none h-24 text-sm"
                             placeholder="Tell us what happened, or what is on your mind..."
                             value={description}
