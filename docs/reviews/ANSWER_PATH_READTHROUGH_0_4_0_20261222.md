@@ -48,6 +48,11 @@ Added 2026-12-22T15:12Z (Tue Dec 22 09:12:04 CST 2026), after the release rehear
   - 3 PRECONDITION tests pass.
   - On this branch, 7 F tests fail. On the 0.4.0 stack, F2 and the F3 badge pass and 5 fail (F1, F5 and the three F3 reads).
 
+- A second, smaller pair holds the faults from the second read-through (sign-in, reader view, Hebrew and Greek):
+  - `backend/test_answer_path_faults_bc.py` (standalone; run it from the tree root under `unshare -rn`). 7 preconditions, 4 checks (F9, F10, F11, F13). On this branch all 4 fail, exit 1. Exit 2 when a precondition fails, the count moves, the backend imports make a socket or subprocess call, or anything raises.
+  - `frontend/test/answerPathFaultsBC.test.mjs` (`node --test`). 3 PRECONDITION tests pass; F12, F14 and F15 fail.
+  - They are kept apart from the first register on purpose: each check is a few plain lines that call the real code.
+
 **Shown to be able to pass** (each proof run on a scratch copy, never on the branch):
 - F5: a case-insensitive `_SID_IN_ANSWER_RE` in main.py makes both backend F5 checks pass. Widening App.tsx's two reasoning-panel regexes makes page F5 pass.
 - F1: split and match regexes that only split real sentence labels make F1 pass.
@@ -114,10 +119,60 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
   - frontend/src/visibleText.ts:39-42 `SEARCH_ERROR_SENTENCE.rate_limit` holds the same text, on purpose, for every 429.
 - **Test:** backend F8, by running the handler (ruling 20261222e; it replaced 19 rounds of reading main.py's source). The register imports `backend.main` offline, builds a fake signed-in request (request state `user_id`, a bearer header, `RateLimitExceeded` for 100/day) and an anonymous control, and sends each through the app's own exception layer, so starlette chooses the handler. It reads the bytes sent back. F8 passes when the signed-in text, as a reader sees it, has neither "ten inquiries" nor sign-in/sign-up. It exits 2 when main.py registers no 429 handler of its own, when the import fails, attempts a connection or starts a process, or when either answer is not a 429 with visible text.
 
+## Second read-through: sign-in, reader view, Hebrew and Greek (F9 to F15)
+
+A second helper, with no part in the code, read the three parts the first pass left out. It reported 9 findings. Lane A1 reread the code for each one. Lane A1 also counted the reference spellings across the 7,912 commentary pages, using spelling counts only. An implementer wrote the tests, and Lane A1 reran them. Each F check was turned green by a one-line mutant on a scratch copy, never on the branch.
+
+### F9. A signed-in visitor whose sign-in token fails verification is served as anonymous, without a word
+- **What a visitor sees:** the page still shows them signed in. They get the 10-a-day anonymous allowance and the "sign in" wording. Nothing tells them their sign-in was not honoured.
+- **Where:** main.py `auth_middleware` (lines 301-321). A bare `except: pass` covers an expired token, a bad signature and a failed key fetch alike.
+- **Test:** backend F9. A key pair is made at run time, and the key-set fetch is replaced by one that returns its public key. A valid token reaches a probe route as the user (precondition). An expired token must not reach it as anonymous. F9 passes on a 4xx refusal or on the user being recognised. A crash exits 2.
+- **Not tested:** a 5-second clock difference (`jwt.decode` has no leeway), and a lower-case or double-spaced `Bearer`. The page always sends exactly `Bearer <token>`.
+
+### F10. Every signed-in request fetches the sign-in key set again
+- **What a visitor sees:** every signed-in search first waits on a fetch to the sign-in provider. The fetch blocks inside the async middleware, so every other visitor's request waits too while the provider is slow.
+- **Where:** main.py builds a new `PyJWKClient` for each request, so its key cache is thrown away.
+- **Test:** backend F10 counts calls to the key-set fetch over three requests with one token. Today it is 3; F10 allows at most 1.
+
+### F11. A Hebrew word with one vowel point changed still passes as a verified Gill quote
+- **What a visitor sees:** a quote with the Verified badge whose Hebrew pointing differs from Gill's printed text.
+- **Where:** bot.py `_NON_WORD_RE = [^\w\s]` (line 97). Vowel points are combining marks, not word characters, so both sides turn them into spaces before comparing.
+- **Test:** backend F11 uses a made-up three-letter pointed string, written as code-point escapes; it is not a Hebrew word. Two controls run first: the identical quote verifies, and a changed letter is caught. F11 fails because a changed point gives no repair and no failure. No Hebrew or Greek is changed by code.
+- **Read, not a fault:** Greek stored decomposed (NFD) against a composed (NFC) quote is repaired back to the stored spelling.
+
+### F12. A reference joined to the next by a comma gives the next one's book number to the first
+- **What a visitor sees:** "Matt. v. 3, 2 Cor. iv. 6" is split into "Matt. v. 3, 2" and "Cor. iv. 6". The first hover adds verse 2, and the second shows 1 Corinthians, not 2 Corinthians. 14 such joins in Gill's text.
+- **Where:** frontend `TextWithVerses.tsx` `GILL_REF_REGEX`, its verse list `(?:[,\s]*[0-9]+)*`.
+- **Test:** page F12 rebuilds the regex from the source text and checks two such strings.
+
+### F13. Eight of Gill's book spellings are underlined, but their hover says "Verse text not found"
+- **What a visitor sees:** an underlined reference whose hover finds no verse. By count over Gill's text: "1 Chron."/"2 Chron." 631, "Esth." 82, "Levit." 70, "Hagg." 33, "Eccles." 18, "Nehem." 8, "Philem." 4.
+- **Where:** the page's book list accepts any lower-case ending on a known start. backend `bible_api.BOOK_MAP` (lines 121-134) is looked up exactly.
+- **Test:** backend F13 (each spelling maps to a book the map knows) plus a page precondition that each one IS underlined.
+
+### F14. "1 Kings" is never underlined
+- **What a visitor sees:** a plain reference among underlined ones. 577 "1 Kings"/"2 Kings" references in Gill's text. The backend already maps them; the page's book list has "Kgs", not "Kings".
+- **Test:** page F14.
+
+### F15. Titles of other works are underlined as Bible verses
+- **What a visitor sees:** an underlined citation of a Jewish or classical work, such as "Habbechira, c. 7", "Philocalia, c. 23", "Gentes, l. 1" or "Galba, c. 18" (about 95 in all). Its hover says "Verse text not found". A book start takes any lower-case ending: Hab+bechira, Phil+ocalia, Gen+tes, Gal+ba.
+- **Test:** page F15.
+
+### Read, not tested
+- **Italics broken at a reference (confirmed split, not seen).** The page splits text at each reference and renders each piece as its own Markdown. An italic run that holds a reference loses its pairing, so the visitor would see bare asterisks. Gill's text has at least 120 italic runs holding a reference to one of seven common books. There are no node packages offline, so no rendering test was written.
+- **Plausible, read only:**
+  - When the leaf image before the cited page fails to load, the viewer never scrolls to the citation; the image has no error handler (ScanGallery.tsx, App.tsx ~407-440).
+  - Highlight boxes are scaled by fixed page sizes: 3584x5400 for volume 1, 3360x5400 for the rest (App.tsx ~455). A volume scanned at another size would draw the box off the quoted lines.
+  - The three loaded fonts probably lack Hebrew and Greek, and the answer text sets no `lang` or `dir`. Punctuation beside a Hebrew word may show on the wrong side.
+
 ## Seen but not tested (internal, nothing a visitor sees)
 - main.py never reads the bot's `structured_violations`, `payload` or `meta`.
 - When the answer deadline is hit, the answer is counted as fine.
 - gill_search.py ~393-397 swallows a `json.loads` failure without a word.
+- `auth.get_current_user_id` repeats the middleware's token check and is not used by it.
+- The rate-limit key trusts the `cf-connecting-ip` and `x-forwarded-for` headers as sent. Whether a visitor can set them depends on what stands in front of the API; that was not read.
+- Each underlined reference fetches its verse as soon as it renders, not on hover.
+- Importing `backend.bible_api` tries to download the verse index when no local copy is present.
 
 ## What this does NOT do
 - **No fault is fixed here.** Fixes go in 0.4.0 drafts, each one turning its checks green.
@@ -156,4 +211,4 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
 - **A green F2 is not by itself proof of a fix; nor is a green F8.** Every cold review of the source-reading F8 found a shape that turned it green without fixing what a visitor sees, which is why F8 now runs the handler (ruling 20261222e). F2 still reads main.py's source and runs only its failure block, not the route. A fix is accepted on its green checks AND a cold review of the fix itself.
 - **Two page-side false fails are known.** A docstring or log string in bot.py that holds "Verification Failed", or a `#` comment inside `CITATION_CHECK_FAILED`'s parentheses that quotes a word, fails page F2 on a correct tree. The backend half reads by ast and is not affected.
 - **F6's reach and F7's status are open questions**, as above.
-- **Coverage is partial.** It covers what one read-through and eight repros reached. It is not a proof that nothing else is wrong. The sign-in flow, the reader view and the Hebrew and Greek rendering were not read.
+- **Coverage is partial.** It covers what one read-through and eight repros reached. It is not a proof that nothing else is wrong. The second read-through covered the sign-in flow, the reader view and Hebrew and Greek, by reading code and running functions. Nothing was viewed in a browser.
