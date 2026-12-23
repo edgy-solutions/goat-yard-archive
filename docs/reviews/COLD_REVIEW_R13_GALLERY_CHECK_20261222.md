@@ -43,10 +43,33 @@ exactly the gallery test (9/10). A control must pass 10/10.
 were missed: both default-value forms, `in`, `hasOwnProperty`, `Reflect.get`, the variable key and
 `Object.entries`. It also failed the `let scan = {}` control (9/10).
 
+## Cold review BW of the follow-up (4567da8)
+
+Cold reviewer BW read 4567da8 without having seen it written. BW ran the test on a copy (10/10, and 10/10 with the
+#51 gallery) and ran the regex over the prepared gallery text for many added lines. BW first read how the test
+prepares that text: `code()` removes `/* */` blocks and lines that are wholly a `//` comment, and nothing else.
+
+| # | Rating | Finding | Disposition |
+|---|---|---|---|
+| BW-1 | NIT, confirmed | Misses, all unlikely: a prop written `scan = {x}` with spaces, which prettier would close up; a key built from pieces, a template or a Unicode escape; a key found by a prefix (`startsWith('sc')`); and `Object.values` or a rest spread followed by use by position. | Left. The comment now names the spaced prop and the prefix along with the pieces. |
+| BW-2 | IMPORTANT by likelihood, confirmed (real test, 9/10) | False alarm: a comment after code on the same line, such as `x; // x.scan is not read`, fails the check, because `code()` keeps it. | Left in the regex, and now stated in the comment. Removing trailing `//` comments would also cut code after a `//` inside a string, such as an address, and that would let a read through. A false alarm is the safe direction. |
+| BW-3 | NIT to IMPORTANT, confirmed | More false alarms, all failing closed: a local `{ scan }` shorthand or `import { scan }`; any string that is exactly `scan` (`aria-label="scan"`, `"scan"` in visitor text); `.scan` in a string, selector or regex. | Left, and now all stated in the comment. The failing message points to the comment. |
+| BW-4 | NIT | The comment under-reported the false alarms (BW-2, BW-3). | Fixed: the comment lists them. Comment and failing message only; the regex is unchanged. |
+| BW-5 | NIT | Nothing in the repository guards the regex itself. The 20-case mutant script is kept with Lane A1's records. | Left. Ruling 20261222h asked for a mutant, and the run is recorded above. |
+| BW-6 | NIT, plausible, predates this change | A `/*` inside a string (such as `'img/*'`) makes `code()` remove text up to the next `*/`. | Left. It is outside this change. |
+
+What held, per BW: every form named in the comment is caught, along with `f().scan`, a line break before `.scan`,
+`x["scan"]`, `` x[`scan`] ``, a destructure over several lines, `({ scan })` parameters, `case 'scan'` and JSX
+`{scan}`. The wording #51 adds, `let scan = ...`, `const [scan, setScan]`, `f(a, scan)`, `x.scanner`, `x.scan_url`
+and class names such as `scan-line` all pass. The regex parses under node's type stripping.
+
+After BW: the test passes 10/10, and the 20-case mutant run is again 20 of 20 right.
+
 ## Does NOT solve
 
-- A key built from pieces (`'sc' + 'an'`, a template with a substitution) is not caught. The check reads text,
-  not code. A test that parses the file could catch it, but that would be a larger change than this ruling asks.
-- Visitor text with a comma or full stop right before "scan" fails the check (BV-10, above). Whoever writes such
-  wording must reword it or change the check.
-- The follow-up itself has not been cold reviewed yet. Review BW is asked for and will be recorded here.
+- A key built from pieces (`'sc' + 'an'`, a template with a substitution), a key found by a prefix, and a prop written
+  `scan = {...}` with spaces are not caught. The check reads text, not code. A test that parses the file could catch
+  them, but that would be a larger change than this ruling asks for.
+- Some code and text that does not read the field fails the check (BV-10, BW-2, BW-3). Whoever writes it must reword it
+  or change the check. The comment above the regex lists these cases.
+- The comment and message change made after BW is not reviewed. The regex is the one BW reviewed.

@@ -174,10 +174,15 @@ function test_the_gallery_draws_and_scrolls_from_page_boxes_only(): void {
     // Caught: x.scan and x?.scan; the key as a whole string literal, so
     // x['scan'], 'scan' in x, hasOwnProperty('scan'), Reflect.get(x, 'scan')
     // and a key held in a variable set from 'scan'; { scan }, { scan: y } and
-    // { scan = d }; and a scan={...} prop. Not caught: a key built from pieces.
-    // Fails closed on page text with a comma or full stop right before "scan".
+    // { scan = d }; and a scan={...} prop written with no spaces.
+    // Not caught: a key built from pieces or found by a prefix, and a prop
+    // written scan = {...} with spaces. Fails closed (a false alarm, never a
+    // miss) on: any string that is exactly scan; ".scan" anywhere; "scan"
+    // after a comma or { and before , } : or =, which includes a local { scan };
+    // and a comment after code on the same line (code() drops only lines that
+    // are wholly comment).
     const readsScan = /\.\s*scan\b|['"`]scan['"`]|[{,]\s*scan\s*[,}:=]|\sscan=\{/;
-    ok(!readsScan.test(g), 'the gallery does not read the raw scan field');
+    ok(!readsScan.test(g), 'the gallery does not read the raw scan field (for a false alarm, see the comment above readsScan)');
 }
 
 function test_the_threshold_has_exactly_one_home(): void {
