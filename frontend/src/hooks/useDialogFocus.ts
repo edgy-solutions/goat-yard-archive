@@ -36,11 +36,15 @@ export function useDialogFocus<T extends HTMLElement>(open: boolean, contentKey?
             const active = document.activeElement;
             if (items.length === 0) { e.preventDefault(); box.focus(); return; }
             const first = items[0], last = items[items.length - 1];
-            if (!(active instanceof Node) || !box.contains(active)) {
+            const at = active instanceof HTMLElement ? items.indexOf(active) : -1;
+            // Focus not on one of the box's controls (on the page behind after a click on the backdrop, on the box
+            // itself, or on a control just disabled, such as Send while a report is sending) goes to the first one, or
+            // the last with Shift.
+            if (at < 0) {
                 e.preventDefault(); (e.shiftKey ? last : first).focus();
-            } else if (e.shiftKey && (active === first || active === box)) {
+            } else if (e.shiftKey && at === 0) {
                 e.preventDefault(); last.focus();
-            } else if (!e.shiftKey && active === last) {
+            } else if (!e.shiftKey && at === items.length - 1) {
                 e.preventDefault(); first.focus();
             }
         };
