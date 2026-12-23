@@ -37,6 +37,7 @@ const CHROME = process.env.CHROME || '/usr/bin/google-chrome';
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 const PHONE = { width: 390, height: 844, mobile: true };
 const DESKTOP = { width: 1366, height: 900, mobile: false };
+const SIDEWAYS = { width: 568, height: 320, mobile: true };   // a small phone held sideways
 
 async function openPage({ size, query = '' }) {
     if (!fs.existsSync(CHROME)) throw new Error(`no Chrome at ${CHROME}: set CHROME`);
@@ -296,6 +297,28 @@ for (const [name, size] of [['desktop 1366x900', DESKTOP], ['phone 390x844', PHO
             const after = await waitFor(s, (x) => !x.boxText);
             assert.equal(after.calls, 1, `signOut was called ${after.calls} times, expected 1`);
             assert.equal(after.boxText, false, 'the box did not close after Enter');
+        });
+    });
+}
+
+// The box is taller than a phone held sideways.  The overlay itself does not scroll, so unless the box does, the
+// buttons below the fold cannot be reached at all.  scrollIntoView moves only boxes that can scroll, like a visitor's
+// swipe; if nothing can scroll the button stays off the screen.
+for (const label of ['I Agree & Continue', 'Sign out']) {
+    test(`phone held sideways 568x320: the box scrolls so "${label}" can be reached and pressed`, async () => {
+        await withPage(SIDEWAYS, '', async (s) => {
+            await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.ev(`[...document.querySelectorAll('.fixed.inset-0 button')].find(b=>b.textContent.trim()===${JSON.stringify(label)})?.scrollIntoView({block:'center'})`);
+            await s.sleep(200);
+            const st = await s.ev(BOX);
+            const b = st.buttons.find((x) => x.text === label);
+            assert.ok(b, `no "${label}" button: ${JSON.stringify(st.buttons.map((x) => x.text))}`);
+            assert.ok(b.inside, `"${label}" cannot be brought onto a 568x320 screen: ${JSON.stringify(b)}`);
+            await s.press(b);
+            const after = await waitFor(s, (x) => !x.boxText);
+            assert.equal(after.boxText, false, `the box did not close after pressing "${label}"`);
+            if (label === 'Sign out') assert.equal(after.calls, 1, `signOut was called ${after.calls} times, expected 1`);
+            else assert.equal(after.updates, 1, `user.update was called ${after.updates} times, expected 1`);
         });
     });
 }

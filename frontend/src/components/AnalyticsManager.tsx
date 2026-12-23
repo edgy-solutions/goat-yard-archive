@@ -107,7 +107,8 @@ export default function AnalyticsManager() {
     // Force Consent Modal
     return (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-300">
-            <div className="bg-[#FDFBF7] border border-[#8D6E63] rounded-lg shadow-2xl max-w-lg w-full p-6 text-center">
+            {/* max-h-full + overflow-y-auto: on a short screen (a phone held sideways) the box scrolls, so both buttons can be reached. */}
+            <div className="bg-[#FDFBF7] border border-[#8D6E63] rounded-lg shadow-2xl max-w-lg w-full max-h-full overflow-y-auto p-6 text-center">
                 <h2 className="text-xl font-bold text-[#3E2723] mb-4 uppercase tracking-wide font-serif">
                     Update to Legal Terms
                 </h2>
