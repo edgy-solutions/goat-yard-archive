@@ -19,7 +19,7 @@ import logging
 import re
 from pathlib import Path
 from typing import List, Dict, Any, Tuple, Optional
-import nltk
+from sentence_splitter import ABBREVIATIONS, load_tokenizer, split_sentences
 from rapidfuzz import fuzz, process as fuzz_process
 import requests
 import weaviate
@@ -60,19 +60,13 @@ logging.basicConfig(
     ]
 )
 
-# Download NLTK data if not present
-try:
-    nltk.data.find('tokenizers/punkt')
-except LookupError:
-    logging.info("Downloading NLTK punkt tokenizer...")
-    nltk.download('punkt', quiet=True)
-
 
 class GillIngestionEngine:
     """Orchestrates the ingestion of Gill Commentary into Weaviate."""
     
     def __init__(self, weaviate_host: str = "localhost", weaviate_port: int = 80, ollama_url: str = "http://localhost:11434/api/embeddings", ollama_model: str = "qwen3-embedding"):
         """Initialize the ingestion engine."""
+        load_tokenizer()  # a missing or wrong punkt_tab stops here, before any connection to Weaviate
         # Connect to Weaviate with env var support
         weaviate_url = os.getenv("WEAVIATE_URL")
         weaviate_api_key = os.getenv("WEAVIATE_API_KEY")
@@ -352,23 +346,8 @@ class GillIngestionEngine:
         
         # Configure Tokenizer with Custom Abbreviations
         # We load the default English tokenizer
-        try:
-            tokenizer = nltk.data.load('tokenizers/punkt/english.pickle')
-            # Add common biblical & theological abbreviations
-            abbrevs = {
-                'gen', 'exod', 'lev', 'num', 'deut', 'josh', 'judg', 'ruth', 'sam', 'kgs', 'chron', 'ezra', 'neh', 'esth', 'job', 'ps', 'prov', 'eccl', 'cant', 'isa', 'jer', 'lam', 'ezek', 'dan', 'hos', 'joel', 'amos', 'obad', 'jon', 'mic', 'nah', 'hab', 'zeph', 'hag', 'zech', 'mal',
-                'matt', 'rom', 'cor', 'gal', 'eph', 'phil', 'col', 'thess', 'tim', 'titus', 'phlm', 'heb', 'jas', 'pet', 'john', 'jude', 'rev',
-                'ver', 'vol', 'chap', 'sect', 'bk', 'lib', 'cap', 'ibid', 'id', 'vid', 'viz', 'sc', 'eq', 'cf', 'vs', 'mss', 'obj',
-                # Roman Numerals (Common in Gill for Chapters)
-                'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii', 'xviii', 'xix', 'xx',
-                'xxi', 'xxii', 'xxiii', 'xxiv', 'xxv', 'xxvi', 'xxvii', 'xxviii', 'xxix', 'xxx', 'xxxi', 'xxxii', 'xxxiii', 'xxxiv', 'xxxv', 
-                'xxxvi', 'xxxvii', 'xxxviii', 'xxxix', 'xl', 'xli', 'xlii', 'xliii', 'xliv', 'xlv', 'xlvi', 'xlvii', 'xlviii', 'xlix', 'l'
-            }
-            tokenizer._params.abbrev_types.update(abbrevs)
-            raw_sentences = tokenizer.tokenize(full_text)
-        except Exception as e:
-            logging.warning(f"Failed to configure custom tokenizer: {e}. Falling back to default.")
-            raw_sentences = nltk.sent_tokenize(full_text)
+        abbrevs = ABBREVIATIONS
+        raw_sentences = split_sentences(full_text)
 
         # Heuristic Post-Processing: Merge sentences starting with lowercase
         merged_sentences = []
