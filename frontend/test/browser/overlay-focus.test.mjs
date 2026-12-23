@@ -42,14 +42,14 @@ const onOpener = (s, text) => s.ev(`document.activeElement&&document.activeEleme
 const closer = (s, overlay, label) => s.ev(`(()=>{const o=document.querySelector(${JSON.stringify(overlay)});const e=o&&[...o.querySelectorAll('button')].find(b=>(b.textContent.trim()===${JSON.stringify(label)}||b.title===${JSON.stringify(label)})&&b.getBoundingClientRect().width>0);
   if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
 
-/** The keyboard stops in overlay `sel`, in order: its visible controls.  (The feedback form's type choices are radios
- *  hidden with CSS, which a keyboard cannot reach at all; that is older than this fix and not counted here.) */
+/** The keyboard controls in overlay `sel`, in order. */
 const STOP_LIST = (sel) => `[...document.querySelector(${JSON.stringify(sel)}).querySelectorAll('a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(e=>e.getClientRects().length>0)`;
-const STOPS = (sel) => `${STOP_LIST(sel)}.length`;
+/** How many places in `sel` a keyboard can stop: a radio group counts once (Tab enters a group once, arrows move in it). */
+const STOPS = (sel) => `new Set(${STOP_LIST(sel)}.map(e=>e.type==='radio'&&e.name?'radio:'+e.name:e)).size`;
 /** Which stop of `sel` has focus, counted from 1 (0: none of them), and how many there are. */
 const STOP_AT = (sel) => `(()=>{const l=${STOP_LIST(sel)};return {at:l.indexOf(document.activeElement)+1,n:l.length}})()`;
-/** A name for the focused stop that is the same on every visit. */
-const STOP_NOW = `(()=>{const a=document.activeElement;
+/** A name for the focused stop that is the same on every visit (a radio group by its name). */
+const STOP_NOW = `(()=>{const a=document.activeElement;if(a.type==='radio'&&a.name)return 'radio:'+a.name;
   if(!a.dataset.tabStop)a.dataset.tabStop=String(document.querySelectorAll('[data-tab-stop]').length+1);return a.dataset.tabStop})()`;
 
 /** Focus is inside `sel` now and after each of 25 Tabs and 5 Shift+Tabs, and the Tabs go round every stop in it. */
