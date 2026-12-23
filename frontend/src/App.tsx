@@ -117,6 +117,17 @@ function extractCitedSids(answer: string): Set<string> {
 // worker/feedback.js LIMITS.passage; longer would be refused, losing the message.
 const MAX_PASSAGE = 300;
 
+// worker/feedback.js LIMITS.query, counted as the worker counts (UTF-16 units).  The search box takes a question
+// of any length, but a report carrying more than this was refused whole, and the visitor's message was lost with it.
+// A longer question goes cut, ending in "…" so whoever reads the report sees it was cut; a cut never splits a pair.
+const MAX_QUERY = 1000;
+function questionForReport(q: string): string {
+    if (q.length <= MAX_QUERY) return q;
+    let cut = q.slice(0, MAX_QUERY - 1);
+    if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+    return cut + '…';
+}
+
 // The page address sent with a message: origin and path, plus the `view` parameter if present.  Every other
 // parameter and the fragment stay behind (the server drops them too), so no sign-in or tracking value is sent.
 function siteAddress(): string {
@@ -160,7 +171,7 @@ function App() {
     const handleReportOpen = (from?: ReportContextKind) => {
         const kind: ReportContextKind = from ?? (error ? 'after_failure' : response ? 'answer' : 'before_search');
         setReportContext({
-            query: kind === 'before_search' ? '' : lastSearchedQuery,
+            query: kind === 'before_search' ? '' : questionForReport(lastSearchedQuery),
             evidenceIds: kind === 'answer' ? (response?.evidence.map(e => e.chunk_id) || []) : [],
             kind,
             traceId: kind === 'answer' ? currentTraceId : null,
