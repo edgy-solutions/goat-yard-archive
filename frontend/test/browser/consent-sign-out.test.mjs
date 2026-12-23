@@ -46,6 +46,7 @@ async function openPage({ size, query = '' }) {
         { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
     let buf = '', id = 0;
     const pend = new Map(), handlers = [], errors = [];
+    let closing = false;   // set by close(): a request still paused when Chrome shuts down cannot be answered
     ch.stdio[4].on('data', (d) => {
         buf += d; let i;
         while ((i = buf.indexOf('\0')) >= 0) {
@@ -69,14 +70,19 @@ async function openPage({ size, query = '' }) {
         if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
         if (m.method !== 'Fetch.requestPaused') return;
         const { requestId, request } = m.params;
-        const u = new URL(request.url);
-        if (u.origin !== SITE) return send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
-        let file = path.join(out, decodeURIComponent(u.pathname));
-        if (!file.startsWith(out) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(out, 'index.html');
-        return send('Fetch.fulfillRequest', {
-            requestId, responseCode: 200, body: fs.readFileSync(file).toString('base64'),
-            responseHeaders: [{ name: 'Content-Type', value: TYPES[path.extname(file)] || 'application/octet-stream' }],
-        });
+        try {
+            const u = new URL(request.url);
+            if (u.origin !== SITE) { await send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }); return; }
+            let file = path.join(out, decodeURIComponent(u.pathname));
+            if (!file.startsWith(out) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(out, 'index.html');
+            await send('Fetch.fulfillRequest', {
+                requestId, responseCode: 200, body: fs.readFileSync(file).toString('base64'),
+                responseHeaders: [{ name: 'Content-Type', value: TYPES[path.extname(file)] || 'application/octet-stream' }],
+            });
+        } catch (e) {
+            // Before close() this is a real fault and fails the test through `errors`; after it, Chrome is going away.
+            if (!closing) errors.push(`serving ${request.url}: ${e.message}`);
+        }
     });
     await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     await send('Page.enable');
@@ -109,6 +115,7 @@ async function openPage({ size, query = '' }) {
         await sleep(150);
     };
     const close = async () => {
+        closing = true;
         try { await raw('Browser.close'); } catch { /* already gone */ }
         await new Promise((r) => { if (ch.exitCode !== null) r(); else { ch.once('exit', r); setTimeout(r, 3000); } });
         fs.rmSync(work, { recursive: true, force: true });
@@ -124,7 +131,7 @@ const BOX = `(()=>{const h=[...document.querySelectorAll('h2')].filter(e=>e.text
       inside:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight}}):[];
   const a=m?m.querySelector('[role=alert]'):null;
   return {headings:h.length,boxText:document.body.textContent.includes('Update to Legal Terms'),buttons:bs,
-    alert:a?a.textContent.trim():null,calls:window.__signOutCalls||0,ph:window.__ph||[]}})()`;
+    alert:a?a.textContent.trim():null,calls:window.__signOutCalls||0,updates:window.__updateCalls||0,ph:window.__ph||[]}})()`;
 
 async function withPage(size, query, fn) {
     let s;
@@ -169,7 +176,23 @@ for (const [name, size] of [['desktop 1366x900', DESKTOP], ['phone 390x844', PHO
             assert.equal(after.boxText, false, 'the box is still there after signing out');
             assert.equal(after.ph.filter((c) => c === 'opt_in' || c === 'identify').length, 0, `tracking was switched on: ${JSON.stringify(after.ph)}`);
             await s.sleep(500);
-            assert.equal((await s.ev(BOX)).boxText, false, 'the box came back');
+            const later = await s.ev(BOX);
+            assert.equal(later.boxText, false, 'the box came back');
+            assert.equal(later.updates, 0, `signing out recorded consent: user.update was called ${later.updates} times`);
+        });
+    });
+
+    test(`${name}: after signing out, signing in again without consent shows the box with both buttons working`, async () => {
+        await withPage(size, '', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            await waitFor(s, (x) => !x.boxText);
+            await s.ev('window.__signBackIn()');
+            const again = await waitFor(s, (x) => x.headings > 0 && x.buttons.length === 2 && x.buttons.every((b) => !b.disabled));
+            assert.equal(again.headings, 1, 'the box did not show again for a visitor signed in without consent');
+            assert.deepEqual(again.buttons.map((b) => b.text), ['I Agree & Continue', 'Sign out'], `the buttons are stuck: ${JSON.stringify(again.buttons.map((b) => b.text))}`);
+            assert.deepEqual(again.buttons.map((b) => b.disabled), [false, false], 'a button is still disabled after signing in again');
+            assert.equal(again.alert, null, 'an old alert is still showing');
         });
     });
 

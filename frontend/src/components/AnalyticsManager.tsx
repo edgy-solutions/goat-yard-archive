@@ -50,8 +50,11 @@ export default function AnalyticsManager() {
 
         // 3. ANONYMOUS STRATEGY (The "Visitor")
         else if (!isSignedIn) {
-            // Signed out (for instance from the consent box): the box has no one to ask.
+            // Signed out (for instance from the consent box): the box has no one to ask.  Reset the sign-out state
+            // too, so a visitor who signs in again without consent gets a box whose buttons work.
             setShowConsentModal(false);
+            setSigningOut(false);
+            setSignOutFailed(false);
             // Ensure we are NOT tracking anonymous users (as per your compromise)
             if (posthog.has_opted_in_capturing()) {
                 posthog.opt_out_capturing();

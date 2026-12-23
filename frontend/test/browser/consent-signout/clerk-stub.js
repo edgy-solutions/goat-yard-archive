@@ -1,17 +1,20 @@
 // Stand-in for @clerk/clerk-react: a signed-in user with no recorded consent.  signOut() counts its calls in
 // window.__signOutCalls.  With ?fail=1 in the page URL (read into window.__signOutFails) the first call rejects;
 // otherwise it resolves and every useUser() caller is handed { user: null, isSignedIn: false, isLoaded: true }.
+// user.update() (how the box records consent) counts its calls in window.__updateCalls.  window.__signBackIn() signs
+// the same no-consent user in again, as a visitor who signs in again without reloading the page.
 import { useSyncExternalStore } from 'react';
 
 window.__signOutFails = new URLSearchParams(location.search).get('fail') === '1';
 const listeners = new Set();
 const signedIn = {
-    user: { id: 'user_test', unsafeMetadata: {}, publicMetadata: {}, primaryEmailAddress: { emailAddress: 'a@b.test' }, update: () => Promise.resolve() },
+    user: { id: 'user_test', unsafeMetadata: {}, publicMetadata: {}, primaryEmailAddress: { emailAddress: 'a@b.test' }, update: () => { window.__updateCalls = (window.__updateCalls || 0) + 1; return Promise.resolve(); } },
     isSignedIn: true, isLoaded: true,
 };
 const signedOut = { user: null, isSignedIn: false, isLoaded: true };
 let current = signedIn;
 const subscribe = (f) => { listeners.add(f); return () => listeners.delete(f); };
+window.__signBackIn = () => { current = { ...signedIn }; listeners.forEach((f) => f()); };
 
 export const useUser = () => useSyncExternalStore(subscribe, () => current);
 export const useClerk = () => ({
