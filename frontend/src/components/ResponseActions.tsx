@@ -35,8 +35,8 @@ const ResponseActions: React.FC<ResponseActionsProps> = ({ responseId, traceId, 
     };
 
     return (
-        <div className="flex gap-3 text-xs text-[#8D6E63] items-center">
-            <span className="opacity-60 uppercase tracking-widest text-[10px]">Feedback:</span>
+        <div className="flex gap-3 text-xs text-[#81645A] items-center">
+            <span className="uppercase tracking-widest text-[10px]">Feedback:</span>
             <button
                 onClick={handlePositive}
                 className="hover:text-green-700 hover:bg-green-50 px-2 py-1 rounded transition-colors flex items-center gap-1 border border-transparent hover:border-green-200"
