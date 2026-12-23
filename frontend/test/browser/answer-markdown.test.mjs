@@ -18,7 +18,9 @@ const PARAS = [
 const SENTENCES = [
     { sentence_id: sid(1), text: 'The first sentence, with *slanted words and Rom. i. 4 inside them* in the middle.' },
     { sentence_id: sid(2), text: 'The second sentence, with **heavy words[^1] around a mark** in it.' },
-    { sentence_id: sid(3), text: 'The third sentence.' },
+    // Text that merely looks like the links used inside TextWithVerses must not break the passage.  (In the answer
+    // App.tsx takes every [word] for a citation group first, so this can only be tried in the passage.)
+    { sentence_id: sid(3), text: 'The third sentence, with odd [here](#gill-verse:%E0%A4%A) and [there](#gill-footnote:x) links.' },
     { sentence_id: sid(4), text: 'The fourth sentence.' },
 ];
 const answer = () => ({
@@ -69,6 +71,8 @@ test('the evidence pane shows no raw asterisks around a reference or a footnote 
             assert.ok(line, `the passage sentence "${phrase}…" is not on the page`);
             assert.ok(!line.includes('*'), `the passage shows raw asterisks: ${JSON.stringify(line.slice(0, 90))}`);
         }
+        const odd = await lineOf(s, 'The third sentence');
+        assert.ok(odd && odd.includes('here') && odd.includes('there') && odd.includes('links.'), `the passage with odd links reads ${JSON.stringify(odd)}`);
         assert.ok(await s.ev(`[...document.querySelectorAll('#evidence-scroll-container .cursor-help')].some(e=>e.textContent.includes('Rom. i. 4'))`),
             '"Rom. i. 4" in the passage is no longer a verse reference');
         // Redraws (the search finishing, the citation click) must not remount the verse popups: each verse is

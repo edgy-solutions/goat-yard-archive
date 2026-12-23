@@ -177,11 +177,16 @@ const MarkdownFootnote: React.FC<{ fnIndex: number }> = ({ fnIndex }) => (
 const MARKDOWN_COMPONENTS: Components = {
     p: ({ node, ...props }) => <span {...props} />,
     a: ({ node, href, children, ...props }) => {
+        // A link that only looks like ours (text that happens to contain one) falls through to a plain link,
+        // never to an error that would blank the answer.
         if (href?.startsWith(VERSE_HREF)) {
-            return <VerseHover reference={decodeURIComponent(href.slice(VERSE_HREF.length))}>{children}</VerseHover>;
+            let reference: string | null = null;
+            try { reference = decodeURIComponent(href.slice(VERSE_HREF.length)); } catch { reference = null; }
+            if (reference) return <VerseHover reference={reference}>{children}</VerseHover>;
         }
         if (href?.startsWith(FOOTNOTE_HREF)) {
-            return <MarkdownFootnote fnIndex={parseInt(href.slice(FOOTNOTE_HREF.length), 10)} />;
+            const fnIndex = Number(href.slice(FOOTNOTE_HREF.length));
+            if (Number.isInteger(fnIndex) && fnIndex > 0) return <MarkdownFootnote fnIndex={fnIndex} />;
         }
         return <a href={href} {...props}>{children}</a>;
     },
