@@ -755,7 +755,9 @@ function App() {
                                                                     </span>
                                                                 );
                                                             }
-                                                            return null;
+                                                            // A group that resolves to nothing falls through to the prose below. Ids in it
+                                                            // (GENESIS_1_End_S00) are removed there by stripSentenceIds, which owns the rule;
+                                                            // other bracketed words, such as "[in spirit]" or "[sic]", are the answer's own.
                                                         }
                                                         // Render prose via TextWithVerses (not raw ReactMarkdown)
                                                         // so `[^N]` footnote markers in quoted Gill text become
