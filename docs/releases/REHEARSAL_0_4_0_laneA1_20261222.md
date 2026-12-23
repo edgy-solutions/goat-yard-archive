@@ -25,8 +25,15 @@ commits and no rebase:
 | #32 Weaviate option 1 | 4aa0eb9 | clean |
 | #33 KJV Scripture marks | a450916 | clean |
 | #37 chart version 0.4.0 (carries #35, #36) | f267bde | clean |
-| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783, e83469d, a9b43cd, 62e2509, 5aa4b1d, f3b809c, b530b70, cab760f, 5e69003, f482ea4, 50192c6, 68b7b21 (docs), then c237f5e (F8 runs the handler, ruling 20261222e, with cold review BA), then d8195d9 (F9 to F15, the second read-through, with cold review BF), then dd5e0ec (F16 and F17, with cold review BI; merge 94d10fa), then 28e513b (F18, with cold review BK; merge f496b19) | clean |
+| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783, e83469d, a9b43cd, 62e2509, 5aa4b1d, f3b809c, b530b70, cab760f, 5e69003, f482ea4, 50192c6, 68b7b21 (docs), then c237f5e (F8 runs the handler, ruling 20261222e, with cold review BA), then d8195d9 (F9 to F15, the second read-through, with cold review BF), then dd5e0ec (F16 and F17, with cold review BI; merge 94d10fa), then 28e513b (F18, with cold review BK; merge f496b19), then 13379ca (read-through: the glued-number reference fault, docs only; merge de9f998) | clean |
 | #41 P0-4 read-only parity check against live | 077869c, then 6ebfe84, 0e77ac3, 6e1fac5, e33a362, d7c7dfd, c99ca99, f473f13, b3feaef (docs), then e76ce45 (fixed field list, ruling 20261222e), then cfa0c24 (cold review BB disposition) | clean |
+| #51 fix F18: a failed page scan no longer stops the scroll | 8348093 | clean (merge 1a28f71) |
+| #52 fix F17: boxes scaled by the scan's own size | 71acd3c | clean (merge 8b24650) |
+| #53 fix F13: the verse lookup knows Gill's book spellings | 755f575 | clean (merge fff9140) |
+| #54 fix F14: underline 1 and 2 Kings | fd27811 | clean (merge 1bb3b9f) |
+| #55 fix F15: book names match exactly | 75def0b | **conflict** with #54, resolved here (merge bef8d62) |
+| #56 fix F12: a verse list stops before the next reference | 63ea7ae | **conflict** with #55, resolved here (merge 4c1d366) |
+| #59 fix F16: italics around a reference keep their pair | 7a40932 | clean; #40's F16 test copy updated in the merge (2fc91b6) |
 
 #15 and #4 were merged after the others, so their conflicts are resolved
 against the whole stack.
@@ -44,6 +51,12 @@ against the whole stack.
 - **#15 × #7, then #4, test_image_helper.py.** The expected-object list keeps
   #7's note that there is no `Secret/gya-frontend-minio`, #15's three PDBs and
   #4's litellm PDB.
+- **#55 × #54, the BOOKS list in TextWithVerses.tsx.** Both edit the same
+  line. Resolution: the union. #55's exact list, with #54's "Kings" after
+  "Kgs"; #54's comment kept.
+- **#56 × #55, GILL_REF_REGEX.** Both edit the pattern. Resolution: the
+  union. #56's verse-list rule, with #55's `(?![a-z])` in place of `[a-z]*`
+  after the book name, both in the main pattern and inside #56's lookahead.
 
 ## Integration findings (each one breaks only when two drafts meet)
 
@@ -61,6 +74,7 @@ against the whole stack.
 | R10 | #41 + #7 | #41's round 7 (6e1fac5, a cold-review fix) makes detector A count every leaf under a map whose name says auth. #7 builds the api's DATABASE_URL in plain view from postgres.auth.user and postgres.auth.database, with the password as a `$(VAR)` reference. So detector A marks the api Deployment, and the script never reads it. This fails closed: nothing is exposed, but parity cannot check the api. tools/test_parity_test_live.py: 41/52 at ecbfd77; the 11 failures are tests that expect to read the api. | **resolved** by Chris's ruling of 22 December (c): exempt exactly those two value paths, not by key name. #41 round 8 (e33a362) does so: postgres.auth.user and postgres.auth.database, by full path; a near name (postgres.auth.username, other.postgres.auth.user) is still marked, as tools/test_parity_test_live.py checks. | #41 (done, e33a362) |
 | R11 | #41 + #7, #15 | three tool tests failed on the stack only, each assuming #41's own chart: test_o did not expect the cloudflared PodDisruptionBudget #15 renders; test_zy took a Secret entry from the committed differences list, which has none on the stack (R2); test_zzg set postgres.auth.password, which #7's chart refuses to render. | test_o expects one not-compared-kind row for the PDB, with no field printed; test_zy adds one Secret entry to a scratch copy of the list; on #7's chart test_zzg's third part checks the refusal. The tool is unchanged. | #41 (done, c99ca99) |
 | R12 | #41 + #15, #4 | the rewritten #41 (e76ce45) pins its own chart's gap counts in test_x ("3 uncheckable, 8 objects of kinds not compared"). The stack renders more objects of kinds not compared (PodDisruptionBudgets) and one entry fewer is uncheckable, so the run prints "1 unread, 2 uncheckable, 15 objects of kinds not compared, 0 values or names withheld" and exits 3 as it should, but the test expects the branch's numbers. tools/test_parity_test_live.py: 32/33 at 1f28e77. This is the R11 kind again: a test assumes #41's own chart. The tool is right. | test_x derives the expected counts from the plan and the spec instead of pinning them | #41 (done, cfa0c24: tools/test_parity_test_live.py 38/38 on this tree at 6cd4d2d) |
+| R13 | #51 + #28 | #28 brings 0.3.5's frontend/tests/test_highlightBoxes.ts. Its test_the_gallery_draws_and_scrolls_from_page_boxes_only asserts that ScanGallery.tsx, with comments removed, has no word `scan`, as a stand-in for "the gallery does not read the raw scan field". #51 adds the note a visitor sees, "This page scan could not be loaded.", which is page text, not a field read. The suite is 9/10 from 1a28f71 on (checked at de9f998); release-0.4.0 has no such test, so #51 alone passes. Found late: the green suites were not rerun after the fix merges until de9f998. | the check looks for a read of the field (such as `.scan` or a `scan` key), not the word. The note's wording is not changed to suit the test. | whichever of #28 and #51 merges second (open) |
 
 Also found during the rehearsal, in #35 alone: the half-promoted arm removed
 every entry on the api Deployment, so once R2 moves DATABASE_URL there, the arm
@@ -114,8 +128,17 @@ Each check asserts the correct behaviour, so it fails while its fault is present
   - `charts/test_gyatest_parity.py`: 20/20. `tools/test_parity_test_live.py`: 38/38. R12 is resolved.
 - **After F16 and F17 (merge 94d10fa).** #40 adds two page checks to `frontend/test/answerPathFaultsBC.test.mjs`, with the disposition of cold review BI. The merge changes only that test file and two review documents. On this tree the page file gives rc 1: 7 preconditions and F13-page pass; F12, F14, F15, F16 (an italic run cut at a reference) and F17 (highlight boxes scaled by a fixed page size that most volumes do not have) fail. The F16 render-region digest and the F17 rebuild of `getOriginalDims` both hold on the stack's frontend source. Nothing else was rerun for this merge.
 - **After F18 (merge f496b19).** #40 adds one page check and two preconditions to `frontend/test/answerPathFaultsBC.test.mjs`, with the disposition of cold review BK. The merge changes only that test file and two review documents. On this tree the page file gives rc 1: 9 preconditions and F13-page pass; F12, F14, F15, F16, F17 and F18 (a page scan that fails to load stops the scroll to the citation) fail. The F18 preconditions hold on the stack's frontend source: the real `pagesBlockingScroll` is imported and its two controls pass, and the page component has one `<img>` with `onLoad={handleLoad}`. Nothing else was rerun for this merge.
+- **After the fix PRs (merges 1a28f71 to 2fc91b6).** #51 to #56 and #59 each fix one of F12 to F18, each with a cold review by a fresh agent (F18 BN, F17 BO, F12 BP, F13 BQ, F14 BR, F15 BS, F16 BT and BU); the F16 merge also updates #40's pinned copy of the render region (sha256 565f10ab..., lines 144-293). On this tree at 2fc91b6 the page file gives rc 0: all 16 tests pass. The backend file gives rc 1: F13 passes, and F9, F10 and F11 fail, as they should (not in the F12 to F18 list). The reference pattern underlines 5894 → 5998 matches over the 1841 Tesseract pages and 7067 → 7189 over the 1704 vision pages (39 and 40 lost, 143 and 162 gained). de9f998 adds one document only.
 
-Still open on the stack: F1, F4, F5, F6, F7, F8, the three F3 reads, and F9 to F18.
+Still open on the stack: F1, F4, F5, F6, F7, F8, the three F3 reads, and F9 to F11.
+
+## Rerun after the fix PRs (de9f998, offline)
+
+The fix merges change frontend/src (App.tsx, ScanGallery.tsx, TextWithVerses.tsx) and backend/bible_api.py, so these were rerun:
+- backend/: all 22 test files pass. evals/test_accept_0_3_3.py: 66/66.
+- frontend/: viewerFocus 28/28, answerFootnotes 8/8, searchRequest and visibleText 16/16, **highlightBoxes 9/10 (R13)**.
+- tsc: 0 errors.
+- Not rerun: charts/, tools/ and the helm render. No fix merge touches them.
 
 ## Does NOT show
 
@@ -126,3 +149,6 @@ Still open on the stack: F1, F4, F5, F6, F7, F8, the three F3 reads, and F9 to F
   built and nothing was deployed.
 - A merge order. Any order works once R5–R7 are in their own PRs. The list
   edits R2–R4 are made by whichever PR of each pair merges second.
+- That the fix PRs behave in a browser. Their checks read source and run
+  copies; nothing was rendered in a browser. The F12, F14 and F15 unions are
+  checked only in this merge order.
