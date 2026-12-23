@@ -74,11 +74,13 @@ def roman_to_int(s):
 # USFM codes are the primary keys in kjv_fast_lookup.json (e.g., "JDG 11:4")
 # Source: get_md.py usfm_to_book_name
 
+# Gill's own spellings (Chron., Esth., Levit., Hagg., Eccles., Nehem., Philem., Matth.) are listed too:
+# the page underlines them, and the key is looked up exactly (fault F13).
 BOOK_MAP = {
     # OLD TESTAMENT
     "gen": "GEN", "genesis": "GEN",
     "exod": "EXO", "exodus": "EXO", "ex": "EXO",
-    "lev": "LEV", "leviticus": "LEV",
+    "lev": "LEV", "levit": "LEV", "leviticus": "LEV",
     "num": "NUM", "numbers": "NUM", "numb": "NUM",
     "deut": "DEU", "deuteronomy": "DEU",
     "josh": "JOS", "joshua": "JOS",
@@ -87,13 +89,14 @@ BOOK_MAP = {
     "1 sam": "1SA", "2 sam": "2SA", "sam": "1SA", "1 samuel": "1SA", "2 samuel": "2SA",
     "1 kgs": "1KI", "2 kgs": "2KI", "kgs": "1KI", "1 kings": "1KI", "2 kings": "2KI",
     "1 chr": "1CH", "2 chr": "2CH", "chr": "1CH", "1 chronicles": "1CH", "2 chronicles": "2CH",
+    "1 chron": "1CH", "2 chron": "2CH", "chron": "1CH",
     "ezra": "EZR", "ezr": "EZR",
-    "neh": "NEH", "nehemiah": "NEH",
-    "est": "EST", "esther": "EST",
+    "neh": "NEH", "nehem": "NEH", "nehemiah": "NEH",
+    "est": "EST", "esth": "EST", "esther": "EST",
     "job": "JOB",
     "ps": "PSA", "psal": "PSA", "psa": "PSA", "psalm": "PSA", "psalms": "PSA",
     "prov": "PRO", "proverbs": "PRO",
-    "eccl": "ECC", "ecclesiastes": "ECC",
+    "eccl": "ECC", "eccles": "ECC", "ecclesiastes": "ECC",
     "cant": "SNG", "song": "SNG", "song of solomon": "SNG",
     "isa": "ISA", "isaiah": "ISA",
     "jer": "JER", "jeremiah": "JER",
@@ -109,12 +112,12 @@ BOOK_MAP = {
     "nah": "NAM", "nahum": "NAM",
     "hab": "HAB", "habakkuk": "HAB",
     "zeph": "ZEP", "zephaniah": "ZEP",
-    "hag": "HAG", "haggai": "HAG",
+    "hag": "HAG", "hagg": "HAG", "haggai": "HAG",
     "zech": "ZEC", "zechariah": "ZEC",
     "mal": "MAL", "malachi": "MAL",
     
     # NEW TESTAMENT
-    "matt": "MAT", "mat": "MAT", "mt": "MAT", "matthew": "MAT",
+    "matt": "MAT", "matth": "MAT", "mat": "MAT", "mt": "MAT", "matthew": "MAT",
     "mark": "MRK", "mrk": "MRK", "mk": "MRK",
     "luke": "LUK", "luk": "LUK", "lk": "LUK",
     "john": "JHN", "jhn": "JHN", "jn": "JHN",
@@ -128,7 +131,7 @@ BOOK_MAP = {
     "1 thess": "1TH", "2 thess": "2TH", "thess": "1TH", "1 thessalonians": "1TH", "2 thessalonians": "2TH",
     "1 tim": "1TI", "2 tim": "2TI", "tim": "1TI", "1 timothy": "1TI", "2 timothy": "2TI",
     "tit": "TIT", "titus": "TIT",
-    "phm": "PHM", "philemon": "PHM",
+    "phm": "PHM", "philem": "PHM", "philemon": "PHM",
     "heb": "HEB", "hebrews": "HEB",
     "jas": "JAS", "james": "JAS",
     "1 pet": "1PE", "2 pet": "2PE", "pet": "1PE", "1 peter": "1PE", "2 peter": "2PE",
