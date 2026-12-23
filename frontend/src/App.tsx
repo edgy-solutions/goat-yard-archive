@@ -10,6 +10,7 @@ import About from './pages/About';
 import Contact from './pages/Contact';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
+import { useDialogFocus } from './hooks/useDialogFocus';
 import Footer from './components/Footer';
 import SearchBar from './components/SearchBar';
 import AnalyticsManager from './components/AnalyticsManager';
@@ -591,6 +592,9 @@ function App() {
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
     });
+    const overlayOpen = view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms';
+    const overlayRef = useDialogFocus<HTMLDivElement>(overlayOpen, view);
+    const OVERLAY_LABEL: Record<string, string> = { about: 'About', contact: 'Contact', privacy: 'Privacy', terms: 'Terms' };
 
     // Memoize the pages so we don't re-trigger ScanGallery's auto-scroll on every render (like when visiblePage updates)
     const galleryPages = useMemo(() => getGalleryPages(activeEvidence), [activeEvidence]);
@@ -618,9 +622,9 @@ function App() {
             />
 
             {/* Modal Backdrop & Container */}
-            {(view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms') && (
+            {overlayOpen && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#2C241B]/40 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-                    <div className="w-full max-w-4xl max-h-[85vh] overflow-hidden rounded-xl shadow-2xl border border-[#D7CCC8] bg-[#FDFBF7] animate-in zoom-in-95 duration-200 flex flex-col">
+                    <div ref={overlayRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={OVERLAY_LABEL[view]} className="w-full max-w-4xl max-h-[85vh] overflow-hidden rounded-xl shadow-2xl border border-[#D7CCC8] bg-[#FDFBF7] animate-in zoom-in-95 duration-200 flex flex-col outline-none">
                         <div className="flex-1 overflow-y-auto custom-scrollbar">
                             {view === 'about' && <About onClose={closeOverlay} />}
                             {view === 'contact' && <Contact onClose={closeOverlay} onReport={() => handleReportOpen()} />}

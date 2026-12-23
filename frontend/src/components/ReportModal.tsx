@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 
 // Where the report was made from; the server accepts exactly these (worker/feedback.js CONTEXTS).
 export type ReportContextKind = 'answer' | 'before_search' | 'after_failure' | 'who_we_are';
@@ -60,6 +61,8 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
         }
     }, [isOpen, firstType]);
 
+    const boxRef = useDialogFocus<HTMLDivElement>(isOpen);
+
     if (!isOpen) return null;
 
     const wordsNeeded = NEEDS_WORDS.includes(issueType) && !hasContext;
@@ -91,9 +94,9 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
 
     return (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-            <div className="bg-[#FFFDF5] w-full max-w-md rounded-lg shadow-2xl border border-[#8D6E63] overflow-hidden animate-in zoom-in-95 duration-200">
+            <div ref={boxRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="report-modal-title" className="bg-[#FFFDF5] w-full max-w-md rounded-lg shadow-2xl border border-[#8D6E63] overflow-hidden animate-in zoom-in-95 duration-200 outline-none">
                 <div className="bg-[#EFEBE9] px-6 py-4 border-b border-[#D7CCC8] flex justify-between items-center">
-                    <h3 className="text-[#3E2723] font-bold uppercase tracking-wide">Write to us</h3>
+                    <h3 id="report-modal-title" className="text-[#3E2723] font-bold uppercase tracking-wide">Write to us</h3>
                     <button onClick={onClose} className="text-[#8D6E63] hover:text-[#3E2723] transition-colors">✕</button>
                 </div>
 
