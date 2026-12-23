@@ -24,13 +24,21 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
     const [loaded, setLoaded] = useState(false);
     const [failed, setFailed] = useState(false);
     // The gallery keys pages by page number, so another volume's page with the same number reuses this
-    // component: a new picture gets a fresh try, not the old one's "not available" note.
-    useEffect(() => { setFailed(false); }, [page.url]);
+    // component: a new picture starts fresh, with neither the old one's "not available" note nor its highlight
+    // boxes.  Reset while rendering, not in an effect, so a load or error event for the new picture can never
+    // arrive before the reset and be undone by it.
+    const [shownUrl, setShownUrl] = useState(page.url);
+    if (shownUrl !== page.url) {
+        setShownUrl(page.url);
+        setFailed(false);
+        setLoaded(false);
+    }
 
     // A scan that cannot be fetched (missing, or past the end of the volume) is settled, not pending:
     // the gallery must not wait on it before scrolling to the highlights on the pages that did load.
     const handleError = () => {
         setFailed(true);
+        setLoaded(false);
         if (onLoaded) onLoaded();
     };
 
@@ -135,10 +143,13 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
                     onError={handleError}
                 />
             )}
-            <canvas
-                ref={canvasRef}
-                className={`absolute top-0 left-0 pointer-events-none z-10 transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
-            />
+            {/* No highlight canvas over a scan that failed: nothing is under it to highlight. */}
+            {!failed && (
+                <canvas
+                    ref={canvasRef}
+                    className={`absolute top-0 left-0 pointer-events-none z-10 transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+                />
+            )}
         </div>
     );
 };
