@@ -97,8 +97,34 @@ def check_code(root: str, base: str, old_path: str, new_path: str) -> dict:
     if head_blob is None or new_blob != head_blob:
         refuse("--new is not %s as committed at HEAD" % target)
     status = git(root, "status", "--porcelain", "--untracked-files=no") or ""
+    if status.strip():
+        # CD-4: a run over changed tracked files would not be the committed code (git_head over a dirty tree).
+        refuse("tracked files are changed; commit or restore them first: %d path(s)" % len(status.splitlines()))
     return {"base_commit": base, "head": git(root, "rev-parse", "HEAD"), "old_blob": old_blob,
             "new_blob": new_blob, "git_dirty": status.splitlines()}
+
+
+class EmbedFailed(Exception):
+    """CD-1, CD-2: an embed call failed. Its text is the error's type name and HTTP status only. httpx puts the full
+    URL in str(e), and expand_query prints str(e), so the original text would carry B4's address to stdout."""
+
+
+_REDACT: list[tuple[str, str]] = []
+
+
+def redact(text: str) -> str:
+    """Replace B4's base URL and host:port by its id in any text this script writes or prints."""
+    for secret, label in _REDACT:
+        text = text.replace(secret, label)
+    return text
+
+
+def safe_error(e: BaseException) -> str:
+    name = type(e).__name__
+    resp = getattr(e, "response", None)
+    if isinstance(e, httpx.HTTPStatusError) and resp is not None:
+        return "%s status %d" % (name, resp.status_code)
+    return name
 
 
 class CapReached(Exception):
@@ -137,7 +163,7 @@ class B4:
             # expand_query prints only str(e), which is empty for some transport errors: count the types here.
             name = type(e).__name__
             self.errors[name] = self.errors.get(name, 0) + 1
-            raise
+            raise EmbedFailed(safe_error(e)) from None
 
     async def embed(self, text: str) -> list[float]:
         d = await self.embed_raw(text)
@@ -158,6 +184,7 @@ async def server_state(b4: B4) -> dict:
 
 
 def abort(rec: dict, msg: str) -> None:
+    msg = redact(msg)
     rec["aborted"] = msg
     print("ABORT: " + msg, file=sys.stderr)
     sys.exit(2)
@@ -212,13 +239,14 @@ def summarize(rec: dict, lock: dict, void: list) -> dict:
                     diff_on += 1
         for x in runs:
             degraded[x["arm"]] += bool(x["result"][3])
-        p = per_q.setdefault(qi, {"old": [], "new": [], "spans": rec["spans_per_question"][qi]})
+        p = per_q.setdefault(qi, {"old": [], "new": [], "spans": rec["spans_per_question"][qi], "deg": 0})
+        p["deg"] += sum(bool(x["result"][3]) for x in runs)
         p["old"] += [x["seconds"] for x in o]
         p["new"] += [x["seconds"] for x in n]
     table = []
     for qi, p in sorted(per_q.items()):
         mo, mn = med(p["old"]), med(p["new"])
-        table.append({"question": qi, "spans": p["spans"], "old_median_s": round(mo, 4),
+        table.append({"question": qi, "spans": p["spans"], "degraded_runs": p["deg"], "old_median_s": round(mo, 4),
                       "new_median_s": round(mn, 4), "old_over_new": round(mo / mn, 2) if mn > 0 else None,
                       "old_min_max_s": [round(min(p["old"]), 4), round(max(p["old"]), 4)],
                       "new_min_max_s": [round(min(p["new"]), 4), round(max(p["new"]), 4)]})
@@ -236,6 +264,8 @@ def summarize(rec: dict, lock: dict, void: list) -> dict:
         "loaded_changed": rec["start"]["loaded"] != rec["end"]["loaded"],
         "witness_kind": "pasted by Chris for this session; checked only for the lock's strings (self-attested)",
         "scope": "B4 directly, not the LiteLLM proxy or E/F; the saving is what B4's own parallelism gives",
+        "times_note": "times include any degraded run; a run with degraded_runs > 0 exits 1 and its times are not a "
+                      "measured saving",
     }
 
 
@@ -256,6 +286,9 @@ async def main() -> int:
 
     guard = load_module(args.guard, "endpoint_guard_for_f19")
     base = guard.endpoint_for_id(lock["endpoint_id"])
+    label = "<%s>" % lock["endpoint_id"]
+    host = base.split("://", 1)[-1].rstrip("/")
+    _REDACT.extend([(base.rstrip("/"), label), (host, label)])
 
     old = load_module(args.old, "qe_old")
     new = load_module(args.new, "qe_new")
@@ -300,7 +333,13 @@ async def main() -> int:
         rec["end"] = await server_state(b4)
     except httpx.HTTPError as e:
         # The server path itself failed (not an embed inside expand_query, which it counts as degraded).
-        abort(rec, "server request failed: %s: %s" % (type(e).__name__, e))
+        abort(rec, "server request failed: %s" % safe_error(e))
+    except EmbedFailed as e:
+        # A canary or another embed outside expand_query failed (CD-1).
+        abort(rec, "embed request failed outside expand_query: %s" % e)
+    except CapReached:
+        # A canary crossed the cap (CD-3); inside expand_query the flag above catches it.
+        abort(rec, "over the lock's max_embed_calls (%d)" % b4.max_calls)
     finally:
         await b4.client.aclose()
         rec["total_embed_calls"] = b4.calls

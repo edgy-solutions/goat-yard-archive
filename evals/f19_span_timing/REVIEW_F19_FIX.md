@@ -78,9 +78,40 @@ and not waited for. The old loop never asked for them.
 | 12 | the rate floor compared generation with embedding; checked only at start and end | basis restated as uncalibrated; a canary after every replicate must reach the floor and at least half the first canary's rate |
 | 13 | the witness is self-attested; contention not detected | the record says self-attested; loaded models recorded at every canary and compared start/end |
 | 14 | B4 direct, not the production path | stated in the script and in the summary |
-| 15 | run.json stored the B4 address | the address is no longer written; the id is |
+| 15 | run.json stored the B4 address | run.json now writes the id, not the address. This did not stop the address leaking: cold review CD found it in the abort text and on stdout (CD-1, CD-2, below) |
 
-The changes made after CC are reviewed by cold review CD before the B4 run.
+## Cold review CD (on the changes made after CC; review in `cold_review_CD.md`)
+
+CD found no blocker. It found the fix equivalent: the offline F19 check exited 0, the equivalence script gave
+20,000 of 20,000 the same, and its own probes (a swallowed cancellation, a raise during cleanup, a hang, a late
+exception, an outer cancel) showed no difference between old and new. Its 6 mutants were all caught.
+
+| # | finding | disposition |
+|---|---|---|
+| 1 | an abort message can carry the B4 URL | fixed: a failed request is reported by type and HTTP status only, and every abort message is redacted (base URL and host:port become `<B4>`) |
+| 2 | stdout carries the URL: expand_query prints `str(e)`, and httpx puts the URL in that text (2,247 lines in the fail_embeds case) | fixed: the embedder raises its own `EmbedFailed` with the type and status, never the httpx text. Every harness case now counts the fake server's address in its log and output; the count is 0 in all 15 cases. The script as it was at 5fe0804 gives 2,247 on fail_embeds, so the count can see a leak |
+| 3 | a canary that crosses the call cap ends in a traceback, exit 1 | fixed: the cap is caught in main and exits 2 (new case cap_in_canary) |
+| 4a | exit 1 even when only the null pairs differ | kept on purpose: any difference or degraded run gives exit 1, which is the conservative reading. The summary separates old/new from old/old and new/new |
+| 4b | times are printed for degraded runs | the per-question table now has a degraded_runs column, and the summary has a times_note saying times from degraded runs are not a clean measure |
+| 4c | changed tracked files are recorded, not refused | fixed: the script refuses, exit 2 (new case dirty) |
+| 4d | contention is seen only through the canary | stated: the canary and the loaded-model list are the only contention checks |
+| 5 | blind spots of the equivalence script | listed below; not closed |
+
+New harness cases after CD: tags_500 (/api/tags returns 500), canary_500 (a canary returns 500), cap_in_canary
+and dirty, each exit 2. All 15 cases give the expected exit code.
+
+The equivalence script cannot see:
+- a fix that starts the spans one after another (the same results, no time saved: only the B4 timing shows this);
+- outer cancellation of expand_query itself;
+- an embedder that swallows its cancellation;
+- an embedder with state shared between calls;
+- the embedder's own prints;
+- a leftover-task check after only two loop steps.
+
+The backlog-5 numbers vary from run to run: 533 ReadErrors, 103 degraded, 132 s in my run; 476, 101 and 128 s in
+CD's. The finding (more failures and a slower new arm) is the same in both.
+
+The changes made after CD go into the next joint cold review with the other 0.4.0 changes, before the B4 run.
 
 ## Does NOT solve
 

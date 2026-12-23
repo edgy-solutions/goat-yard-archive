@@ -1,6 +1,6 @@
 """A fake Ollama on 127.0.0.1 for an offline run of time_f19_b4.py (inside unshare -rn only).
 
-argv: PORT MODE. MODE: ok | ok_backlog5 | slow_canary | drop_digest | change_version | fail_embeds
+argv: PORT MODE. MODE: ok | ok_backlog5 | slow_canary | drop_digest | change_version | fail_embeds | tags_500 | canary_500
 Embeddings are hash-derived (24 dims), so old and new see the same vector for the same text.
 Each /api/embed sleeps 5 ms (holding the request), so concurrent requests overlap.
 """
@@ -42,6 +42,8 @@ class H(BaseHTTPRequestHandler):
             v = "0.40.16" if (MODE != "change_version" or n == 1) else "0.40.17"
             return self.send({"version": v})
         if self.path == "/api/tags":
+            if MODE == "tags_500":
+                return self.send({"error": "boom"}, 500)
             models = [] if MODE == "drop_digest" else [
                 {"name": "qwen3-embedding:latest", "model": "qwen3-embedding:latest", "digest": "f" * 64,
                  "details": {"parameter_size": "fake"}}]
@@ -63,6 +65,8 @@ class H(BaseHTTPRequestHandler):
         if MODE == "fail_embeds" and k > 6 and k % 4 == 0:
             return self.send({"error": "boom"}, 500)
         canary = "nonce" in text
+        if canary and MODE == "canary_500":
+            return self.send({"error": "boom"}, 500)
         toks = len(text.split())
         total = int(1e9 * (10.0 if (canary and MODE == "slow_canary") else 0.01))
         self.send({"embeddings": [vec(text)], "total_duration": total, "load_duration": 0,
