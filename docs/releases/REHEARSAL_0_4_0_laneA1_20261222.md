@@ -25,8 +25,8 @@ commits and no rebase:
 | #32 Weaviate option 1 | 4aa0eb9 | clean |
 | #33 KJV Scripture marks | a450916 | clean |
 | #37 chart version 0.4.0 (carries #35, #36) | f267bde | clean |
-| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783, e83469d, a9b43cd, 62e2509, 5aa4b1d, f3b809c, b530b70, cab760f, 5e69003, f482ea4, 50192c6, 68b7b21 (docs) | clean |
-| #41 P0-4 read-only parity check against live | 077869c, then 6ebfe84, 0e77ac3, 6e1fac5, e33a362, d7c7dfd, c99ca99, f473f13, b3feaef (docs) | clean |
+| #40 answer-path fault register | e02606b, then 7a28918, d587196, a2ff9a1, 7a671bf, a81dc2e, 3803d8e, d27c29c, 94a4783, e83469d, a9b43cd, 62e2509, 5aa4b1d, f3b809c, b530b70, cab760f, 5e69003, f482ea4, 50192c6, 68b7b21 (docs), then c237f5e (F8 runs the handler, ruling 20261222e, with cold review BA) | clean |
+| #41 P0-4 read-only parity check against live | 077869c, then 6ebfe84, 0e77ac3, 6e1fac5, e33a362, d7c7dfd, c99ca99, f473f13, b3feaef (docs), then e76ce45 (fixed field list, ruling 20261222e) | clean |
 
 #15 and #4 were merged after the others, so their conflicts are resolved
 against the whole stack.
@@ -60,6 +60,7 @@ against the whole stack.
 | R9 | #41 + #7, #31 | detector A takes a Secret reference (the existingSecret name, the secretKey) for a credential, so on the stack the api, minio and postgres Deployments go unread; the tunnel probe expects a --token the stack no longer renders. 10/20 tests pass. The plan also comes from this commit's render, while live still runs the pre-#7 chart. | A ignores Secret reference fields; the tunnel is never read, by name; the script reads only names in both the plan and the role, and the role stays the list that is safe on both shapes | #41 (done, 6ebfe84: tools/test_parity_test_live.py 31/31 on this tree at 704acac) |
 | R10 | #41 + #7 | #41's round 7 (6e1fac5, a cold-review fix) makes detector A count every leaf under a map whose name says auth. #7 builds the api's DATABASE_URL in plain view from postgres.auth.user and postgres.auth.database, with the password as a `$(VAR)` reference. So detector A marks the api Deployment, and the script never reads it. This fails closed: nothing is exposed, but parity cannot check the api. tools/test_parity_test_live.py: 41/52 at ecbfd77; the 11 failures are tests that expect to read the api. | **resolved** by Chris's ruling of 22 December (c): exempt exactly those two value paths, not by key name. #41 round 8 (e33a362) does so: postgres.auth.user and postgres.auth.database, by full path; a near name (postgres.auth.username, other.postgres.auth.user) is still marked, as tools/test_parity_test_live.py checks. | #41 (done, e33a362) |
 | R11 | #41 + #7, #15 | three tool tests failed on the stack only, each assuming #41's own chart: test_o did not expect the cloudflared PodDisruptionBudget #15 renders; test_zy took a Secret entry from the committed differences list, which has none on the stack (R2); test_zzg set postgres.auth.password, which #7's chart refuses to render. | test_o expects one not-compared-kind row for the PDB, with no field printed; test_zy adds one Secret entry to a scratch copy of the list; on #7's chart test_zzg's third part checks the refusal. The tool is unchanged. | #41 (done, c99ca99) |
+| R12 | #41 + #15, #4 | the rewritten #41 (e76ce45) pins its own chart's gap counts in test_x ("3 uncheckable, 8 objects of kinds not compared"). The stack renders more objects of kinds not compared (PodDisruptionBudgets) and one entry fewer is uncheckable, so the run prints "1 unread, 2 uncheckable, 15 objects of kinds not compared, 0 values or names withheld" and exits 3 as it should, but the test expects the branch's numbers. tools/test_parity_test_live.py: 32/33 at 1f28e77. This is the R11 kind again: a test assumes #41's own chart. The tool is right. | test_x derives the expected counts from the plan and the spec instead of pinning them | #41, with the disposition of its one cold review |
 
 Also found during the rehearsal, in #35 alone: the half-promoted arm removed
 every entry on the api Deployment, so once R2 moves DATABASE_URL there, the arm
@@ -99,6 +100,11 @@ Each check asserts the correct behaviour, so it fails while its fault is present
 
 - At 6182b10: tools/test_parity_test_live 75/75 and charts/test_gyatest_parity 20/20, offline. The merges after it (68b7b21, b3feaef) add review documents only and are not rerun.
 - Ruling 20261222d stopped the patching of #40's F8 and #41's detectors. The cold review of 50192c6 found four false passes in F8's source reader that stay open, so a PASS of F8 on a later tree is not evidence that the 429 text is fixed until F8 is redesigned. F8 fails here, which is the expected state.
+
+- **After ruling 20261222e (merges 7ad4a0c and 1f28e77, tree 1f28e77).** #40's F8 no longer reads source: it imports main.py offline and runs the registered 429 handler on a fake signed-in request. #41 reads only its fixed field list. The two merges change only #40's register, its read-through and review documents, and #41's tools/ files; the green suites and the helm render are not rerun for them. The register uses the #40 worktree's environment, built with `uv sync --frozen --python 3.11.1 --extra pipeline --extra backend`; uv.lock and pyproject.toml are identical on this tree and on #40.
+  - `backend/test_answer_path_faults.py`: rc 1, 17 preconditions pass, 12 checks. F2 ×2 pass (#30), and 10 fail: F4 ×4, F5 ×2, F6 ×2, F7 and F8. F8 is a judged fault on the stack's main.py ("status 429; phrases found: ten inquiries, sign-in"), so the stack's handler still sends the old text.
+  - `frontend/test/answerPathFaults.test.mjs`: 5 pass and 5 fail, as before.
+  - `charts/test_gyatest_parity.py`: 20/20. `tools/test_parity_test_live.py`: 32/33; the one failure is R12.
 
 Still open on the stack: F1, F4, F5, F6, F7, F8 and the three F3 reads.
 
