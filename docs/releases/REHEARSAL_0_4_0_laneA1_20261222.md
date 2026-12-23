@@ -34,6 +34,9 @@ commits and no rebase:
 | #55 fix F15: book names match exactly | 75def0b | **conflict** with #54, resolved here (merge bef8d62) |
 | #56 fix F12: a verse list stops before the next reference | 63ea7ae | **conflict** with #55, resolved here (merge 4c1d366) |
 | #59 fix F16: italics around a reference keep their pair | 7a40932 | clean; #40's F16 test copy updated in the merge (2fc91b6) |
+| #28 R13: the gallery check looks for a read of the scan field | 7af48d8, then 6cf4f87 (carries 4567da8) | clean (merges 2f046ad, 4287d3b) |
+| #51, #55, #56, #59: joint cold review BV recorded (docs) | b7e2907, 6679b9e, 151a0a1, df26c79 | clean (merges 4df6934, b72502c, dc73096, d163ecc) |
+| #40 F19, third read-through | 278ef1c | clean (merge 4a149ff) |
 
 #15 and #4 were merged after the others, so their conflicts are resolved
 against the whole stack.
@@ -74,7 +77,7 @@ against the whole stack.
 | R10 | #41 + #7 | #41's round 7 (6e1fac5, a cold-review fix) makes detector A count every leaf under a map whose name says auth. #7 builds the api's DATABASE_URL in plain view from postgres.auth.user and postgres.auth.database, with the password as a `$(VAR)` reference. So detector A marks the api Deployment, and the script never reads it. This fails closed: nothing is exposed, but parity cannot check the api. tools/test_parity_test_live.py: 41/52 at ecbfd77; the 11 failures are tests that expect to read the api. | **resolved** by Chris's ruling of 22 December (c): exempt exactly those two value paths, not by key name. #41 round 8 (e33a362) does so: postgres.auth.user and postgres.auth.database, by full path; a near name (postgres.auth.username, other.postgres.auth.user) is still marked, as tools/test_parity_test_live.py checks. | #41 (done, e33a362) |
 | R11 | #41 + #7, #15 | three tool tests failed on the stack only, each assuming #41's own chart: test_o did not expect the cloudflared PodDisruptionBudget #15 renders; test_zy took a Secret entry from the committed differences list, which has none on the stack (R2); test_zzg set postgres.auth.password, which #7's chart refuses to render. | test_o expects one not-compared-kind row for the PDB, with no field printed; test_zy adds one Secret entry to a scratch copy of the list; on #7's chart test_zzg's third part checks the refusal. The tool is unchanged. | #41 (done, c99ca99) |
 | R12 | #41 + #15, #4 | the rewritten #41 (e76ce45) pins its own chart's gap counts in test_x ("3 uncheckable, 8 objects of kinds not compared"). The stack renders more objects of kinds not compared (PodDisruptionBudgets) and one entry fewer is uncheckable, so the run prints "1 unread, 2 uncheckable, 15 objects of kinds not compared, 0 values or names withheld" and exits 3 as it should, but the test expects the branch's numbers. tools/test_parity_test_live.py: 32/33 at 1f28e77. This is the R11 kind again: a test assumes #41's own chart. The tool is right. | test_x derives the expected counts from the plan and the spec instead of pinning them | #41 (done, cfa0c24: tools/test_parity_test_live.py 38/38 on this tree at 6cd4d2d) |
-| R13 | #51 + #28 | #28 brings 0.3.5's frontend/tests/test_highlightBoxes.ts. Its test_the_gallery_draws_and_scrolls_from_page_boxes_only asserts that ScanGallery.tsx, with comments removed, has no word `scan`, as a stand-in for "the gallery does not read the raw scan field". #51 adds the note a visitor sees, "This page scan could not be loaded.", which is page text, not a field read. The suite is 9/10 from 1a28f71 on (checked at de9f998); release-0.4.0 has no such test, so #51 alone passes. Found late: the green suites were not rerun after the fix merges until de9f998. | the check looks for a read of the field (such as `.scan` or a `scan` key), not the word. The note's wording is not changed to suit the test. | whichever of #28 and #51 merges second (open) |
+| R13 | #51 + #28 | #28 brings 0.3.5's frontend/tests/test_highlightBoxes.ts. Its test_the_gallery_draws_and_scrolls_from_page_boxes_only asserts that ScanGallery.tsx, with comments removed, has no word `scan`, as a stand-in for "the gallery does not read the raw scan field". #51 adds the note a visitor sees, "This page scan could not be loaded.", which is page text, not a field read. The suite is 9/10 from 1a28f71 on (checked at de9f998); release-0.4.0 has no such test, so #51 alone passes. Found late: the green suites were not rerun after the fix merges until de9f998. | the check looks for a read of the field (such as `.scan` or a `scan` key), not the word. The note's wording is not changed to suit the test. | done in #28 (ruling 20261222h): 7af48d8, 4567da8, 6cf4f87, with cold reviews BV (part E) and BW; merged here at 2f046ad and 4287d3b; highlightBoxes 10/10 |
 
 Also found during the rehearsal, in #35 alone: the half-promoted arm removed
 every entry on the api Deployment, so once R2 moves DATABASE_URL there, the arm
@@ -140,6 +143,26 @@ The fix merges change frontend/src (App.tsx, ScanGallery.tsx, TextWithVerses.tsx
 - tsc: 0 errors.
 - Not rerun: charts/, tools/ and the helm render. No fix merge touches them.
 
+## Every suite after each merge (ruling 20261222h, offline)
+
+Since ruling 20261222h, every suite is rerun after every merge, passing ones included: the helm lint and render, charts/, tools/, backend/, evals/, frontend/ with tsc, and the fault files. The runs are at 2f046ad, 4287d3b, 4df6934, b72502c, dc73096, d163ecc and 4a149ff.
+- **Green suites, the same on all seven trees.**
+  - helm lint: 0 failed, three times.
+  - helm template: 1238, 168, 1160 and 168 lines. All four are refused without the Secret names.
+  - charts/: all nine tests pass, and mutate_d007 behaves as declared, 10 of 10.
+  - tools/test_parity_test_live: 38/38.
+  - backend/: 22 of 22 files pass.
+  - evals: 66/66, 35/35 and 10/10.
+  - frontend: answerFootnotes 8/8, highlightBoxes 10/10 (R13 resolved), viewerFocus 28/28, `node --test` 44 pass, tsc 0 errors.
+- **Fault files.**
+  - The backend register gives rc 1, with F2 ×2 passing and 10 failing.
+  - `_bc` gives rc 1, with F13 passing (#53) and F9, F10 and F11 failing.
+  - The page register fails 5 tests: F1, page F5 and the three F3 reads.
+  - The BC page file passes 16 of 16.
+  - From 4a149ff, `_bx` gives rc 1, with 6 preconditions passing and F19-a and F19-b failing. The run script counts 0 pass-lines for it, because its preconditions print `PRE-PASS`; the log shows all six.
+- **A fault in my run script, found at 2f046ad and fixed there.** The script ran backend/test_answer_path_faults.py without `env -i`. The file's environment allow-list refused (rc 2, no result), as designed. Every run since uses `env -i`.
+- **Lane B's browser check of the seven fix PRs**, at 1440x900 and at 390x844 with touch, offline, with the answer text and verse text mocked (Lane B, 2026-12-22 23:13). Six look as described at both widths. #53 is right offline only. Lane B saw nothing worse than the base, and no interaction between the fixes. The base faults Lane B saw are in release-0.4.0 too: on a phone the gallery does not scroll to the cited page (Lane B's #58 on main), and Sign In is clipped at 390 px (#48). Lane B's third base fault, a search that never sends when the sign-in script cannot load, is fixed on this stack by #28 (26e4d53, the four-second wait). Bare release-0.4.0 lacks that fix.
+
 ## Does NOT show
 
 - Anything about the cluster. The rehearsal is a render. Whether the stored
@@ -149,6 +172,6 @@ The fix merges change frontend/src (App.tsx, ScanGallery.tsx, TextWithVerses.tsx
   built and nothing was deployed.
 - A merge order. Any order works once R5–R7 are in their own PRs. The list
   edits R2–R4 are made by whichever PR of each pair merges second.
-- That the fix PRs behave in a browser. Their checks read source and run
-  copies; nothing was rendered in a browser. The F12, F14 and F15 unions are
-  checked only in this merge order.
+- That the fix PRs behave with real answers. Lane B's browser check used a
+  mocked answer and mocked verse text, and its own highlight boxes. The F12,
+  F14 and F15 unions are checked only in this merge order.
