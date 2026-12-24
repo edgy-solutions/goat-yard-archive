@@ -142,6 +142,11 @@ def expand_cite_labels(content: str) -> Optional[List[str]]:
 _ITALICS_RE = re.compile(r"\*([^*]+)\*")
 _FOOTNOTE_REF_RE = re.compile(r"\[\^[A-Za-z0-9_]+\]")
 _WHITESPACE_RE = re.compile(r"\s+")
+# Rebuilt Gill text also carries caret marks: `^t^` (a letter) and `^1^` (a digit).
+# The frontend renders only `[^digits]`, so a caret mark must never reach the visitor.
+# Only the forms the rebuilt text holds: ONE lowercase letter or ONE digit (Lane A3 vol.1 v13: 1,077 and 58,
+# nothing else). A wider class would let a word the model adds in carets ("^not^") be ignored by the match.
+_CARET_MARK_RE = re.compile(r"\^(?:[a-z]|[0-9])\^")
 # Anything that isn't a Unicode letter or digit is treated as a word boundary.
 # Hyphens, punctuation, curly quotes, brackets, etc. all collapse to spaces so
 # that "scape-goat" and "scapegoat" normalize the same way, and ":" vs ";" vs ","
@@ -185,6 +190,7 @@ def _normalize_for_quote_match(text: str) -> str:
     Normalization steps:
     - Strip markdown italics markers (`*x*` -> `x`) and underscores.
     - Strip `[^N]` footnote refs entirely.
+    - Strip caret marks (`^t^`, `^1^`: one lowercase letter or one digit between two carets).
     - Lowercase (Gill's capitalization is meaningful for display, not for
       identifying which sentence the model is quoting from).
     - Replace ALL punctuation (and hyphens) with whitespace. This deliberately
@@ -203,6 +209,7 @@ def _normalize_for_quote_match(text: str) -> str:
     s = _ITALICS_RE.sub(r"\1", s)
     s = s.replace("_", " ")
     s = _FOOTNOTE_REF_RE.sub("", s)
+    s = _CARET_MARK_RE.sub("", s)
     s = s.lower()
     s = unicodedata.normalize("NFD", s)
     s = _punctuation_to_space(s)
@@ -507,11 +514,18 @@ def _repair_quotes_in_answer(
                 # each segment as its own div with margin-bottom, which displays
                 # as an orphaned period after a blank line.
                 repaired = _WHITESPACE_RE.sub(" ", repaired).strip()
+                # Caret marks (`^1^`, `^t^`) are not rendered by the frontend; a repaired
+                # span must not carry them. `[^N]` is kept on purpose (rendered as a note).
+                repaired = _CARET_MARK_RE.sub("", repaired)
+                repaired = _WHITESPACE_RE.sub(" ", repaired).strip()
                 # Determine provenance of the repaired span. Substring check
                 # against the gill source is enough — if the model was
                 # paraphrasing a Gill phrase, the repair lands in gill_src; if it
                 # was paraphrasing KJV, it lands in kjv_src.
-                if repaired and repaired in gill_src:
+                # The span was cleaned of caret marks above, so compare it with the source
+                # cleaned the same way; against the raw source a span that held a mark would
+                # never match and the quote would lose its Gill credit.
+                if repaired and repaired in _CARET_MARK_RE.sub("", gill_src):
                     sids_with_gill_quote.update(in_context)
                 repairs.append({
                     "quote": quote_raw[:120],
