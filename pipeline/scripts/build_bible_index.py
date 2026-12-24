@@ -106,12 +106,20 @@ def parse_usfm(directory):
 # Mapping USFM codes to Full Names (for ingest matching)
 USFM_TO_FULL = {
     "GEN": "GENESIS", "EXO": "EXODUS", "LEV": "LEVITICUS", "NUM": "NUMBERS", "DEU": "DEUTERONOMY",
+    "JOS": "JOSHUA", "JDG": "JUDGES", "RUT": "RUTH", "1SA": "1 SAMUEL", "2SA": "2 SAMUEL",
+    "1KI": "1 KINGS", "2KI": "2 KINGS", "1CH": "1 CHRONICLES", "2CH": "2 CHRONICLES",
+    "EZR": "EZRA", "NEH": "NEHEMIAH", "EST": "ESTHER", "JOB": "JOB", "PSA": "PSALMS",
+    "PRO": "PROVERBS", "ECC": "ECCLESIASTES", "SNG": "SONG OF SOLOMON", "ISA": "ISAIAH",
+    "JER": "JEREMIAH", "LAM": "LAMENTATIONS", "EZK": "EZEKIEL", "DAN": "DANIEL",
+    "HOS": "HOSEA", "JOL": "JOEL", "AMO": "AMOS", "OBA": "OBADIAH", "JON": "JONAH",
+    "MIC": "MICAH", "NAM": "NAHUM", "HAB": "HABAKKUK", "ZEP": "ZEPHANIAH", "HAG": "HAGGAI",
+    "ZEC": "ZECHARIAH", "MAL": "MALACHI",
     "MAT": "MATTHEW", "MRK": "MARK", "LUK": "LUKE", "JHN": "JOHN", "ACT": "ACTS",
     "ROM": "ROMANS", "1CO": "1 CORINTHIANS", "2CO": "2 CORINTHIANS", "GAL": "GALATIANS", "EPH": "EPHESIANS", "PHP": "PHILIPPIANS", "COL": "COLOSSIANS",
     "1TH": "1 THESSALONIANS", "2TH": "2 THESSALONIANS", "1TI": "1 TIMOTHY", "2TI": "2 TIMOTHY", "TIT": "TITUS", "PHM": "PHILEMON",
     "HEB": "HEBREWS", "JAS": "JAMES", "1PE": "1 PETER", "2PE": "2 PETER", "1JN": "1 JOHN", "2JN": "2 JOHN", "3JN": "3 JOHN", "JUD": "JUDE", "REV": "REVELATION"
 }
-# (Add OT mappings if needed, but starting with NT/common is safe)
+# These names must equal usfm_to_book_name in get_md.py; test_build_bible_index_names_f35.py checks it.
 
 if __name__ == "__main__":
     # Determine Bibles directory
