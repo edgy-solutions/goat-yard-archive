@@ -65,6 +65,18 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
     const openingRef = useRef(0);
     useEffect(() => { openingRef.current += 1; }, [isOpen]);
 
+    // Send is disabled while sending, so the browser drops focus to the page body; after a refusal, put it where the visitor must act, once Send is enabled again.
+    const [focusAfter, setFocusAfter] = useState<'email' | 'send' | null>(null);
+    const emailRef = useRef<HTMLInputElement>(null);
+    const sendRef = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        if (!isOpen) { setFocusAfter(null); return; }
+        if (focusAfter && !sending) {
+            (focusAfter === 'email' ? emailRef : sendRef).current?.focus();
+            setFocusAfter(null);
+        }
+    }, [focusAfter, sending, isOpen]);
+
     const boxRef = useDialogFocus<HTMLDivElement>(isOpen);
 
     if (!isOpen) return null;
@@ -94,9 +106,11 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
         } else if (result === 'invalid_reply_email') {
             // Nothing was stored; keep what they wrote and point at the address.
             setBadEmail(true);
+            if (openingRef.current === opening) setFocusAfter('email');
         } else {
             // Keep what they wrote; say plainly that it did not arrive.
             setFailed(true);
+            if (openingRef.current === opening) setFocusAfter('send');
         }
     };
 
@@ -158,6 +172,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                         <label htmlFor="report-reply-email" className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">Your email, if you would like a reply (Optional)</label>
                         <input
                             id="report-reply-email"
+                            ref={emailRef}
                             type="email"
                             autoComplete="email"
                             className="w-full p-3 border border-[#BCAAA4] rounded bg-white text-[#3E2723] placeholder-[#866C63] focus:outline-none focus:ring-2 focus:ring-[#8D6E63] focus:border-transparent font-serif shadow-inner text-sm"
@@ -200,6 +215,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                         </button>
                         <button
                             type="submit"
+                            ref={sendRef}
                             disabled={sending}
                             className="disabled:opacity-60 bg-wood text-gold px-6 py-2 rounded font-bold uppercase tracking-wide hover:bg-[#2D1B18] transition-colors shadow-md border border-[#2D1B18] text-sm"
                         >
