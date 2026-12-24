@@ -68,6 +68,32 @@ except LookupError:
     nltk.download('punkt', quiet=True)
 
 
+_LINE_END_HYPHEN_RE = re.compile(
+    # A verse heading after the break is never closed up onto the word before it.
+    r'(?<=[^\W\d_])-[ \t]*\s*\n\s*(?=[^\W\d_])(?!(?i:ver(?:se)?)\.?\s*\d)'
+)
+
+
+def close_line_end_hyphens(text: str) -> Tuple[str, List[str]]:
+    """Close up a letter, one hyphen, a line break and a letter, keeping the hyphen.
+
+    The hyphen is never removed and the joined spelling is never chosen here.
+    Returns the new text and one "before-after" entry per place closed.
+    """
+    places: List[str] = []
+
+    def _close(match):
+        start = match.start()
+        before = re.search(r'[^\W\d_]+$', text[max(0, start - 200):start])
+        after = re.match(r'[^\W\d_]+', text[match.end():match.end() + 200])
+        places.append(
+            (before.group(0) if before else '') + '-' + (after.group(0) if after else '')
+        )
+        return '-'
+
+    return _LINE_END_HYPHEN_RE.sub(_close, text), places
+
+
 class GillIngestionEngine:
     """Orchestrates the ingestion of Gill Commentary into Weaviate."""
     
@@ -1153,6 +1179,10 @@ class GillIngestionEngine:
         # Using [^\.?!;:"\]] to match any char that is NOT a sentence ender. 
         # But we need to capture it to put it back.
         
+        cleaned, hyphen_places = close_line_end_hyphens(cleaned)
+        for place in hyphen_places:
+            logging.warning("HELD line-end hyphen closed up keeping the hyphen: %s", place)
+
         cleaned = re.sub(
             r'([^\.\?!;:"\]\)\s])\s*\n+\s*([a-zA-Z0-9])', 
             r'\1 \2', 
