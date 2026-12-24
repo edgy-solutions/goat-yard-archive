@@ -213,6 +213,57 @@ to the earlier run script):
 merges second; R2–R7 stand as recorded above. The open faults are F9, F10, F11, F20 and the page file's
 F1, F3 and F5. Each is a fault with no fix in any draft, not a clash between drafts.
 
+## Later merges on 2026-12-24 (ruling 20261222h: every suite after each merge)
+
+| PR | head | merge | result |
+|---|---|---|---|
+| #87 collection setting | 2caeed9 | 819b738 | conflict with #9, R15 |
+| #88 F20 glued book number | 27cc38c | 487afdc | clean |
+| #87 again, after the R16 fix | 8d212ab | 7e42c9d | clean |
+| #90 F10 one sign-in key client per issuer | 7f16e92 | 308d69f | clean |
+| #40 the register, after the R17 fix | 8e609f2 | d05eb69 | clean |
+
+**R15 (#9 + #87, backend/gill_search.py `connect()`), resolved here.** #9 connects through two Weaviate
+copies, and #87 checks once, on one client, that the named collections exist. The merge does three things:
+- it reads the collection names first;
+- it builds the collection handles on the copies before `copies.connect()`;
+- it runs the existence check on every connected copy, bounded by the copies' deadline, raising
+  `CollectionSettingError`. `weaviate_copies.py` gains `connected_clients()`.
+`backend/test_collection_setting.py` is 25/25 here. Whichever of #9 and #87 merges second must carry this.
+
+**R16 (#87's chart test + #7's credentials guard), fixed at source in 8d212ab.** On 487afdc the chart test
+gave 2/7. One of the two checks that passed did so on the credentials refusal, not on the value it tests. The test now
+passes stand-in Secret names and requires the refusal to name the key. 7/7 from 7e42c9d on (cold review EC).
+
+**R17 (#40's F10 check + #90), fixed at source in 8e609f2.** The register faked `PyJWKClient.fetch_data`,
+which skips PyJWT's own cache put, so on 308d69f F10 still failed with the fix in. It now fakes the network
+call. F10 passes from d05eb69 on; on the register branch alone it still fails, as it should (cold review ED).
+
+**Every suite on d05eb69:** 55 lines rc 0, the same as on 308d69f, except that the register's F10 check now
+passes. Those lines include:
+- the chart test 7/7;
+- test_jwks_client_cache 9/9;
+- test_collection_setting 25/25;
+- evals 66/66, 35/35 and 10/10;
+- node --test 44 pass;
+- tsc 0.
+
+The non-zero lines are the expected ones:
+- the four renders refused without the Secret names;
+- the register, 10 of 12 failing, as before;
+- `_bc`: F9 and F11 fail;
+- the page file: F1, F3 ×3 and F5 fail.
+
+`_f20` passes from 487afdc on (#88).
+
+**What still clashes, as of d05eb69:**
+- R15 must be carried by the second of #9 and #87.
+- R14 must be carried by the second of #28 and the stored-Secret PR.
+- R2–R7 stand as recorded above.
+
+R16 and R17 are fixed in their own PRs. The open faults are F9 (waiting on Chris's choice of A, B or C on the
+waiting list), F11 (fix in progress) and the page file's F1, F3 and F5.
+
 ## Does NOT show
 
 - Anything about the cluster. The rehearsal is a render. Whether the stored
