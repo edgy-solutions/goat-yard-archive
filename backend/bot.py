@@ -147,6 +147,9 @@ _WHITESPACE_RE = re.compile(r"\s+")
 # that "scape-goat" and "scapegoat" normalize the same way, and ":" vs ";" vs ","
 # stop being a verification failure.
 _NON_WORD_RE = re.compile(r"[^\w\s]", re.UNICODE)
+# R2: the apostrophes treated as one inside a word: ASCII apostrophe, right single quotation mark (U+2019),
+# modifier letter apostrophe (U+02BC). Written with chr() so no non-ASCII byte is in this file.
+_APOSTROPHES = frozenset((chr(0x27), chr(0x2019), chr(0x2BC)))
 
 
 def _punctuation_to_space(text: str) -> str:
@@ -156,11 +159,16 @@ def _punctuation_to_space(text: str) -> str:
     accents in decomposed text) into spaces, so a quote whose points differ from Gill's verified with no repair.
     A mark is kept when the character before it was a kept letter, digit or mark. A mark after a space or
     punctuation is dropped like punctuation. Every other character is treated exactly as _NON_WORD_RE treats it.
+    R2: an apostrophe (_APOSTROPHES) between a kept letter, digit or mark and an alphanumeric is kept as one
+    ASCII apostrophe, so "king's" is one word and "s" alone is not a word of it. Any other apostrophe is a space.
     """
     out = []
     attached = False
-    for ch in text:
-        if ch.isalnum() or ch == "_":
+    for i, ch in enumerate(text):
+        if ch in _APOSTROPHES and attached and i + 1 < len(text) and text[i + 1].isalnum():
+            # Checked first because U+02BC is a letter (isalnum) and would otherwise be kept as itself.
+            out.append(chr(0x27))
+        elif ch.isalnum() or ch == "_":
             out.append(ch)
             attached = True
         elif ch.isspace():
@@ -194,6 +202,8 @@ def _normalize_for_quote_match(text: str) -> str:
     - Keep combining marks attached to a letter (F11): Hebrew points and
       Greek accents are part of the word. Both sides are compared in NFD, so
       a precomposed and a decomposed spelling of the same text still match.
+    - Keep an apostrophe inside a word (R2), as ASCII: "king's" is one word and
+      "s" is not a word of it. A word-edge apostrophe is still a space.
     - Collapse whitespace runs to a single space and strip leading/trailing
       whitespace.
     """
