@@ -554,7 +554,7 @@ function test_the_badge_goes_through_the_caption_decision(): void {
     const a = tsCode('App.tsx');
     if (a.length < 20000) throw new Error('stripped source is too short: ' + a.length);
     assertHas(a, "from './viewerFocus'", 'app import');
-    assertHas(a, 'captionTarget(activeEvidence.page, highlightPages, visiblePage)', 'app caption');
+    assertHas(a, 'captionTarget(shown ? shown.page : activeEvidence.page, highlightPages, visiblePage)', 'app caption');
     assertHas(a, 'viewerBadgeLabel(', 'app badge');
     // The claimed set is the leaves carrying a rectangle. Widening it to every
     // rendered leaf would make 'reader-scrolled-away' unreachable, which is
@@ -563,7 +563,7 @@ function test_the_badge_goes_through_the_caption_decision(): void {
         'app highlight pages');
     // The citation's own leaf is handed to the gallery, so the scroll target
     // never has to be guessed from the page list.
-    assertHas(a, 'citedPage={activeEvidence ? activeEvidence.page : null}', 'app prop');
+    assertHas(a, 'citedPage={shown ? shown.page : null}', 'app prop');
     // The old badge: a bare number from whichever leaf the observer liked,
     // with the cited page as a mere null-fallback.
     assertLacks(a, 'visiblePage || activeEvidence.page', 'app');

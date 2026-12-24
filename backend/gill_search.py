@@ -11,6 +11,7 @@ from langfuse import observe
 from .bible_mapping import BIBLE_BOOK_MAP
 from .verse_ref_query import parse_verse_query, verse_sort_key
 from . import printed_pages
+from .sentence_citation import add_sentence_citations
 
 class GillSearchEngine:
     def __init__(self):
@@ -381,6 +382,7 @@ class GillSearchEngine:
                     s_data = json.loads(obj.properties["sentence_data"])
                 except:
                     pass
+            s_data = add_sentence_citations(s_data, vol_val)  # F45
 
             results.append({
                 "chunk_id": str(obj.uuid),
