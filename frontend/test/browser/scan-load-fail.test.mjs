@@ -18,7 +18,8 @@ const chunk = (type, data) => {
     const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(t));
     return Buffer.concat([len, t, sum]);
 };
-const W = 336, H = 540;
+// HB 20261224: served at the real scan size (3360 x 5400): the gallery scales boxes by the picture's natural size (F17).
+const W = 3360, H = 5400;
 const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; // 8-bit greyscale
 const raw = Buffer.alloc((W + 1) * H, 255);
 for (let y = 0; y < H; y++) raw[y * (W + 1)] = 0;   // each row starts with filter type 0 (none), then white pixels
@@ -32,6 +33,10 @@ answer.evidence[0].scan = [
     { vol: 7, page: 41, boxes: [{ x: 300, y: 4500, w: 2700, h: 200 }] },
     { vol: 7, page: 42, boxes: [{ x: 300, y: 600, w: 2700, h: 200 }] },
 ];
+// HB 20261224 (D-009): the leaf label is the PRINTED page, and a response with no mapping prints "Page not mapped".
+// This test is not about the not-mapped case, so the mapping is sent; offset 0 keeps the label equal to the file page
+// (scan-label-offset.test.mjs covers a non-zero offset).
+answer.page_mappings = { '7': { offset: 0, file_page_first: 1, file_page_last: 900 } };
 const api = { ...BOOKS, '/api/search': () => [200, answer] };
 const scans = {
     '/scans/vol7_page40_image7.png': [200, png, 'image/png'],
