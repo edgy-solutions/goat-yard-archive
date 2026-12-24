@@ -29,6 +29,7 @@ import { citedAfter, footnotesForProse } from './answerFootnotes.ts';
 import { pageLabel, viewerBadgeLabel, type PageMappings } from './printedPages';
 import { captionTarget } from './viewerFocus';
 import { columnWideBoxes } from './highlightBoxes';
+import { expandSentenceIdRange } from './citationRange';
 
 interface Rect { x: number; y: number; w: number; h: number; }
 
@@ -94,27 +95,6 @@ interface SearchResponse {
     unsupported_query?: string | null;
     // backend SearchResponse.range_verses_without_commentary: verses in the requested range Gill does not comment on.
     range_verses_without_commentary?: string[];
-}
-
-// The model occasionally produces range-style sentence citations like
-// `[MATTHEW_24_45_S02-S04]` to indicate a quote spanning sentences S02
-// through S04 of the same verse. Expand to individual sentence IDs so each
-// can be rendered as its own citation button (matching the comma-separated
-// list path) and matched against retrieved evidence.
-function expandSentenceIdRange(id: string): string[] {
-    // Pattern: anything ending in `_Saa-Sbb` where aa and bb are zero-padded digits.
-    const m = id.match(/^(.+_S)(\d+)-S(\d+)$/);
-    if (!m) return [id];
-    const [, prefix, startStr, endStr] = m;
-    const start = parseInt(startStr, 10);
-    const end = parseInt(endStr, 10);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return [id];
-    const padTo = startStr.length;
-    const result: string[] = [];
-    for (let n = start; n <= end; n++) {
-        result.push(`${prefix}${String(n).padStart(padTo, '0')}`);
-    }
-    return result;
 }
 
 // Extract every sentence-ID cited in the answer text, using the same
