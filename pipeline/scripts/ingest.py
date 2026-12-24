@@ -15,6 +15,7 @@ import os
 import sys
 import time
 import json
+import hashlib
 import logging
 import re
 from pathlib import Path
@@ -463,6 +464,27 @@ def check_named_collections(client, chunk_name: str, entity_name: str) -> None:
             "collection %r: its mentions_entity link aims at %r, but the entity "
             "collection is %r (%s / %s); refusing to write"
             % (chunk_name, targets, entity_name, CHUNK_ENV, ENTITY_ENV))
+
+def entity_cache_key(verse_ref: str, text: str) -> str:
+    """Cache key for a page's entity cache: the verse label plus the full SHA-256 of the text."""
+    h = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return f"{verse_ref}|sha256:{h}"
+
+
+def cached_entities(cache: dict, verse_ref: str, text: str):
+    """Return the cached entities for exactly this verse_ref and text, else None.
+
+    A bare legacy key (verse_ref alone, no "|sha256:") is never used.
+    """
+    key = entity_cache_key(verse_ref, text)
+    if key in cache:
+        return cache[key]
+    return None
+
+
+def recycled_entity_uuids(recycle_map: dict, verse_ref: str, content: str):
+    """Return the stored entity uuids for (verse_ref, content), or None if the text changed or is absent."""
+    return recycle_map.get((verse_ref, content))
 
 
 class GillIngestionEngine:
@@ -1122,27 +1144,32 @@ class GillIngestionEngine:
                 with open(cache_file, 'r', encoding='utf-8') as f:
                     page_entity_cache = json.load(f)
                 logging.info(f"Loaded entity cache for {page_name}")
+                legacy_keys = sum(1 for k in page_entity_cache if "|sha256:" not in k)
+                logging.info(f"Entity cache for {page_name}: {legacy_keys} legacy key(s) without a text hash present; they are not used.")
             except Exception as e:
                 logging.warning(f"Failed to load cache {cache_file}: {e}")
 
-        verse_entity_map = {}
+        recycle_map = {}
+        recycle_hits = 0
+        recycle_skipped_changed = 0
         if recycle_entities:
              logging.info("♻️ Recycling Entities: Fetching existing links...")
              try:
                 existing = self.chunks.query.fetch_objects(
-                    filters=(wvc.query.Filter.by_property("page_number").equal(page_num) & 
+                    filters=(wvc.query.Filter.by_property("page_number").equal(page_num) &
                             wvc.query.Filter.by_property("volume").equal(volume)),
                     limit=1000, # Max per page
-                    return_properties=["verse_ref"],
+                    return_properties=["verse_ref", "content"],
                     return_references=[wvc.query.QueryReference(link_on="mentions_entity")]
                 )
                 for obj in existing.objects:
                     ref = obj.properties.get("verse_ref")
+                    stored_content = obj.properties.get("content")
                     if obj.references.get("mentions_entity"):
-                         # Just need UUIDs
+                         # Just need UUIDs, keyed by (verse_ref, stored text)
                          uuids = [str(o.uuid) for o in obj.references["mentions_entity"].objects]
-                         verse_entity_map[ref] = uuids
-                logging.info(f"♻️ Found existing entities for {len(verse_entity_map)} verses.")
+                         recycle_map[(ref, stored_content)] = uuids
+                logging.info(f"♻️ Found existing entities for {len(recycle_map)} chunks.")
              except Exception as e:
                  logging.warning(f"Failed to fetch existing entities: {e}")
 
@@ -1345,13 +1372,21 @@ class GillIngestionEngine:
             entity_uuids = []
             serialized_ents = []
             
-            if recycle_entities and verse_ref in verse_entity_map:
-                entity_uuids = verse_entity_map[verse_ref]
+            recycled_uuids = None
+            if recycle_entities:
+                recycled_uuids = recycled_entity_uuids(recycle_map, verse_ref, vector_content)
+                if recycled_uuids is None:
+                    recycle_skipped_changed += 1
+                else:
+                    recycle_hits += 1
+
+            if recycled_uuids is not None:
+                entity_uuids = recycled_uuids
             else:
-                # Check Cache
-                if verse_ref in page_entity_cache:
+                # Check Cache (keyed by verse_ref AND a hash of the text)
+                raw_ents = cached_entities(page_entity_cache, verse_ref, commentary_text)
+                if raw_ents is not None:
                     logging.info(f"🟢 Cache HIT for {verse_ref}")
-                    raw_ents = page_entity_cache[verse_ref]
                     for ent_dict in raw_ents:
                         uuid = self.get_or_create_entity(
                             ent_dict.get("name"), 
@@ -1415,7 +1450,7 @@ class GillIngestionEngine:
                     # Trim buffer to last 10 explicit entities
                     recent_entities = recent_entities[-10:]
                     
-                    page_entity_cache[verse_ref] = serialized_ents
+                    page_entity_cache[entity_cache_key(verse_ref, commentary_text)] = serialized_ents
                     cache_dirty = True
             
             # Ingest with retry logic
@@ -1475,6 +1510,9 @@ class GillIngestionEngine:
                         logging.warning(f"Weaviate busy/timeout inserting {verse_ref}. Retrying in {delay}s... (Attempt {attempt+1}/{MAX_RETRIES}) (Error: {e})")
                         time.sleep(delay)
         
+        if recycle_entities:
+            logging.info(f"♻️ {page_name}: recycled {recycle_hits} chunk(s); not recycled (no stored chunk with entity links and this exact text: new verse, no links, or changed text): {recycle_skipped_changed}")
+
         if cache_dirty and cache_file:
              try:
                  with open(cache_file, 'w', encoding='utf-8') as f:
@@ -1682,7 +1720,7 @@ if __name__ == "__main__":
     parser.add_argument("--page", help="Process only a specific page")
     parser.add_argument("--visualize", action="store_true", help="Generate PDF graph of current data")
     parser.add_argument("--volume", type=int, help="Override volume number")
-    parser.add_argument("--recycle-entities", action="store_true", help="Reuse existing entities from DB (skips LLM)")
+    parser.add_argument("--recycle-entities", action="store_true", help="Reuse existing entity links from DB (skips LLM) only when the stored chunk's text is unchanged")
     parser.add_argument("--limit", type=int, help="Limit number of pages to process (for testing)")
     parser.add_argument("--entity-cache-dir", default=str(DEFAULT_ENTITY_DIR), help="Directory to cache entity extraction results")
     parser.add_argument("--ollama-url", default="http://localhost:11434/api/embeddings", help="Ollama embeddings API URL")
