@@ -1386,6 +1386,15 @@ class GroundedGillBot(dspy.Module):
         # If the answer is detailed (> 100 chars) but has no citations, it's a hallucination.
         
         if not citations_list:
+            # An answer that cites inline but sends an empty citations list was
+            # passed through unchecked and shown as verified (read-through 20,
+            # finding 1b). Take its inline labels as the citations and fall
+            # through to the standard checks below, as if the model had listed them.
+            for inline_label in extract_ids(pred.answer):
+                if inline_label not in citations_list:
+                    citations_list.append(inline_label)
+
+        if not citations_list:
             # No-Free-Lunch guard (ADR-0013 amendment 2026-07-26, interim).
             #
             # The guard's real concern is STRUCTURAL, not lexical: an answer
