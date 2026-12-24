@@ -134,8 +134,19 @@ def test_repeated_word_counts_once_per_repaired_occurrence():
     assert bot._repair_keeps_quote(quote, two_the) is True
 
 
+def test_bracketed_insertion_is_not_counted_as_a_quote_word():
+    # Cold review JS: "[the first]" is the answerer's insertion; _quote_in_source strips it, so must the floor.
+    gill = "the king reigned over all the land in great peace"
+    quote = "the king [the first] reignd over all the land"
+    out, repairs, failures = _run('"%s" %s' % (quote, SID), gill)
+    assert len(repairs) == 1, repairs
+    assert failures == [], failures
+    assert "the king reigned over all the land" in out, out
+    assert bot._repair_keeps_quote("[only an insertion] (and another)", "only an insertion and another") is False
+
+
 # A hand-rolled suite reports what it happened to collect. Assert the COUNT.
-EXPECTED_TEST_COUNT = 9
+EXPECTED_TEST_COUNT = 10
 
 if __name__ == "__main__":
     import traceback

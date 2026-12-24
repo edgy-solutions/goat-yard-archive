@@ -371,10 +371,16 @@ def _repair_keeps_quote(quote_raw: str, repaired: str) -> bool:
     Verified Source badge. Share of the quote's words found in the repaired
     words (multiset: each repaired word is used once) must reach
     REPAIR_MIN_WORD_COVERAGE. Empty quote or empty repair is False.
+
+    Bracketed and parenthesized insertions ("[Saul]", "(the king)") are not
+    the quoted author's words, and _quote_in_source strips them too, so they
+    are left out of the quote's words here. A quote that is nothing but an
+    insertion has no words and is False.
     """
     from collections import Counter
 
-    q_words = _normalize_for_quote_match(quote_raw or "").split()
+    stripped = _PARENTHESIZED_RE.sub("", _BRACKETED_RE.sub("", quote_raw or ""))
+    q_words = _normalize_for_quote_match(stripped).split()
     r_words = _normalize_for_quote_match(repaired or "").split()
     if not q_words or not r_words:
         return False
