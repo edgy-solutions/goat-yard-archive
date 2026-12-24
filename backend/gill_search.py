@@ -68,37 +68,59 @@ class GillSearchEngine:
         # without the collection, or with its link aimed elsewhere, would fail
         # or return wrong entities after a switch-over. A copy that was down at
         # start is checked for neither.
+        #
+        # A plain fault on one copy (an exists() that raises or times out) is
+        # not a setting error, and the API's start-up prints it and goes on
+        # serving. So it must not stop the other copies being checked: they
+        # serve too. The first such fault is raised after every copy has been
+        # checked, and only if no copy gave a setting error. The faulted copy
+        # itself stays unchecked, like a copy that was down at start.
         if CHUNK_ENV in os.environ or ENTITY_ENV in os.environ:
+            fault = None
             for address, client in self.copies.connected_clients():
-                for var, name in ((CHUNK_ENV, chunk_name), (ENTITY_ENV, entity_name)):
-                    if not await asyncio.wait_for(
-                            client.collections.exists(name), self.copies.deadline_s):
-                        how = "set by %s" % var if var in os.environ else (
-                            "the default, as %s is unset" % var)
-                        raise CollectionSettingError(
-                            "collection %r (%s) does not exist in Weaviate copy %s"
-                            % (name, how, address.name))
-                # A chunk collection whose link aims at another entity
-                # collection would start fine and return the wrong entities.
                 try:
-                    chunk_cfg = await asyncio.wait_for(
-                        client.collections.get(chunk_name).config.get(),
-                        self.copies.deadline_s)
-                    targets = [list(ref.target_collections) for ref in chunk_cfg.references
-                               if ref.name == "mentions_entity"]
+                    await self._check_copy(address, client, chunk_name, entity_name)
+                except CollectionSettingError:
+                    raise
                 except Exception as exc:
-                    # type name only: the message must not quote the exception
-                    raise CollectionSettingError(
-                        "collection %r in Weaviate copy %s: its mentions_entity "
-                        "link could not be verified (%s); refusing to start"
-                        % (chunk_name, address.name, type(exc).__name__)) from None
-                if targets != [[entity_name]]:
-                    raise CollectionSettingError(
-                        "collection %r in Weaviate copy %s: its mentions_entity "
-                        "link aims at %r, but the entity collection is %r "
-                        "(%s / %s); refusing to start"
-                        % (chunk_name, address.name, targets, entity_name,
-                           CHUNK_ENV, ENTITY_ENV))
+                    if fault is None:
+                        fault = exc
+            if fault is not None:
+                raise fault
+
+    async def _check_copy(self, address, client, chunk_name, entity_name):
+        """Both collections exist on this copy and the chunk collection's link
+        aims at the entity collection; else CollectionSettingError. A plain
+        fault in exists() propagates as itself."""
+        for var, name in ((CHUNK_ENV, chunk_name), (ENTITY_ENV, entity_name)):
+            if not await asyncio.wait_for(
+                    client.collections.exists(name), self.copies.deadline_s):
+                how = "set by %s" % var if var in os.environ else (
+                    "the default, as %s is unset" % var)
+                raise CollectionSettingError(
+                    "collection %r (%s) does not exist in Weaviate copy %s"
+                    % (name, how, address.name))
+        # A chunk collection whose link aims at another entity
+        # collection would start fine and return the wrong entities.
+        try:
+            chunk_cfg = await asyncio.wait_for(
+                client.collections.get(chunk_name).config.get(),
+                self.copies.deadline_s)
+            targets = [list(ref.target_collections) for ref in chunk_cfg.references
+                       if ref.name == "mentions_entity"]
+        except Exception as exc:
+            # type name only: the message must not quote the exception
+            raise CollectionSettingError(
+                "collection %r in Weaviate copy %s: its mentions_entity "
+                "link could not be verified (%s); refusing to start"
+                % (chunk_name, address.name, type(exc).__name__)) from None
+        if targets != [[entity_name]]:
+            raise CollectionSettingError(
+                "collection %r in Weaviate copy %s: its mentions_entity "
+                "link aims at %r, but the entity collection is %r "
+                "(%s / %s); refusing to start"
+                % (chunk_name, address.name, targets, entity_name,
+                   CHUNK_ENV, ENTITY_ENV))
 
     async def close(self):
         await self.copies.close()

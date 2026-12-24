@@ -539,6 +539,38 @@ def test_unset_names_make_no_config_call_on_any_copy():
     assert a.config_calls == [] and b.config_calls == [], (a.config_calls, b.config_calls)
 
 
+# --- a plain fault on one copy does not stop the other copies being checked ---
+
+def test_a_fault_on_the_first_copy_still_checks_the_second_and_refuses_its_wrong_link():
+    # Before: the fault on copy0 ended the loop, start-up printed it and served,
+    # and copy1 served with its link aimed at the old entity collection.
+    a = _FakeClient(exists_error=ConnectionError("copy0 down"))
+    b = _FakeClient(link_targets=["TheologicalEntity"])
+    try:
+        _connect_two(a, b, **_TWO)
+    except CollectionSettingError as exc:
+        assert "copy1" in str(exc) and "mentions_entity" in str(exc), str(exc)
+    else:
+        raise AssertionError("copy1's wrong link was not refused after a fault on copy0")
+    assert b.config_calls == ["ChunkV2"], b.config_calls
+
+
+def test_a_fault_on_the_first_copy_is_raised_as_itself_after_the_second_is_checked():
+    boom = ConnectionError("copy0 down")
+    a = _FakeClient(exists_error=boom)
+    b = _FakeClient()
+    try:
+        _connect_two(a, b, **_TWO)
+    except CollectionSettingError:
+        raise AssertionError("a Weaviate fault was reported as a setting error")
+    except ConnectionError as exc:
+        assert exc is boom
+    else:
+        raise AssertionError("fault swallowed")
+    assert b.collections.exists_calls == ["ChunkV2", "EntityV2"], b.collections.exists_calls
+    assert b.config_calls == ["ChunkV2"], b.config_calls
+
+
 # --- main.py start-up -------------------------------------------------------
 
 def test_startup_fails_when_the_setting_is_refused():
@@ -570,7 +602,7 @@ def test_startup_fails_when_the_setting_is_refused():
 
 
 if __name__ == "__main__":
-    EXPECTED_TEST_COUNT = 37   # 25 on the rehearsal side + 8 from #137 + 4 new (per-copy link)
+    EXPECTED_TEST_COUNT = 39   # 25 on the rehearsal side + 8 from #137 + 4 new (per-copy link) + 2 (fault on one copy)
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
