@@ -25,9 +25,15 @@ export default function SearchBar({ onSearch, loading, searchCount }: SearchBarP
             <input
                 className="flex-1 px-4 py-2 bg-transparent text-[#2C241B] placeholder-[#866C63] focus:outline-none font-ui text-sm sm:text-base leading-relaxed"
                 placeholder="Ask a question..."
+                aria-label="Ask a question"
+                enterKeyHint="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && submit()}
+                // Enter that confirms characters an input method is composing (Japanese, Chinese) is not a search;
+                // Safari reports that Enter with isComposing false and keyCode 229.
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) submit();
+                }}
             />
             <button
                 onClick={submit}
