@@ -21,22 +21,44 @@ async def fetch_direct_all(query, ref_filter, page_size, max_objects, **kwargs):
     """Read every object matching ref_filter, page by page.
 
     Returns (objects, complete). complete is False only when the collected
-    count reached max_objects before a short page was seen.
+    count reached max_objects and one more probe fetch (limit=1 at offset
+    max_objects) still found an object. Repeated objects (same uuid, which
+    offset paging can produce when the corpus changes mid-lookup) are dropped,
+    keeping the first.
     """
     if page_size < 1:
         raise ValueError("page_size must be >= 1, got %r" % (page_size,))
     collected = []
+    seen = set()
+    dropped = 0
+    complete = True
     offset = 0
     while True:
         response = await query.fetch_objects(
             filters=ref_filter, limit=page_size, offset=offset, **kwargs)
         page = list(response.objects)
-        collected.extend(page)
+        for obj in page:
+            if obj.uuid in seen:
+                dropped += 1
+            else:
+                seen.add(obj.uuid)
+                collected.append(obj)
         if len(page) < page_size:
-            return collected, True
+            break
         if len(collected) >= max_objects:
-            return collected[:max_objects], False
+            probe = await query.fetch_objects(
+                filters=ref_filter, limit=1, offset=max_objects, **kwargs)
+            complete = not list(probe.objects)
+            break
         offset += page_size
+    if dropped:
+        print("[J1] dropped %d repeated object(s) across pages" % dropped)
+    # A short last page can still carry the count past the ceiling (98 read,
+    # then a short page of 5 with max 100): the trim below drops objects, so
+    # the lookup is not complete.
+    if len(collected) > max_objects:
+        complete = False
+    return collected[:max_objects], complete
 
 class GillSearchEngine:
     def __init__(self):
@@ -283,7 +305,6 @@ class GillSearchEngine:
                 return_metadata=wvc.query.MetadataQuery(score=True, explain_score=True)
             )
 
-        response = None
         used_hybrid_fallback = False
         ref_order = []
         if verse_query is not None:

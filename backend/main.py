@@ -441,6 +441,20 @@ class FeedbackRequest(BaseModel):
     score: int
     issue_type: str = ""
     comment: str = ""
+
+
+def claimable_missing_refs(ref_order, returned_refs, lookup_complete):
+    """Requested refs Gill may be called silent on (J1).
+
+    Empty when the lookup is known incomplete (lookup_complete is False);
+    otherwise the refs in ref_order not in returned_refs, in order. A missing
+    value (None) is not False, so it claims as before.
+    """
+    if lookup_complete is False:
+        return []
+    return [r for r in ref_order if r not in returned_refs]
+
+
 @app.post("/api/search", response_model=SearchResponse)
 @limiter.limit("100/day", key_func=auth_limit_key)
 @limiter.limit(lambda: os.getenv("RATE_LIMIT", "10/day"), key_func=anon_limit_key)
@@ -839,9 +853,11 @@ async def search(request: Request, req: SearchRequest):
     # on every verse, so a short answer is legitimate -- but it is reported,
     # not inferred from a gap in the output.
     _returned_refs = set((c.get("verse_ref") or "") for c in raw_results)
-    _missing_range_refs = [r for r in _ref_order if r not in _returned_refs]
-    if retrieval_debug.get("direct_lookup_complete", True) is False:
-        _missing_range_refs = []
+    _missing_range_refs = claimable_missing_refs(
+        _ref_order, _returned_refs,
+        retrieval_debug.get("direct_lookup_complete", True))
+    if (not _missing_range_refs and _ref_order
+            and retrieval_debug.get("direct_lookup_complete", True) is False):
         print("[J1] lookup incomplete: not claiming Gill is silent on any requested verse")
     if _missing_range_refs:
         print("[D-010] no Gill commentary for %d of %d requested verses: %s"
