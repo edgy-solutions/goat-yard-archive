@@ -51,6 +51,21 @@ CHAPTER_HEAD_RE = re.compile(
     re.M)
 
 
+# F39 20261224: the raw vision read (<page>.md) is the witness for heading numbers. It also has
+# "C H A P. XI." (letters spaced out), "CHAPTER XI." and "CHAP XI." (no dot), each optionally after
+# "#"/"##" and/or inside "**". A running head such as "CH. XV. V. 20, 21." is not a heading.
+RAW_CHAPTER_HEAD_RE = re.compile(
+    r'^(?:#{1,2}[ \t]*Chapter[ \t]+'
+    r'|(?:#{1,2}[ \t]*)?(?:\*\*[ \t]*)?'
+    r'C[ \t]*H[ \t]*A[ \t]*P(?:[ \t]*T[ \t]*E[ \t]*R)?(?:[ \t]*\.[ \t]*|[ \t]+))'
+    r'([IVXLC]+|[0-9]+)(?![A-Za-z0-9])',
+    re.M)
+# A line that looks like a chapter heading, parsed or not.
+RAW_HEADLIKE_RE = re.compile(
+    r'^[ \t]*[#*]*[ \t]*(?:C[ \t]*H[ \t]*A[ \t]*P(?:[ \t]*T[ \t]*E[ \t]*R)?(?![A-Za-z])|Chapter|CHAPTER)',
+    re.M)
+
+
 def chapter_number(token: str) -> int:
     """Chapter number of a Roman (I V X L C) or digit token."""
     token = token.strip().upper()
@@ -76,6 +91,24 @@ def chapter_heads(text: str) -> List[Tuple[int, int]]:
             continue
         heads.append((m.start(), n))
     return heads
+
+
+def raw_chapter_heads(raw_text: str) -> List[int]:
+    """Chapter numbers of the headings in a raw read, in order; consecutive equal numbers collapsed."""
+    nums = []
+    for m in RAW_CHAPTER_HEAD_RE.finditer(raw_text):
+        n = chapter_number(m.group(1))
+        if nums and nums[-1] == n:
+            continue
+        nums.append(n)
+    return nums
+
+
+def raw_unparsed_headlike(raw_text: str) -> List[str]:
+    """Raw lines that look like chapter headings but RAW_CHAPTER_HEAD_RE does not parse."""
+    return [raw_text[m.start():].split('\n', 1)[0]
+            for m in RAW_HEADLIKE_RE.finditer(raw_text)
+            if not RAW_CHAPTER_HEAD_RE.match(raw_text, m.start())]
 
 
 def page_start_chapter(meta_chapter: int, heads: List[Tuple[int, int]]) -> Optional[int]:
@@ -363,7 +396,22 @@ class VerseAligner:
         with open(md_path, 'r', encoding='utf-8') as f:
             return _checked_read(f.read(), md_path)
     
-    def extract_verses_regex(self, text: str, metadata: Dict, page_name: str = None) -> List[Dict]:
+    def load_raw_read(self, page_name: str) -> Optional[str]:
+        """F39 20261224: the raw vision read <page>.md, only when load_markdown returns the
+        normalized file for this page (the normalized file exists); otherwise None."""
+        vision_dirs = list(self.extracted_dir.glob("qwen*"))
+        if not vision_dirs:
+            return None
+        if not (vision_dirs[0] / f"{page_name}_normalized.md").exists():
+            return None
+        raw_path = vision_dirs[0] / f"{page_name}.md"
+        if not raw_path.exists():
+            return None
+        with open(raw_path, 'r', encoding='utf-8') as f:
+            return f.read()
+
+    def extract_verses_regex(self, text: str, metadata: Dict, page_name: str = None,
+                             raw_text: Optional[str] = None) -> List[Dict]:
         """
         Extract verses using Regex from normalized markdown.
         Captures spillover text (before first marker) as the start verse from metadata.
@@ -512,6 +560,33 @@ class VerseAligner:
         # F29: chapter headings inside the page. Only when the metadata chapter is known and the
         # text has at least one heading; every other page is labelled exactly as before.
         heads = chapter_heads(text) if chapter_known else []
+        # F39 20261224: heading numbers come from the raw read; the normalized rewrite renumbers headings
+        if raw_text is not None and heads:
+            unparsed = raw_unparsed_headlike(raw_text)
+            raw_nums = raw_chapter_heads(raw_text)
+            if unparsed:
+                logging.warning(
+                    f"  [F39] page {page_name}: a heading-like line in the raw read is not understood "
+                    f"({unparsed[0][:40]!r}); heading numbers left as they are")
+            elif raw_nums:
+                if len(raw_nums) == len(heads):
+                    renumbered = []
+                    for (hp, old_n), new_n in zip(heads, raw_nums):
+                        if old_n != new_n:
+                            logging.warning(
+                                f"  [F39] page {page_name}: heading {old_n} renumbered {new_n} from the raw read")
+                        renumbered.append((hp, new_n))
+                    heads = renumbered
+                else:
+                    kept = []
+                    for hp, old_n in heads:
+                        if old_n in raw_nums:
+                            kept.append((hp, old_n))
+                        else:
+                            logging.warning(
+                                f"  [F39] page {page_name}: heading {old_n} is not in the raw read "
+                                f"({raw_nums}); heading dropped")
+                    heads = kept
         lengths = None
         if heads:
             lengths = kjv_guard_book(get_kjv_lengths(), book)
@@ -563,9 +638,18 @@ class VerseAligner:
             if picked:
                 def _bad(top, hc):
                     hs = [(hp, c) for (hp, _), c in zip(heads, hc)]
+                    # F39 20261224: step 2 does not count a marker that step 3 places
+                    def _placed_by_step3(mt):
+                        before = [i for i, (hp, _) in enumerate(heads) if hp <= mt.start()]
+                        if not before:
+                            return False
+                        i = before[-1]
+                        earlier = top if i == 0 else hc[i - 1]
+                        return earlier is not None and bool(label_possible(lengths, book, earlier, int(mt.group(1))))
                     return sum(
                         1 for mt in matches
-                        if label_possible(lengths, book, chapter_at(mt.start(), hs, top), int(mt.group(1))) is False)
+                        if label_possible(lengths, book, chapter_at(mt.start(), hs, top), int(mt.group(1))) is False
+                        and not _placed_by_step3(mt))
                 other_top = meta_i - 1 if picked == "A" else meta_i
                 other_hc = [other_top + 1 + i for i in range(len(heads))]
                 if _bad(c0, head_chap) > 0 and _bad(other_top, other_hc) == 0:
@@ -838,7 +922,8 @@ class VerseAligner:
             'end_phrase': end_phrase
         }
 
-    def extract_verses(self, markdown_text: str, page_name: str = None) -> List[Dict]:
+    def extract_verses(self, markdown_text: str, page_name: str = None,
+                       raw_text: Optional[str] = None) -> List[Dict]:
         """
         Extract verse chunks using Regex first, falling back to BAML.
         """
@@ -848,7 +933,7 @@ class VerseAligner:
         # Try Regex first if we have page context
         if page_name:
             metadata = self.load_metadata(page_name)
-            regex_verses = self.extract_verses_regex(markdown_text, metadata, page_name)
+            regex_verses = self.extract_verses_regex(markdown_text, metadata, page_name, raw_text=raw_text)
             
             if regex_verses:
                 logging.info(f"Extracted {len(regex_verses)} verses via Regex")
@@ -1406,7 +1491,7 @@ class VerseAligner:
         logging.info(f"Column bounds: L={bounds['left_col']}, R={bounds['right_col']}")
         
         # Extract verses using Regex/BAML
-        verses = self.extract_verses(markdown, page_name)
+        verses = self.extract_verses(markdown, page_name, raw_text=self.load_raw_read(page_name))
         if not verses:
             logging.warning("No verses extracted")
             return "NO_VERSES", []
