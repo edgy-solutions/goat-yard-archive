@@ -22,6 +22,7 @@ import importlib.util
 import io
 import os
 import sys
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -231,19 +232,25 @@ check("chunk_return_properties(True) adds position_on_page after page_number",
       == BASE[:3] + ["position_on_page"] + BASE[3:],
       crp_ns["chunk_return_properties"](True))
 
-# the two fetch calls (hybrid, fetch_objects) pass the function, no literal
+# the two fetch calls (hybrid, fetch_direct_all) pass the function, no literal
 fetch_calls = []
+fetch_kinds = []
 for node in ast.walk(gs):
     if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr in ("hybrid", "fetch_objects")
+            and node.func.attr == "hybrid"
             and isinstance(node.func.value, ast.Attribute)
             and node.func.value.attr == "query"
             and isinstance(node.func.value.value, ast.Attribute)
             and node.func.value.value.attr == "chunks"):
         fetch_calls.append(node)
-check("gill_search: two chunk fetch calls (hybrid, fetch_objects) found",
-      sorted(c.func.attr for c in fetch_calls) == ["fetch_objects", "hybrid"],
-      len(fetch_calls))
+        fetch_kinds.append("hybrid")
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "fetch_direct_all"):
+        fetch_calls.append(node)
+        fetch_kinds.append("fetch_direct_all")
+check("gill_search: two chunk fetch calls (hybrid, fetch_direct_all) found",
+      sorted(fetch_kinds) == ["fetch_direct_all", "hybrid"],
+      fetch_kinds)
 
 
 def _rp_call(call):
@@ -271,7 +278,7 @@ check("gill_search: neither call passes a literal True to "
               isinstance(a, ast.Constant) for a in _rp_call(c).args)
           for c in fetch_calls))
 
-# lazy per-instance check, method exec'd by ast, fake collection
+# per-copy check, method exec'd by ast, fake engine with fake copies
 import asyncio  # noqa: E402
 
 meth = None
@@ -280,7 +287,7 @@ for node in ast.walk(gs):
             and node.name == "_has_position_on_page"):
         meth = node
 check("gill_search: _has_position_on_page found", meth is not None)
-mns = {}
+mns = {"asyncio": asyncio}
 exec(compile(ast.Module(body=[meth], type_ignores=[]), "hp", "exec"), mns)
 has_pos = mns["_has_position_on_page"]
 
@@ -306,60 +313,118 @@ class _Config:
         return _Cfg(self.names)
 
 
-class _Chunks:
+class _Collections:
     def __init__(self, config):
-        self.config = config
+        self.config_obj = config
+        self.asked = []
+
+    def get(self, name):
+        self.asked.append(name)
+        return types.SimpleNamespace(config=self.config_obj)
 
 
-class _Engine:
-    pass
+class _Client:
+    def __init__(self, config):
+        self.collections = _Collections(config)
 
 
-def probe(config):
-    eng = _Engine()
-    eng.chunks = _Chunks(config)
+class _Copies:
+    def __init__(self, pairs, deadline_s=5.0):
+        self.pairs, self.deadline_s = pairs, deadline_s
+
+    def connected_clients(self):
+        if isinstance(self.pairs, Exception):
+            raise self.pairs
+        return list(self.pairs)
+
+
+def _pair(name, config):
+    return (types.SimpleNamespace(name=name), _Client(config))
+
+
+def _engine(pairs):
+    eng = types.SimpleNamespace()
+    eng.copies = _Copies(pairs)
+    eng.chunks = types.SimpleNamespace(name="CommentaryChunk")
+    return eng
+
+
+def _call(eng):
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        first = asyncio.run(has_pos(eng))
-        second = asyncio.run(has_pos(eng))
-    return first, second, buf.getvalue()
+        val = asyncio.run(has_pos(eng))
+    return val, buf.getvalue()
 
 
-cfg_yes = _Config(names=["content", "page_number", "position_on_page"])
-r_yes = probe(cfg_yes)
-check("lazy check: property present -> True, config read once, no print",
-      r_yes == (True, True, "") and cfg_yes.calls == 1, (r_yes, cfg_yes.calls))
-cfg_no = _Config(names=["content", "page_number"])
-r_no = probe(cfg_no)
-check("lazy check: property absent -> False, one [J2] line, read once",
-      r_no[:2] == (False, False) and cfg_no.calls == 1
-      and r_no[2].strip() == "[J2] collection has no position_on_page; "
-      "same-page letters follow chunk_id until it is re-ingested", r_no)
-cfg_bad = _Config(exc=RuntimeError("down"))
-r_bad = probe(cfg_bad)
-check("lazy check: config read raises -> False, one [J2] line naming the "
-      "exception type, never raises",
-      r_bad[:2] == (False, False) and cfg_bad.calls == 1
-      and r_bad[2].strip() == "[J2] could not read collection properties "
-      "(RuntimeError); not requesting position_on_page", r_bad)
+HAS = ["content", "page_number", "position_on_page"]
+LACKS = ["content", "page_number"]
 
-# N4: no chunks collection yet -> False, not cached, one [J2] line
-eng_none = _Engine()
-eng_none.chunks = None
-buf_none = io.StringIO()
-with contextlib.redirect_stdout(buf_none):
-    n_first = asyncio.run(has_pos(eng_none))
-check("lazy check: chunks is None -> False, not cached, one [J2] line",
-      n_first is False
-      and getattr(eng_none, "_has_position", None) is None
-      and buf_none.getvalue().strip() == "[J2] no chunks collection yet; "
-      "not requesting position_on_page", (n_first, buf_none.getvalue()))
-cfg_late = _Config(names=["content", "position_on_page"])
-eng_none.chunks = _Chunks(cfg_late)
-with contextlib.redirect_stdout(io.StringIO()):
-    n_later = asyncio.run(has_pos(eng_none))
-check("lazy check: after chunks is set, the property is found -> True",
-      n_later is True and cfg_late.calls == 1, (n_later, cfg_late.calls))
+# a. both copies have it
+ca1, ca2 = _Config(names=HAS), _Config(names=HAS)
+ra = _call(_engine([_pair("A", ca1), _pair("B", ca2)]))
+check("J2 copies: two copies, both have it -> True",
+      ra == (True, "") and ca1.calls == 1 and ca2.calls == 1, ra)
+
+# b. second copy lacks it
+cb1, cb2 = _Config(names=HAS), _Config(names=LACKS)
+rb = _call(_engine([_pair("A", cb1), _pair("B", cb2)]))
+check("J2 copies: one copy of two lacks the property -> False, "
+      "the printed line names that copy",
+      rb[0] is False and cb2.calls == 1
+      and rb[1].strip() == "[J2] copy B: CommentaryChunk has no "
+      "position_on_page; same-page order unknown until it is loaded again",
+      rb)
+
+# c. one copy's config.get raises
+cc1, cc2 = _Config(names=HAS), _Config(exc=RuntimeError("secret-detail"))
+rc = _call(_engine([_pair("A", cc1), _pair("B", cc2)]))
+check("J2 copies: one copy's config.get raises -> False, the line has the "
+      "type name, not the message",
+      rc[0] is False and "RuntimeError" in rc[1]
+      and "secret-detail" not in rc[1]
+      and rc[1].strip() == "[J2] copy B: could not read the properties of "
+      "CommentaryChunk (RuntimeError); not requesting position_on_page", rc)
+
+# d. no copy connected: False, nothing cached, later call finds it
+eng_d = _engine([])
+rd = _call(eng_d)
+cd = _Config(names=HAS)
+eng_d.copies.pairs = [_pair("A", cd)]
+rd2 = _call(eng_d)
+check("J2 copies: no copy connected -> False, one line, nothing cached "
+      "(a later call with a copy connected returns True)",
+      rd[0] is False and getattr(eng_d, "_has_position", None) is not None
+      and rd2 == (True, "") and cd.calls == 1
+      and rd[1].strip() == "[J2] no Weaviate copy connected; not "
+      "requesting position_on_page", (rd, rd2))
+eng_d0 = _engine([])
+_call(eng_d0)
+check("J2 copies: no copy connected -> self._has_position still unset",
+      getattr(eng_d0, "_has_position", None) is None)
+
+# e. same set twice: one read per copy in all
+ce1, ce2 = _Config(names=HAS), _Config(names=HAS)
+eng_e = _engine([_pair("A", ce1), _pair("B", ce2)])
+re1, re2 = _call(eng_e), _call(eng_e)
+check("J2 copies: same set of copies twice -> config.get once per copy "
+      "in all (cached)",
+      re1[0] is True and re2[0] is True and ce1.calls == 1
+      and ce2.calls == 1, (ce1.calls, ce2.calls))
+
+# f. a copy connects later: checked again
+cf1, cf2 = _Config(names=HAS), _Config(names=LACKS)
+eng_f = _engine([_pair("A", cf1)])
+rf1 = _call(eng_f)
+eng_f.copies.pairs = [_pair("A", cf1), _pair("B", cf2)]
+rf2 = _call(eng_f)
+check("J2 copies: a copy connects later (set changes) -> checked again, "
+      "the new copy's lack is seen",
+      rf1[0] is True and rf2[0] is False and cf2.calls == 1, (rf1, rf2))
+
+# g. never raises
+rg = _call(_engine(RuntimeError("boom")))
+check("J2 copies: connected_clients() itself raises -> False, never raises",
+      rg[0] is False and "boom" not in rg[1], rg)
 
 # N3: connect resets the cached answer after it rebinds self.chunks
 conn = None
@@ -488,7 +553,7 @@ for fname in ("setup_weaviate_schema.py", "copy_test_to_prod.py"):
 
 print()
 print("-" * 70)
-EXPECTED_CHECKS = 38
+EXPECTED_CHECKS = 41
 print("checks %d, fails %d" % (checks, len(failures)))
 if checks != EXPECTED_CHECKS:
     print("CHECK COUNT MOVED: expected %d, ran %d" % (EXPECTED_CHECKS, checks))

@@ -187,28 +187,47 @@ class GillSearchEngine:
         await self.copies.close()
 
     async def _has_position_on_page(self) -> bool:
-        """Does the CommentaryChunk collection have position_on_page? Decided
-        once per instance, on first use; never raises."""
-        cached = getattr(self, "_has_position", None)
-        if cached is not None:
-            return cached
-        if self.chunks is None:
-            print("[J2] no chunks collection yet; not requesting "
-                  "position_on_page")
-            return False
+        """Does every connected copy of the CommentaryChunk collection have
+        position_on_page? Cached per set of connected copies; never raises.
+
+        Limit: a copy that first connects inside a search (CopySet.run
+        connects lazily) was not checked; if it lacks the property, that one
+        search fails, and the next search sees the changed set of copies and
+        checks again."""
         try:
-            cfg = await self.chunks.config.get()
-            names = {p.name for p in cfg.properties}
-            found = "position_on_page" in names
-            if not found:
-                print("[J2] collection has no position_on_page; same-page "
-                      "letters follow chunk_id until it is re-ingested")
+            connected = self.copies.connected_clients()
+            key = tuple(address.name for address, _ in connected)
+            cached = getattr(self, "_has_position", None)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            if not connected:
+                print("[J2] no Weaviate copy connected; not requesting "
+                      "position_on_page")
+                return False
+            found = True
+            for address, client in connected:
+                try:
+                    cfg = await asyncio.wait_for(
+                        client.collections.get(self.chunks.name).config.get(),
+                        self.copies.deadline_s)
+                    names = {p.name for p in cfg.properties}
+                    if "position_on_page" not in names:
+                        found = False
+                        print("[J2] copy %s: %s has no position_on_page; "
+                              "same-page order unknown until it is loaded "
+                              "again" % (address.name, self.chunks.name))
+                except Exception as e:
+                    found = False
+                    print("[J2] copy %s: could not read the properties of %s "
+                          "(%s); not requesting position_on_page"
+                          % (address.name, self.chunks.name,
+                             type(e).__name__))
+            self._has_position = (key, found)
+            return found
         except Exception as e:
-            found = False
-            print("[J2] could not read collection properties (%s); not "
-                  "requesting position_on_page" % type(e).__name__)
-        self._has_position = found
-        return found
+            print("[J2] could not check position_on_page (%s); not "
+                  "requesting it" % type(e).__name__)
+            return False
 
     @observe(as_type="span", name="embedding-generation")
     async def _get_embedding(self, text: str) -> List[float]:
