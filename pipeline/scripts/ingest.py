@@ -68,11 +68,50 @@ except LookupError:
     nltk.download('punkt', quiet=True)
 
 
+def _load_collection_names_module():
+    """Load backend/collection_names.py by path (standard library only; the
+    backend directory is not a package and is not on sys.path here)."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[2] / "backend" / "collection_names.py"
+    spec = importlib.util.spec_from_file_location("gya_collection_names", str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_collection_names_mod = _load_collection_names_module()
+CollectionSettingError = _collection_names_mod.CollectionSettingError
+collection_names = _collection_names_mod.collection_names
+CHUNK_ENV = _collection_names_mod.CHUNK_ENV
+ENTITY_ENV = _collection_names_mod.ENTITY_ENV
+
+
+def check_named_collections(client, chunk_name: str, entity_name: str) -> None:
+    """Refuse (CollectionSettingError) unless both collections exist and the
+    chunk collection's mentions_entity link targets exactly entity_name.
+    Read-only; called before any write, and only when a name was set."""
+    for name in (chunk_name, entity_name):
+        if not client.collections.exists(name):
+            raise CollectionSettingError(
+                "collection %r does not exist in Weaviate" % name)
+    cfg = client.collections.get(chunk_name).config.get()
+    targets = [list(ref.target_collections) for ref in cfg.references
+               if ref.name == "mentions_entity"]
+    if targets != [[entity_name]]:
+        raise CollectionSettingError(
+            "collection %r: its mentions_entity link aims at %r, but the entity "
+            "collection is %r (%s / %s); refusing to write"
+            % (chunk_name, targets, entity_name, CHUNK_ENV, ENTITY_ENV))
+
+
 class GillIngestionEngine:
     """Orchestrates the ingestion of Gill Commentary into Weaviate."""
-    
+
     def __init__(self, weaviate_host: str = "localhost", weaviate_port: int = 80, ollama_url: str = "http://localhost:11434/api/embeddings", ollama_model: str = "qwen3-embedding"):
         """Initialize the ingestion engine."""
+        # Names first: a refused setting stops here, before any connection.
+        chunk_name, entity_name = collection_names(os.environ)
+        print(f"Weaviate collections: chunks={chunk_name} entities={entity_name}")
         # Connect to Weaviate with env var support
         weaviate_url = os.getenv("WEAVIATE_URL")
         weaviate_api_key = os.getenv("WEAVIATE_API_KEY")
@@ -118,8 +157,14 @@ class GillIngestionEngine:
         self.ollama_model = ollama_model
             
         # Get collection references
-        self.entities = self.client.collections.get("TheologicalEntity")
-        self.chunks = self.client.collections.get("CommentaryChunk")
+        if CHUNK_ENV in os.environ or ENTITY_ENV in os.environ:
+            try:
+                check_named_collections(self.client, chunk_name, entity_name)
+            except Exception:
+                self.client.close()
+                raise
+        self.entities = self.client.collections.get(entity_name)
+        self.chunks = self.client.collections.get(chunk_name)
         
         # Cache for entity deduplication
         self.entity_cache: Dict[Tuple[str, str], str] = {}  # (name, category) -> UUID
