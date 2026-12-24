@@ -47,6 +47,13 @@ export const SEARCH_ERROR_SENTENCE: Record<SearchErrorKind, string> = {
     other: 'Something went wrong with that search. Please try again, or write to us if it keeps happening.',
 };
 
+// The note under an answer when a requested range has verses Gill does not comment on: the backend's own
+// sentence (backend/main.py), or null when there are none. Refs are used as sent, trimmed.
+export function rangeGapNote(refs?: string[] | null): string | null {
+    const kept = (refs || []).map(r => (r || '').trim()).filter(Boolean);
+    return kept.length === 0 ? null : "Gill's commentary has no entry for " + kept.join(', ') + '.';
+}
+
 // The detail sent with a feedback report after a failed search: one line, at most ERROR_DETAIL_MAX
 // characters (worker/feedback.js LIMITS.errorDetail), or null.
 export const ERROR_DETAIL_MAX = 500;
