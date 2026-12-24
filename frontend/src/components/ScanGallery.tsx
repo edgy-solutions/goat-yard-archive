@@ -145,7 +145,9 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
             )}
             {/* No highlight canvas over a scan that failed: nothing is under it to highlight. */}
             {!failed && (
+                // A new scan gets a new, empty canvas, so the old scan's boxes have no pixels to show.
                 <canvas
+                    key={page.url}
                     ref={canvasRef}
                     className={`absolute top-0 left-0 pointer-events-none z-10 transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
                 />
