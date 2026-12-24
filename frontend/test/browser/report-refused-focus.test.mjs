@@ -38,7 +38,13 @@ const alertShows = (s, text) => waitFor(s, `[...document.querySelectorAll('${FOR
 const openForm = async (s) => s.press(await s.centreOf('footer button', 'Write to us'));
 const typeWords = async (s) => { await s.press(await s.centreOf(`${FORM} textarea`)); await s.type(WORDS); };
 const typeEmail = async (s, addr) => { await s.press(await s.centreOf(`${FORM} #report-reply-email`)); await s.type(addr); };
-const sendIt = async (s) => s.press(await s.centreOf(`${FORM} button[type=submit]`));
+// The visitor scrolls Send into sight before pressing it.  On a 390x844 phone, once the red line shows, the form's
+// own scroll box (a short-screen fix) is taller than the screen and Send's centre is below its bottom edge, so a
+// press at that point would land on the backdrop.  scrollIntoView stands in for the visitor's scroll.
+const sendIt = async (s) => {
+    await s.ev(`document.querySelector(${JSON.stringify(FORM + ' button[type=submit]')}).scrollIntoView({block:'nearest'})`);
+    return s.press(await s.centreOf(`${FORM} button[type=submit]`));
+};
 const closeIt = async (s) => s.press(await s.centreOf(`${FORM} button[aria-label=Close]`));
 
 for (const [name, size] of [['DESKTOP', DESKTOP], ['PHONE', PHONE]]) {
