@@ -83,9 +83,11 @@ Findings are ranked by what a visitor meets. Line numbers are at a852944.
   - main.py ~893-905 returns that text with `verified=True` and `evidence=[]`.
   - App.tsx:708-710 shows the green badge whenever `verified` is true.
   - `answer_unavailable` (main.py:1295), `unsupported_query` (:816) and `range_verses_without_commentary` (:904, :1304) are set, but nothing in frontend/src reads them.
-- **Tests:** frontend F3 ×4.
+- **Tests:** frontend F3 ×5.
   - The three "reads" tests need a property read (`.field`) in code. A type declaration or a comment does not count.
   - The badge test reads `verified` from main.py's return, so a main.py fix turns it green. A page-side fix changes the badge branch; its precondition then fails, and the badge COPY must be updated with that fix.
+  - The badge precondition knows three orders: before #30, #30 (evidence first), and the F3 fix (#98, 34c5d5b), where a failed answer or an unsupported reference also gives "No Passage Quoted". Exactly one must be found; two or none fail it.
+  - The fifth test (added with the third order, after cold review EP) gives passages back with `answer_unavailable` or `unsupported_query` set. Only the F3 rule turns it green; on #30's rule the page shows "Unverified". The badge test above cannot tell #30's rule from F3's, because no evidence alone sends both to "No Passage Quoted".
 
 ### F4. A label with zero padding changed makes a correct quote Unverified
 - **What a visitor sees:** a correct, word-for-word Gill quote under "⚠️ Unverified", and an empty citation marker.

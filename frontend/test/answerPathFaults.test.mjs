@@ -62,7 +62,8 @@ function visibleText(answer, evidence) {
     }).join('')).join('\n');
 }
 
-// The badge pieces, in order, for the two shapes App.tsx has had. #30 (d8605be) tests evidence length first.
+// The badge pieces, in order, for the three shapes App.tsx has had. #30 (d8605be) tests evidence length first;
+// the F3 fix (#98, 34c5d5b) also sends a failed answer and an unsupported reference to "No Passage Quoted".
 const BADGE_ORDER_OLD = ['{response.verified ? (', '✓ Verified Source',
     ') : response.refused && (response.partial_match_sids?.length ?? 0) > 0 ? (', 'Partial Coverage',
     ') : (', '⚠️ Unverified'];
@@ -70,6 +71,8 @@ const BADGE_ORDER_NEW = ['{(response.evidence?.length ?? 0) === 0 ? (', 'No Pass
     ') : response.verified ? (', '✓ Verified Source',
     ') : response.refused && (response.partial_match_sids?.length ?? 0) > 0 ? (', 'Partial Coverage',
     ') : (', '⚠️ Unverified'];
+const BADGE_ORDER_F3 = ['{response.answer_unavailable || response.unsupported_query || (response.evidence?.length ?? 0) === 0 ? (',
+    ...BADGE_ORDER_NEW.slice(1)];
 // Block comments, JSX `{/* */}` included, are removed first: a label kept only in a comment is not rendered
 // (cold review of d587196, I6: `✓ Verified Source {/* No Passage Quoted */}` passed the order).
 // `//` line comments too (cold review of a2ff9a1, I-3: a badge order in a `//` comment passed). Only a `//`
@@ -103,7 +106,10 @@ function orderFound(order) {
 }
 const OLD_FOUND = orderFound(BADGE_ORDER_OLD);
 const NEW_FOUND = orderFound(BADGE_ORDER_NEW);
-const BADGE_SHAPE = OLD_FOUND && !NEW_FOUND ? 'pre-#30' : NEW_FOUND && !OLD_FOUND ? '#30' : null;
+const F3_FOUND = orderFound(BADGE_ORDER_F3);
+// Exactly one of the three shapes, or none is recognised.
+const BADGE_SHAPE = [OLD_FOUND, NEW_FOUND, F3_FOUND].filter(Boolean).length !== 1 ? null
+    : OLD_FOUND ? 'pre-#30' : NEW_FOUND ? '#30' : 'F3';
 
 // ---------------------------------------------------------------------------------------------
 test('PRECONDITION: App.tsx has the answer split and match regexes', () => {
@@ -137,9 +143,9 @@ test('PRECONDITION: App.tsx has the reasoning-panel split and match regexes (~83
     // control: an ordinary label is split out and read, so page F5 cannot fail on regexes that read nothing
     assert.ok('a [NUMBERS_10_5_S01] b'.split(R_SPLIT_RE).includes('[NUMBERS_10_5_S01]'), 'control label not split out');
     assert.equal('[NUMBERS_10_5_S01]'.match(R_MATCH_RE)?.[1], 'NUMBERS_10_5_S01', 'control label not read');
-    // The badge COPY below is valid only while App.tsx has exactly one of the two known orders. Any other
+    // The badge COPY below is valid only while App.tsx has exactly one of the three known orders. Any other
     // change to the badge makes this precondition fail, and the COPY must be updated with it.
-    assert.ok(BADGE_SHAPE, `badge order: pre-#30 found=${OLD_FOUND}, #30 found=${NEW_FOUND}; exactly one must be`);
+    assert.ok(BADGE_SHAPE, `badge order: pre-#30 found=${OLD_FOUND}, #30 found=${NEW_FOUND}, F3 found=${F3_FOUND}; exactly one must be`);
 });
 // The empty-commentary return in main.py (~893-905), read from source because main.py cannot run here.
 const NO_COMMENTARY_AT = MAIN_PY.indexOf('answer=("No relevant commentary found."');
@@ -402,12 +408,15 @@ for (const f of ['answer_unavailable', 'unsupported_query', 'range_verses_withou
     });
 }
 // COPY: the badge rule of App.tsx ~707-722: verified, then refused with partial_match_sids, then Unverified.
-// The COPY follows whichever shape the precondition found: '#30' puts "No Passage Quoted" (no evidence) first.
+// The COPY follows whichever shape the precondition found: '#30' puts "No Passage Quoted" (no evidence) first;
+// 'F3' also puts a failed answer (answer_unavailable) and an unsupported reference there.
 const badgeOld = (r) => r.verified ? 'Verified Source'
     : (r.refused && (r.partial_match_sids || []).length > 0) ? 'Partial Coverage' : 'Unverified';
 const badge = BADGE_SHAPE === '#30'
     ? (r) => (r.evidence?.length ?? 0) === 0 ? 'No Passage Quoted' : badgeOld(r)
-    : badgeOld;
+    : BADGE_SHAPE === 'F3'
+        ? (r) => (r.answer_unavailable || r.unsupported_query || (r.evidence?.length ?? 0) === 0) ? 'No Passage Quoted' : badgeOld(r)
+        : badgeOld;
 test('F3: the "No relevant commentary found." response does not get "Verified Source"', (t) => {
     // verified is read from main.py's return, so a fix on either side (main.py or the badge rule) moves this test.
     const verified = /verified=True/.test(NO_COMMENTARY_TAIL.match(/verified=(True|False)/)?.[0] ?? '');
@@ -416,5 +425,19 @@ test('F3: the "No relevant commentary found." response does not get "Verified So
     // has: fail here, not pass beside a failed precondition (cold review of d587196, I6 on the stack).
     assert.ok(BADGE_SHAPE !== null, 'App.tsx badge shape not recognised (labels moved or only in a comment): this test cannot read the rendered rule');
     assert.notEqual(badge(response), 'Verified Source', 'verified=True and evidence=[] wears the green badge');
-    if (BADGE_SHAPE === '#30') t.diagnostic(`fixed on this tree by #30 (d8605be): evidence-first badge; main.py's return has verified=${verified ? 'True' : 'False'}`);
+    if (BADGE_SHAPE === '#30' || BADGE_SHAPE === 'F3') t.diagnostic(`fixed on this tree by #30's evidence-first badge (d8605be); main.py's return has verified=${verified ? 'True' : 'False'}`);
+});
+// EP (cold review of the third shape): evidence=[] alone sends both the '#30' and the 'F3' COPY to "No Passage
+// Quoted", so the check above cannot tell them apart. This one gives passages back, so only F3's own terms move it.
+test('F3: a failed answer, or a reference the page does not serve, does not wear a passage badge when passages came back', (t) => {
+    assert.ok(BADGE_SHAPE !== null, 'App.tsx badge shape not recognised (labels moved or only in a comment): this test cannot read the rendered rule');
+    const passage = [{ sentence_id: 'NUMBERS_10_5_S01', text: 'x' }];
+    const cases = [
+        ['answer_unavailable', { answer: 'x', verified: false, refused: true, evidence: passage, citations: [], answer_unavailable: true }],
+        ['unsupported_query', { answer: 'x', verified: false, refused: false, evidence: passage, citations: [], unsupported_query: 'cross_chapter' }],
+    ];
+    for (const [field, r] of cases) {
+        assert.equal(badge(r), 'No Passage Quoted', `${field} set and passages returned: the page shows "${badge(r)}"`);
+    }
+    if (BADGE_SHAPE === 'F3') t.diagnostic('fixed on this tree by F3 (#98, 34c5d5b): the badge reads answer_unavailable and unsupported_query');
 });
