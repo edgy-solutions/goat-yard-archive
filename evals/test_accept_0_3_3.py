@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 
 import accept_0_3_3 as acc  # noqa: E402
 
-EXPECTED_CHECKS = 66
+EXPECTED_CHECKS = 68
 checks = []
 
 
@@ -195,6 +195,14 @@ check("a cited SID absent from the context is a FAULT naming ADR-0006",
 fault, _ = acc.witness_draw(doc(answer="Gill says [ABC_S1].", verified=False))
 check("verified=False is a FAULT even when every cited SID resolves",
       fault is not None and "verified=False" in fault, True)
+
+# F5: a chapter-end label is mixed case (NUMBERS_10_End_S1). The verifier in
+# backend/main.py reads it, so this copy must too: an answer citing only one is
+# a clean draw, not "cites no sentence id".
+fault, obs = acc.witness_draw(doc(answer="Gill says [NUMBERS_10_End_S1].",
+                                  sids=("NUMBERS_10_End_S1",)))
+check("an answer citing only a chapter-end label is a clean draw (F5)", fault, None)
+check("...and that label is recorded as cited", obs["cited"], ["NUMBERS_10_End_S1"])
 
 
 # --- 4. image_id_check: an empty selector must FAIL, not pass -------------
