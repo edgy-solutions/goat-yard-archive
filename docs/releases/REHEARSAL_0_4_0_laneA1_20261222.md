@@ -222,6 +222,9 @@ F1, F3 and F5. Each is a fault with no fix in any draft, not a clash between dra
 | #87 again, after the R16 fix | 8d212ab | 7e42c9d | clean |
 | #90 F10 one sign-in key client per issuer | 7f16e92 | 308d69f | clean |
 | #40 the register, after the R17 fix | 8e609f2 | d05eb69 | clean |
+| #92 F11 quote marks | 36c8104 | 69961bf | clean |
+| #40 the register, with F21 | 269a2fa | 7660403 | clean |
+| #93 F21 one-chapter books | 75ca929 | 3c2cd03 | clean (verse_ref_query.py auto-merged with cd8b85c) |
 
 **R15 (#9 + #87, backend/gill_search.py `connect()`), resolved here.** #9 connects through two Weaviate
 copies, and #87 checks once, on one client, that the named collections exist. The merge does three things:
@@ -263,6 +266,20 @@ The non-zero lines are the expected ones:
 
 R16 and R17 are fixed in their own PRs. The open faults are F9 (waiting on Chris's choice of A, B or C on the
 waiting list), F11 (fix in progress) and the page file's F1, F3 and F5.
+
+**Every suite after #92, #40 and #93** (runner r3 = r2 plus the F21 register file; offline):
+- 69961bf: 56 rc 0. The new test_quote_marks_f11 is 9/9. The `_bc` register goes from 2 pass / 2 fail to
+  3 / 1: F10 and F11 pass, and F9 still fails.
+- 7660403: the same, plus the new F21 register at rc 1, as it should be with no fix in.
+- 3c2cd03: 58 rc 0. test_one_chapter_books_f21 is 20/20, test_verse_ref_query is 46/46 on the merged
+  file, and the F21 register now passes. 7 lines are not rc 0:
+  - the 4 helm renders WITHOUT Secret names, which must refuse, and do;
+  - `backend/test_answer_path_faults.py`: F2 x2 pass, 10 fail (F4 x4, F5 x2, F6 x2, F7, F8), as before;
+  - `_bc`: F9 fails;
+  - the page file: F1, F3 x3 and F5 fail.
+
+F11 and F21 are fixed in #92 and #93. Still failing in the registers on this tree: F4 to F9, and the page
+file's F1, F3 and F5. Nothing new clashes; R14, R15 and R2-R7 stand as above.
 
 ## Does NOT show
 
