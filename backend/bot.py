@@ -144,7 +144,9 @@ _FOOTNOTE_REF_RE = re.compile(r"\[\^[A-Za-z0-9_]+\]")
 _WHITESPACE_RE = re.compile(r"\s+")
 # Rebuilt Gill text also carries caret marks: `^t^` (a letter) and `^1^` (a digit).
 # The frontend renders only `[^digits]`, so a caret mark must never reach the visitor.
-_CARET_MARK_RE = re.compile(r"\^[A-Za-z0-9]{1,3}\^")
+# Only the forms the rebuilt text holds: ONE lowercase letter or ONE digit (Lane A3 vol.1 v13: 1,077 and 58,
+# nothing else). A wider class would let a word the model adds in carets ("^not^") be ignored by the match.
+_CARET_MARK_RE = re.compile(r"\^(?:[a-z]|[0-9])\^")
 # Anything that isn't a Unicode letter or digit is treated as a word boundary.
 # Hyphens, punctuation, curly quotes, brackets, etc. all collapse to spaces so
 # that "scape-goat" and "scapegoat" normalize the same way, and ":" vs ";" vs ","
@@ -188,7 +190,7 @@ def _normalize_for_quote_match(text: str) -> str:
     Normalization steps:
     - Strip markdown italics markers (`*x*` -> `x`) and underscores.
     - Strip `[^N]` footnote refs entirely.
-    - Strip caret marks (`^t^`, `^1^`: 1 to 3 letters or digits between two carets).
+    - Strip caret marks (`^t^`, `^1^`: one lowercase letter or one digit between two carets).
     - Lowercase (Gill's capitalization is meaningful for display, not for
       identifying which sentence the model is quoting from).
     - Replace ALL punctuation (and hyphens) with whitespace. This deliberately

@@ -110,9 +110,19 @@ def test_t8_lone_caret_is_not_a_mark():
     assert bot._normalize_for_quote_match("gath^t^ered") == "gathered"
     # Four characters between carets is not the mark form.
     assert bot._normalize_for_quote_match("a^abcd^b") == "a abcd b"
+    # Two or more letters, or a capital, is not the mark form either.
+    assert bot._normalize_for_quote_match("a^ab^b") == "a ab b"
+    assert bot._normalize_for_quote_match("a^T^b") == "a t b"
 
 
-_EXPECTED_TESTS = 8
+def test_t9_word_added_in_carets_still_fails():
+    # Cold review: a word the model adds between carets must not be ignored by the match.
+    answer = '"city were ^not^ gathered" %s' % SID
+    out, repairs, failures = _run(answer, GILL_DIGIT)
+    assert "quote_not_verbatim" in _reasons(failures), failures
+
+
+_EXPECTED_TESTS = 9
 
 
 def _all_tests():
