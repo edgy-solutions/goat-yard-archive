@@ -17,7 +17,13 @@ marks are not read as quotes. All sentences here are invented English; no Gill t
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Optional DIR argument (script mode only): a tree holding backend/ to judge, for mutants.
+if len(sys.argv) > 1 and os.path.isdir(os.path.join(sys.argv[1], "backend")):
+    _ROOT = os.path.abspath(sys.argv[1])
+sys.path.insert(0, _ROOT)
+
+import ast  # noqa: E402
 
 from backend import bot  # noqa: E402
 
@@ -122,8 +128,115 @@ def test_j_answer_text_unchanged():
     assert _reasons(fail) == ["uncited_quote"], fail
 
 
+QUESTION = 'Is it true that "the lamb of the hills" was a king?'
+
+
+def _runq(answer, question, chunks=CHUNKS):
+    saved = bot._try_repair_quote_llm
+    bot._try_repair_quote_llm = lambda quote_raw, source_text: None
+    try:
+        return bot._repair_quotes_in_answer(answer, chunks, question=question)
+    finally:
+        bot._try_repair_quote_llm = saved
+
+
+def test_k_a_quote_from_the_visitors_own_question_gives_no_uncited_quote_failure():
+    ans = 'You asked about "the lamb of the hills" and he says "the old king ruled well" [A_S01].'
+    _, _, fail = _runq(ans, QUESTION)
+    assert fail == [], fail
+    # Case and spacing differences in the echo are normalized like any other quote.
+    _, _, fail2 = _runq(ans.replace("the lamb", "The  lamb"), QUESTION)
+    assert fail2 == [], fail2
+
+
+def test_l_a_quote_not_in_the_question_still_fails_when_a_question_is_given():
+    ans = 'You asked about "the lamb of the hills" and "words nobody ever wrote" and "the old king ruled well" [A_S01].'
+    _, _, fail = _runq(ans, QUESTION)
+    assert _reasons(fail) == ["uncited_quote"] and fail[0]["quote"] == "words nobody ever wrote", fail
+    # The echo with no question given (or a different one) is not exempt.
+    _, _, fail2 = _runq('He said "the lamb of the hills" and "the old king ruled well" [A_S01].', "Who was the king?")
+    assert _reasons(fail2) == ["uncited_quote"], fail2
+    _, _, fail3 = _run('He said "the lamb of the hills" and "the old king ruled well" [A_S01].')
+    assert _reasons(fail3) == ["uncited_quote"], fail3
+
+
+def test_m_forward_passes_question_to_the_repair_call():
+    with open(bot.__file__, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    fwd = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "forward"
+           and [a.arg for a in n.args.args][:2] == ["self", "question"]]
+    assert fwd, "no forward(self, question, ...) found"
+    calls = [c for f in fwd for c in ast.walk(f) if isinstance(c, ast.Call)
+             and getattr(c.func, "id", None) == "_repair_quotes_in_answer"]
+    assert calls, "forward has no _repair_quotes_in_answer call"
+    for c in calls:
+        kw = {k.arg: k.value for k in c.keywords}
+        assert isinstance(kw.get("question"), ast.Name) and kw["question"].id == "question", ast.dump(c)[:200]
+
+
+def test_n_quote_spanning_a_newline_is_checked():
+    bad = 'He wrote "invented words\nhere" and "the old king ruled well" [A_S01].'
+    _, _, fail = _run(bad)
+    assert _reasons(fail) == ["uncited_quote"], fail
+    assert bot._uncited_quotes(bad) == ["invented words\nhere"], bot._uncited_quotes(bad)
+    wrapped = {"[A_S01]": {"gill": "The old king ruled well over the hill\ncountry and the people loved the feast.",
+                           "kjv": "", "scripture": False}}
+    good = 'He wrote "the hill\ncountry and the people" and "the old king ruled well" [A_S01].'
+    _, _, fail2 = _run(good, wrapped)
+    assert fail2 == [], fail2
+    # Same words, newline in the quote but a plain space in the source.
+    _, _, fail3 = _run('He wrote "hill\ncountry and the people" and "the old king ruled well" [A_S01].')
+    assert fail3 == [], fail3
+
+
+def test_o_odd_count_of_quote_marks_gives_exactly_one_unbalanced_quote():
+    ans = 'A stray " mark. Then he said "the old king ruled well" and also "the people loved the harvest feast" [A_S01].'
+    _, _, fail = _run(ans)
+    assert _reasons(fail).count("unbalanced_quote") == 1, fail
+    u = [f for f in fail if f["reason"] == "unbalanced_quote"][0]
+    assert u == {"quote": "", "sentence_id": "", "reason": "unbalanced_quote"}, u
+    # Mixed curly marks count too: one opening curly mark, never closed.
+    odd_curly = "He said " + chr(0x201C) + "the old king ruled well" + chr(0x201D) + " [A_S01] and " + chr(0x201C) + "more."
+    _, _, fail2 = _run(odd_curly)
+    assert _reasons(fail2).count("unbalanced_quote") == 1, fail2
+
+
+def test_p_even_count_of_quote_marks_gives_no_unbalanced_quote():
+    for ans in ('He said "the old king ruled well" [A_S01].',
+                'He said "the people loved the harvest feast" and "the old king ruled well" [A_S01].',
+                "No marks here at all [A_S01].",
+                "He said " + chr(0x201C) + "the old king ruled well" + chr(0x201D) + " [A_S01]."):
+        _, _, fail = _run(ans)
+        assert "unbalanced_quote" not in _reasons(fail), (ans, fail)
+
+
+def test_q_existing_positional_callers_still_work():
+    saved = bot._try_repair_quote_llm
+    bot._try_repair_quote_llm = lambda quote_raw, source_text: None
+    try:
+        ans = 'He wrote "the old king ruled well" [A_S01].'
+        r2 = bot._repair_quotes_in_answer(ans, CHUNKS)
+        r3 = bot._repair_quotes_in_answer(ans, CHUNKS, frozenset())
+    finally:
+        bot._try_repair_quote_llm = saved
+    assert r2[2] == [] and r3[2] == [], (r2, r3)
+    assert r2[0] == ans and r3[0] == ans
+
+
+def test_r_doubled_close_on_a_cited_quote_is_not_unbalanced():
+    # QUOTE_WITH_CITE_RE accepts a doubled close ("...""  [SID]) on purpose
+    # (test_quote_cite_pairing); its marks are counted with the cited quote, not as stray.
+    ans = 'He said "the old king ruled well"" [A_S01].'
+    assert ans.count('"') % 2 == 1, "precondition: the raw answer has an odd mark count"
+    _, _, fail = _run(ans)
+    assert "unbalanced_quote" not in _reasons(fail), fail
+    # ...but a stray mark outside the cited quote still counts.
+    _, _, fail2 = _run('A stray " mark. ' + ans)
+    assert _reasons(fail2).count("unbalanced_quote") == 1, fail2
+
+
 # A hand-rolled suite reports what it happened to collect. Assert the COUNT.
-EXPECTED_TESTS = 10
+EXPECTED_TESTS = 18
 
 if __name__ == "__main__":
     import traceback
