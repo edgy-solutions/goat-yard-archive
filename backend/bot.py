@@ -522,8 +522,17 @@ def _repair_quotes_in_answer(
                 # Determine provenance of the repaired span. Substring check
                 # against the gill source is enough — if the model was
                 # paraphrasing a Gill phrase, the repair lands in gill_src; if it
-                # was paraphrasing KJV, it lands in kjv_src.
-                if repaired and repaired in gill_src and _earns_gill_credit(repaired):
+                # was paraphrasing KJV, it lands in kjv_src. F4: the repaired span
+                # must also sit on word boundaries of the normalized Gill text, or
+                # a repair that starts or ends inside a word would earn credit.
+                if (
+                    repaired
+                    and repaired in gill_src
+                    and _earns_gill_credit(repaired)
+                    and _find_at_word_boundary(
+                        _normalize_for_quote_match(repaired), _normalize_for_quote_match(gill_src)
+                    ) >= 0
+                ):
                     sids_with_gill_quote.update(in_context)
                 repairs.append({
                     "quote": quote_raw[:120],

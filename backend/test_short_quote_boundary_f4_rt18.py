@@ -159,7 +159,25 @@ def _():
     assert bot.MIN_WORDS_FOR_GILL_CREDIT == 2
 
 
-EXPECTED_CHECKS = 15
+@check("c: a repair that starts or ends inside a word earns no Gill credit")
+def _():
+    gill = "The king overruled the court and the people were glad."
+    # difflib repairs these to spans that end / start mid-word ("overr", "verruled").
+    for answer in ('Gill says "xx the king overr" [A_S01]', 'Gill says "zzzz verruled the court zzzz" [A_S01]'):
+        _, repairs, failures = _run(answer, gill)
+        assert repairs, (answer, repairs)
+        assert "no_gill_quote_for_citation" in _reasons(failures), (answer, repairs, failures)
+
+
+@check("c: a whole-word repair still earns Gill credit")
+def _():
+    gill = "The king overruled the court and the people were glad."
+    _, repairs, failures = _run('Gill says "the king overrulled the court and" [A_S01]', gill)
+    assert repairs, repairs
+    assert failures == [], failures
+
+
+EXPECTED_CHECKS = 17
 
 if __name__ == "__main__":
     import traceback
