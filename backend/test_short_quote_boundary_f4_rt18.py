@@ -28,13 +28,22 @@ NORM = bot._normalize_for_quote_match
 SRC = NORM("The ruler ruled in a strange manner, and the people were glad.")
 
 
-def _run(answer, gill, kjv=""):
+def _run(answer, gill, kjv="", floor_off=False):
+    """floor_off: the checks of the step-3 CREDIT gate need a repair to reach it. Where the
+    read-through 18 F2 coverage floor (_repair_keeps_quote) is present, it drops these short
+    repairs first, so for those checks only it is stubbed to accept. Precondition stated:
+    those checks test the credit gate alone, not what the floor lets through."""
     saved = bot._try_repair_quote_llm
+    saved_floor = getattr(bot, "_repair_keeps_quote", None)
     bot._try_repair_quote_llm = lambda quote_raw, source_text: None
+    if floor_off and saved_floor is not None:
+        bot._repair_keeps_quote = lambda quote_raw, repaired: True
     try:
         return bot._repair_quotes_in_answer(answer, {"[A_S01]": {"gill": gill, "kjv": kjv}})
     finally:
         bot._try_repair_quote_llm = saved
+        if saved_floor is not None:
+            bot._repair_keeps_quote = saved_floor
 
 
 def _reasons(failures):
@@ -135,7 +144,7 @@ def _():
 @check("c: a one-word REPAIRED span earns no credit")
 def _():
     g = "The extraordinarily wise king sat."
-    _, repairs, failures = _run('He "extraordinarilyy" [A_S01]', g)
+    _, repairs, failures = _run('He "extraordinarilyy" [A_S01]', g, floor_off=True)
     assert repairs and repairs[0]["repaired"] == "extraordinarily", repairs
     assert _reasons(failures) == ["no_gill_quote_for_citation"], failures
 
@@ -143,7 +152,7 @@ def _():
 @check("c: a two-word REPAIRED span earns the credit")
 def _():
     g = "The extraordinarily wise king sat."
-    _, repairs, failures = _run('He "extraordinarily wisee" [A_S01]', g)
+    _, repairs, failures = _run('He "extraordinarily wisee" [A_S01]', g, floor_off=True)
     assert repairs and repairs[0]["repaired"] == "extraordinarily wise", repairs
     assert failures == [], failures
 
@@ -164,7 +173,7 @@ def _():
     gill = "The king overruled the court and the people were glad."
     # difflib repairs these to spans that end / start mid-word ("overr", "verruled").
     for answer in ('Gill says "xx the king overr" [A_S01]', 'Gill says "zzzz verruled the court zzzz" [A_S01]'):
-        _, repairs, failures = _run(answer, gill)
+        _, repairs, failures = _run(answer, gill, floor_off=True)
         assert repairs, (answer, repairs)
         assert "no_gill_quote_for_citation" in _reasons(failures), (answer, repairs, failures)
 
