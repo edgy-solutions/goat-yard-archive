@@ -303,6 +303,20 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
             citedPage, loadedByPage(pages, imagesLoaded));
         if (blocking.length > 0) return;
 
+        // D-008 20261224: wait for a reloading scan; never for a failed one.
+        // The loaded record is keyed by URL, so a scan seen on an earlier visit still reads
+        // "loaded" while its picture is fetched again. A needed leaf whose <img> is in the
+        // page but not complete is that case: hold (the load re-runs this effect). A leaf is
+        // needed by the same rule as pagesBlockingScroll: at or before the cited page (its
+        // height shifts the cited leaf's offsetTop) or carrying boxes. A failed scan renders
+        // no <img> at all, so it never waits here.
+        const reloading = pages.some(p => {
+            if (!(p.page <= citedPage || p.boxes.length > 0)) return false;
+            const img = document.getElementById(`gallery-page-${p.page}`)?.querySelector('img');
+            return !!img && !img.complete;
+        });
+        if (reloading) return;
+
         // Delay slightly for layout paint
         const timeout = setTimeout(() => {
             const container = containerRef.current;

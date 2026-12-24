@@ -25,7 +25,9 @@ const chunk = (type, data) => {
     return Buffer.concat([len, t, sum]);
 };
 const PNG = (() => {
-    const W = 336, H = 540;   // a real scan is 3360 x 5400
+    // HB 20261224: the real scan size.  The gallery scales boxes by the picture's own natural size (F17), so the
+    // boxes below (3360 x 5400 frame) land where intended only on a picture of that size.
+    const W = 3360, H = 5400;
     const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8;
     const raw = Buffer.alloc((W + 1) * H, 255);
     for (let y = 0; y < H; y++) raw[y * (W + 1)] = 0;
