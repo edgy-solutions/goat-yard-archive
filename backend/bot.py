@@ -674,9 +674,47 @@ _ZONE3_NEGATION_RE = re.compile(
 # a verified quote within 120 chars (e.g., "Gill distinguishes the sign
 # from the substance: 'circumcision was...'" [SID]). Applied uniformly to
 # all three patterns.
+# Read-through 20: the three character classes were meant to hold the plain
+# mark and both curly marks, but held three plain marks, so a curly-quoted
+# lead-in was not exempted and the sweep then altered the quote it introduces
+# while the verified badge (earned before the sweep) stayed on. Built with
+# chr() so this file holds no non-ASCII. Known limit, unchanged: the label
+# part reads upper case only.
+_QUOTE_MARKS = '"' + chr(0x201C) + chr(0x201D)
 _QUOTE_AFTER_MATCH_RE = re.compile(
-    r'["""].{1,200}?["""][^"""\n\[\]]{0,80}\[[A-Z0-9_]+_S\d+\]'
+    '[' + _QUOTE_MARKS + '].{1,200}?[' + _QUOTE_MARKS + ']'
+    '[^' + _QUOTE_MARKS + r'\n\[\]]{0,80}\[[A-Z0-9_]+_S\d+\]'
 )
+
+
+def _quoted_spans(text: str) -> List[Tuple[int, int]]:
+    """Offsets (start, end) of every quoted span in text, end exclusive and
+    including the closing mark. Plain marks (0x22) pair in order: the 1st
+    opens, the 2nd closes, and so on. A curly opener (0x201C) closes at the
+    next curly closer (0x201D). An opener with no closer runs to the end.
+
+    Read-through 20: the Zone-3 sweep runs AFTER the quote check, so a change
+    inside a quote would show altered words under a verified badge. The sweep
+    uses these spans to leave quotes untouched."""
+    spans: List[Tuple[int, int]] = []
+    plain = [i for i, ch in enumerate(text) if ch == '"']
+    for k in range(0, len(plain), 2):
+        start = plain[k]
+        end = plain[k + 1] + 1 if k + 1 < len(plain) else len(text)
+        spans.append((start, end))
+    pos = 0
+    while True:
+        start = text.find(chr(0x201C), pos)
+        if start < 0:
+            break
+        close = text.find(chr(0x201D), start + 1)
+        if close < 0:
+            spans.append((start, len(text)))
+            break
+        spans.append((start, close + 1))
+        pos = close + 1
+    spans.sort()
+    return spans
 
 
 def _suppress_zone3(answer: str) -> Tuple[str, List[dict]]:
@@ -746,6 +784,24 @@ def _suppress_zone3(answer: str) -> Tuple[str, List[dict]]:
                 working.append(sentence)
                 continue
 
+            # Read-through 20: a sentence that is not exempted but overlaps a
+            # quoted span (the splitter cuts at ". " inside a quote, so a
+            # sentence can be half a quote) is kept whole. The sweep runs after
+            # the quote check; cutting here would alter quoted words under a
+            # badge the unaltered quote earned.
+            sent_start = sentence_end - len(sentence)
+            if any(sent_start < q_end and sentence_end > q_start
+                   for q_start, q_end in _quoted_spans(text)):
+                excised.append({
+                    "paragraph_index": i,
+                    "pattern": trip["pattern"],
+                    "matched": trip["matched"],
+                    "sentence": sentence.strip(),
+                    "action": "kept_overlaps_quote",
+                })
+                working.append(sentence)
+                continue
+
             is_paragraph_opener = (this_sent_index == 0)
             replacement, tail_edit = _template_for_content_introducer(
                 sentence, paragraph_tail, paragraphs, i, is_paragraph_opener
@@ -775,7 +831,22 @@ def _suppress_zone3(answer: str) -> Tuple[str, List[dict]]:
                 assembled = _apply_tail_edit(assembled, rec["tail_edit"])
         out.append(assembled)
 
-    return "".join(out), excised
+    result = "".join(out)
+    # Read-through 20: final guard. Every quoted span of the input must occur
+    # verbatim in the output; if any does not, the sweep changed a quote after
+    # the quote check, so give the input back unchanged (with the records so
+    # far and one record saying why).
+    for q_start, q_end in _quoted_spans(answer):
+        if answer[q_start:q_end] not in result:
+            excised.append({
+                "paragraph_index": None,
+                "pattern": "quote_guard",
+                "matched": answer[q_start:q_end][:80],
+                "sentence": "",
+                "action": "sweep_reverted_quote_changed",
+            })
+            return answer, excised
+    return result, excised
 
 
 # Structural bookend enforcement (ADR-0008 Layer 2 amendment 2026-07-06).
