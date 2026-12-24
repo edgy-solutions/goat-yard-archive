@@ -1037,6 +1037,7 @@ class GillIngestionEngine:
                             "chapter": int(self.parse_verse_ref(verse_ref)[1].split(':')[0]) if self.parse_verse_ref(verse_ref)[1] else 0,
                             "volume": volume,
                             "page_number": page_num,
+                            "position_on_page": i, # 0-based position in the page's alignment list (reading order)
                             "lemma": lemma, # Store the extracted lemma for UI display
                             "scan_json": json.dumps(scan_data_to_store) if scan_data_to_store else None,
                             "sentence_data": json.dumps(sentence_data), # Serialized JSON blob
