@@ -701,13 +701,13 @@ function App() {
 
                     {/* Error Banner */}
                     {error && errorKind === 'rate_limit' && (
-                        <div className="bg-amber-50/50 border-l-4 border-amber-700/50 text-amber-900 p-4 rounded-r shadow-sm text-sm backdrop-blur-sm">
+                        <div role="alert" className="bg-amber-50/50 border-l-4 border-amber-700/50 text-amber-900 p-4 rounded-r shadow-sm text-sm backdrop-blur-sm">
                             <span className="italic font-serif text-[#5D4037]">{SEARCH_ERROR_SENTENCE.rate_limit}</span>
                         </div>
                     )}
 
                     {error && errorKind === 'backend_unavailable' && (
-                        <div className="bg-stone-50/70 border-l-4 border-stone-600/60 text-stone-800 p-5 rounded-r shadow-sm backdrop-blur-sm">
+                        <div role="alert" className="bg-stone-50/70 border-l-4 border-stone-600/60 text-stone-800 p-5 rounded-r shadow-sm backdrop-blur-sm">
                             <h3 className="font-serif text-lg text-[#3E2723] mb-2">The commentary index is temporarily unavailable.</h3>
                             <p className="text-sm leading-relaxed text-stone-700">
                                 {SEARCH_ERROR_SENTENCE.backend_unavailable}
@@ -740,7 +740,7 @@ function App() {
                     )}
 
                     {error && (errorKind === 'bad_request' || errorKind === 'other') && (
-                        <div className="bg-red-50/50 border-l-4 border-red-800/50 text-red-900 p-4 rounded-r shadow-sm text-sm backdrop-blur-sm">
+                        <div role="alert" className="bg-red-50/50 border-l-4 border-red-800/50 text-red-900 p-4 rounded-r shadow-sm text-sm backdrop-blur-sm">
                             {SEARCH_ERROR_SENTENCE[errorKind]}
                             <button
                                 onClick={() => handleReportOpen('after_failure')}
@@ -750,6 +750,11 @@ function App() {
                             </button>
                         </div>
                     )}
+
+                    <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+                        {/* Always mounted so screen readers hear the change; errors are announced by their role="alert" banners. */}
+                        {loading ? 'Consulting the Expositor.' : response ? 'Answer ready.' : ''}
+                    </div>
 
                     {/* Loading State */}
                     {loading && (
