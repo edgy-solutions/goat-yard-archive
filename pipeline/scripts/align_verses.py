@@ -330,6 +330,14 @@ class VerseAligner:
     
     def load_markdown(self, page_name: str) -> str:
         """Load markdown text for a page from vision model output."""
+        def _checked_read(content, path):
+            # F36: an empty vision read gives no verses; say so (the content is returned as it is)
+            if not content.strip():
+                logging.error(
+                    f"  [F36] The vision read for page {page_name} is empty ({path}); "
+                    f"the page will give no verses")
+            return content
+
         # Try vision model output directory first (qwen subdirectory)
         vision_dirs = list(self.extracted_dir.glob("qwen*"))
         if vision_dirs:
@@ -338,22 +346,22 @@ class VerseAligner:
             if norm_md_path.exists():
                 logging.info(f"Using normalized markdown: {norm_md_path}")
                 with open(norm_md_path, 'r', encoding='utf-8') as f:
-                    return f.read()
+                    return _checked_read(f.read(), norm_md_path)
 
             # Fallback to raw markdown in vision dir
             md_path = vision_dirs[0] / f"{page_name}.md"
             if md_path.exists():
                 logging.info(f"Using vision model markdown: {md_path}")
                 with open(md_path, 'r', encoding='utf-8') as f:
-                    return f.read()
-        
+                    return _checked_read(f.read(), md_path)
+
         # Fall back to main directory
         md_path = self.extracted_dir / f"{page_name}.md"
         if not md_path.exists():
             raise FileNotFoundError(f"Markdown not found: {md_path}")
-        
+
         with open(md_path, 'r', encoding='utf-8') as f:
-            return f.read()
+            return _checked_read(f.read(), md_path)
     
     def extract_verses_regex(self, text: str, metadata: Dict, page_name: str = None) -> List[Dict]:
         """
@@ -518,6 +526,31 @@ class VerseAligner:
                     if head_n == 1 and head_pos > matches[0].start():
                         new_book_pos = head_pos
                         break
+        # F37: a title line for the page's book (all capitals, the book name as a whole word) between
+        # the last marker before the new-book heading and the first marker after it (before or after
+        # the heading) shows the markers after the heading belong to the page's book. Without one
+        # they stay held (F29). Only when the metadata itself puts the page at the book's chapter 1
+        # (c0 is None): when the metadata chapter is the old book's, the page's book is the old book
+        # and the new book is not known, whatever title lines stand there (GX review 20261224).
+        # A line with a digit (a running head such as "706 NUMBERS. CH.I. V") or the word END
+        # ("THE END OF LEVITICUS.") is not a title line.
+        new_book_titled = False
+        if new_book_pos is not None and c0 is None:
+            before_nb = [m for m in matches if m.start() < new_book_pos]
+            region_start = before_nb[-1].cstart if before_nb else 0
+            if region_start > 0 and text[region_start - 1] != '\n':
+                nl = text.find('\n', region_start)  # the rest of the marker's own line is not a whole line
+                region_start = nl + 1 if nl >= 0 else len(text)
+            after_nb = [m for m in matches if m.start() > new_book_pos]
+            region_end = after_nb[0].start() if after_nb else len(text)
+            name_re = re.compile(r'\b' + re.escape(str(book).upper()) + r'\b')
+            for line in text[region_start:max(region_start, region_end)].splitlines():
+                shown = line.strip(' \t').lstrip('#* \t').rstrip('.:* \t')
+                letters = [ch for ch in shown if ch.isalpha()]
+                if (letters and all(ch.isupper() for ch in letters) and name_re.search(shown.upper())
+                        and not any(ch.isdigit() for ch in shown) and not re.search(r'\bEND\b', shown)):
+                    new_book_titled = True
+                    break
         # chapter of each heading; the heading number unless the KJV check below corrects it
         head_chap = [n for _, n in heads]
         if not (use_heads and matches and c0 is not None and new_book_pos is None and heads[0][1] != 1):
@@ -674,7 +707,7 @@ class VerseAligner:
             found_verse_nums.add(int(verse_num))
             if use_heads:
                 # F29: the chapter in force where this verse stands
-                if new_book_pos is not None and match.start() > new_book_pos:
+                if new_book_pos is not None and match.start() > new_book_pos and not new_book_titled:
                     verse_ref = _unplaced_ref(verse_num, chapter_unknown=True)
                     logging.error(
                         f"  [F29] Verse marker {verse_num} follows a chapter heading numbered 1 in the "
@@ -684,12 +717,14 @@ class VerseAligner:
                     head_at = [(hp, c) for (hp, _), c in zip(heads, head_chap)]
                     verse_chapter = chapter_at(match.start(), head_at, c0)
                     if verse_chapter is None:
-                        logging.warning(
-                            f"  [F29] Chapter of verse marker {verse_num} not known from this page "
-                            f"(book {book}); using the metadata chapter {chapter}"
+                        # F37: the marker stands before a new book's first heading (no chapter in force)
+                        verse_ref = _unplaced_ref(verse_num, chapter_unknown=True)
+                        logging.error(
+                            f"  [F37] Verse marker {verse_num} on page {page_name} (book {book}) stands "
+                            f"before a new book's first chapter heading; its book is not known from "
+                            f"this page, verse kept as {verse_ref!r}"
                         )
-                        verse_chapter = chapter
-                    if lengths is not None and label_possible(lengths, book, verse_chapter, int(verse_num)) is False:
+                    elif lengths is not None and label_possible(lengths, book, verse_chapter, int(verse_num)) is False:
                         # F29 step 3: a marker after a heading that belongs to the chapter before it
                         before = [i for i, (hp, _) in enumerate(heads) if hp <= match.start()]
                         if before:
@@ -704,7 +739,8 @@ class VerseAligner:
                             logging.error(
                                 f"  [F29] impossible label {book} {verse_chapter}:{verse_num} held "
                                 f"(page {page_name})")
-                    verse_ref = f"{book} {verse_chapter}:{verse_num}"
+                    if verse_chapter is not None:
+                        verse_ref = f"{book} {verse_chapter}:{verse_num}"
             elif chapter_known:
                 verse_ref = f"{book} {chapter}:{verse_num}"
             else:
