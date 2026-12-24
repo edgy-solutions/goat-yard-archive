@@ -10,6 +10,7 @@ from typing import List, Dict, Any, Optional
 from langfuse import observe
 from .bible_mapping import BIBLE_BOOK_MAP
 from .verse_ref_query import parse_verse_query, verse_sort_key
+from .sid_collisions import disambiguate_sentence_ids
 from . import printed_pages
 
 class GillSearchEngine:
@@ -418,6 +419,9 @@ class GillSearchEngine:
                 key=lambda c: verse_sort_key(c.get("verse_ref") or "",
                                              ref_order))
 
+        # F44: two chunks with one label carry identical sentence ids; give
+        # each colliding chunk ids of its own before anyone keys on them.
+        results = disambiguate_sentence_ids(results)
         return results
 
     async def get_available_books(self) -> List[str]:
