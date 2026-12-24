@@ -232,11 +232,11 @@ def main():
         sys.exit(1)
 
     plain = "alpha beta gamma delta"
-    marked = "Ver. 3. alpha beta gamma Ver. 4. delta epsilon zeta"
-    spill_marked = "intro words here Ver. 4. delta epsilon zeta Ver. 5. eta theta"
-    spill_v1 = "intro words here Ver. 1. delta epsilon"
+    marked = "Ver. 3. alpha beta gamma Ver. 4. Delta epsilon zeta"
+    spill_marked = "intro words here Ver. 4. Delta epsilon zeta Ver. 5. Eta theta"
+    spill_v1 = "intro words here Ver. 1. Delta epsilon"
     spill_v1_hdr = "book intro words\n# Chapter V\nchapter intro words\nVer. 1. delta epsilon"
-    spill_bad = "intro words here Ver. 4. delta epsilon"
+    spill_bad = "intro words here Ver. 4. Delta epsilon"
 
     calls = []  # dicts: refs, book, chapter, newform, allow_pre
 

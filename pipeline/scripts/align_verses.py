@@ -416,14 +416,90 @@ class VerseAligner:
             if parts and parts[0].strip().isdigit():
                 start_verse_ref = parts[0].strip()
         
-        # Remove footnote definitions from the end of the text
-        # They typically start with [^1]: ...
-        # Find the first occurrence of a footnote definition and truncate text there
-        footnote_match = re.search(r'\n\s*\[\^\d+\]:', text)
-        if footnote_match:
-            text = text[:footnote_match.start()]
-            
-        matches = list(self.verse_pattern.finditer(text))
+        # F30-F32 verse heads: plain "Ver. N." (the old pattern) plus, at a line start only,
+        # grouped / mis-pointed heads. Kept inside this method (no new module names).
+        plain_re = re.compile(r'Ver\.\s*(\d+)\.')
+        group_re = re.compile(
+            r'^[ \t\ufeff*_]*(Ver\.\s*(\d+)((?:\s*[,\-\u2014\u2013]\s*\d+)*))([.:]?[*_]*)(?=\s)', re.M)
+
+        def _line_start(s, pos):
+            return s[s.rfind('\n', 0, pos) + 1:pos].strip(' \t\ufeff*_') == ''
+
+        def _upper_follows(s, pos, need_space=False):
+            m_a = re.compile(r'\s[\s*_]*(\S)' if need_space else r'[\s*_]*(\S)').match(s, pos)
+            return bool(m_a) and m_a.group(1).isupper()
+
+        class _Head:
+            def __init__(self, start, label, cstart):
+                self.s, self.label, self.cstart, self.content = start, label, cstart, ""
+
+            def start(self):
+                return self.s
+
+            def group(self, i):
+                return self.label if i == 1 else self.content
+
+        def _find_heads(s):
+            found = []
+            plain_starts = set()
+            for pm in plain_re.finditer(s):
+                # F32: mid-line, a plain head counts only when an upper-case letter follows
+                if _line_start(s, pm.start()) or _upper_follows(s, pm.end()):
+                    found.append(_Head(pm.start(), pm.group(1), pm.end()))
+                    plain_starts.add(pm.start())
+            for gm in group_re.finditer(s):
+                st = gm.start(1)
+                if st in plain_starts or (not gm.group(3) and gm.group(4) == '.'):
+                    continue  # the plain form: today's behaviour
+                if not _upper_follows(s, gm.end(), need_space=True):
+                    continue
+                nums = [int(gm.group(2))] + [int(x) for x in re.findall(r'\d+', gm.group(3))]
+                shown = re.sub(r'\s+', '', gm.group(1)[len('Ver.'):])
+                if any(b <= a for a, b in zip(nums, nums[1:])):
+                    logging.warning(
+                        f"  [F30] head group {shown} on page {page_name} does not increase; not a group")
+                    continue
+                logging.info(
+                    f"  [F30] grouped/mis-pointed head {shown} on page {page_name}: "
+                    f"labelled with its first verse {nums[0]}")
+                found.append(_Head(st, str(nums[0]), gm.end()))
+            found.sort(key=lambda h: h.s)
+            for i, h in enumerate(found):
+                h.content = s[h.cstart:(found[i + 1].s if i + 1 < len(found) else len(s))]
+            return found
+
+        def _is_head_line(line):
+            if re.match(r'^[ \t\ufeff*_]*Ver\.\s*\d+\.', line):
+                return True
+            gm = group_re.match(line)
+            return bool(gm) and _upper_follows(line, gm.end(), need_space=True)
+
+        def _drop_footnote_blocks(s):
+            """F31: remove each "[^n]:" definition block (the line and the non-blank lines after it,
+            up to a blank line, a "Ver." head line or a chapter heading line). Text after a block is kept when a verse head
+            follows it; text after the first block that comes after the LAST head (loose footnote
+            continuation at the end of the page) is dropped, as the old cut at the first definition did."""
+            lines = s.split('\n')
+            kept, i, cuts = [], 0, []
+            while i < len(lines):
+                if re.match(r'\s*\[\^\d+\]:', lines[i]):
+                    if i > 0:  # a definition at the very start of the text never cuts (as the old cut)
+                        cuts.append(len(kept))
+                    i += 1
+                    while (i < len(lines) and lines[i].strip() != '' and not _is_head_line(lines[i])
+                           and not CHAPTER_HEAD_RE.match(lines[i])):
+                        i += 1
+                    continue
+                kept.append(lines[i])
+                i += 1
+            heads_at = [j for j, l in enumerate(kept) if _is_head_line(l)]
+            tail_cuts = [c for c in cuts if c > (heads_at[-1] if heads_at else -1)]
+            if tail_cuts:
+                kept = kept[:min(tail_cuts)]
+            return '\n'.join(kept)
+
+        text = _drop_footnote_blocks(text)
+        matches = _find_heads(text)
 
         # F29: chapter headings inside the page. Only when the metadata chapter is known and the
         # text has at least one heading; every other page is labelled exactly as before.
