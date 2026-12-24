@@ -267,6 +267,188 @@ for (const [name, size] of [['desktop 1366x900', DESKTOP], ['phone 390x844', PHO
         });
     });
 
+    // What a visitor saw: the save failed ("Your answer could not be saved"), they pressed Sign out (it worked), signed in
+    // again without reloading, and the box came back still saying "could not be saved" about a save they never retried.
+    test(`${name}: saving fails, Sign out, signing in again: the box shows with no old alert and both buttons work`, async () => {
+        await withPage(size, '?updatefail=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(st.buttons.find((b) => b.text === 'I Agree & Continue'));
+            const failed = await waitFor(s, (x) => x.alert !== null && x.buttons.every((b) => !b.disabled), 20000);
+            assert.ok(failed.alert && /could not be saved/.test(failed.alert), `no "could not be saved" alert: ${JSON.stringify(failed)}`);
+            await s.press(signOutButton(failed));
+            const out = await waitFor(s, (x) => !x.boxText, 20000);
+            assert.equal(out.boxText, false, 'signing out did not close the box');
+            await s.ev('window.__signBackIn()');
+            const again = await waitFor(s, (x) => x.headings > 0 && x.buttons.length === 2 && x.buttons.every((b) => !b.disabled), 20000);
+            assert.equal(again.headings, 1, 'the box did not show again');
+            assert.equal(again.alert, null, `an old alert is showing in the box: ${again.alert}`);
+            assert.deepEqual(again.buttons.map((b) => [b.text, b.disabled]), [['I Agree & Continue', false], ['Sign out', false]], 'the buttons are not both working');
+            // Both work: Sign out signs out and closes the box; (signed in again) I Agree records consent and closes it.
+            await s.press(signOutButton(again));
+            const closed = await waitFor(s, (x) => !x.boxText, 20000);
+            assert.equal(closed.boxText, false, 'Sign out did not close the box after signing in again');
+            await s.ev('window.__signBackIn()');
+            const third = await waitFor(s, (x) => x.headings > 0 && x.buttons.length === 2, 20000);
+            assert.equal(third.alert, null, `an old alert is showing in the box: ${third.alert}`);
+            await s.press(third.buttons.find((b) => b.text === 'I Agree & Continue'));
+            const done = await waitFor(s, (x) => !x.boxText, 20000);
+            assert.equal(done.boxText, false, 'I Agree did not close the box after signing in again');
+            assert.equal(done.updates, 2, `user.update was called ${done.updates} times, expected 2`);
+        });
+    });
+
+
+    // What a visitor saw: the save failed ("could not be saved"), the session ended elsewhere (another tab; not the Sign out
+    // button), the visitor signed in again without reloading, and the box came back still saying "could not be saved".
+    test(`${name}: saving fails, signed out elsewhere, signing in again: the box shows with no old alert and both buttons work`, async () => {
+        await withPage(size, '?updatefail=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(st.buttons.find((b) => b.text === 'I Agree & Continue'));
+            const failed = await waitFor(s, (x) => x.alert !== null && x.buttons.every((b) => !b.disabled), 20000);
+            assert.ok(failed.alert && /could not be saved/.test(failed.alert), `no "could not be saved" alert: ${JSON.stringify(failed)}`);
+            await s.ev('window.__signOutElsewhere()');
+            const out = await waitFor(s, (x) => !x.boxText, 20000);
+            assert.equal(out.boxText, false, 'signing out elsewhere did not close the box');
+            await s.ev('window.__signBackIn()');
+            const again = await waitFor(s, (x) => x.headings > 0 && x.buttons.length === 2 && x.buttons.every((b) => !b.disabled), 20000);
+            assert.equal(again.headings, 1, 'the box did not show again');
+            assert.equal(again.alert, null, `an old alert is showing in the box: ${again.alert}`);
+            assert.deepEqual(again.buttons.map((b) => [b.text, b.disabled]), [['I Agree & Continue', false], ['Sign out', false]], 'the buttons are not both working');
+        });
+    });
+    // What a visitor saw: the save failed, they pressed Sign out, and while "Signing out..." showed the old
+    // "Your answer could not be saved" alert stayed above it.
+    test(`${name}: saving fails, then while signing out ("Signing out...") the "could not be saved" alert is gone`, async () => {
+        await withPage(size, '?updatefail=1&slow=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(st.buttons.find((b) => b.text === 'I Agree & Continue'));
+            const failed = await waitFor(s, (x) => x.alert !== null && x.buttons.every((b) => !b.disabled), 20000);
+            assert.ok(failed.alert && /could not be saved/.test(failed.alert), `no "could not be saved" alert: ${JSON.stringify(failed)}`);
+            await s.press(signOutButton(failed));
+            const busy = await waitFor(s, (x) => x.buttons.some((b) => b.text === 'Signing out...'), 1000);
+            assert.ok(busy.buttons.some((b) => b.text === 'Signing out...'), 'the box did not show "Signing out..."');
+            assert.equal(busy.alert, null, `the old "could not be saved" alert stays up while signing out: ${busy.alert}`);
+            const after = await waitFor(s, (x) => !x.boxText, 20000);
+            assert.equal(after.boxText, false, 'the sign-out did not close the box');
+        });
+    });
+
+    // What a visitor saw: Sign out failed ("Could not sign out"), they pressed I Agree & Continue instead, and the
+    // sign-out alert stayed up above "Saving..." and after.  (a) the save works and the box closes: no alert is left in the page.
+    test(`${name}: sign-out fails, then I Agree & Continue (saved): no alert is left`, async () => {
+        await withPage(size, '?fail=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const failed = await waitFor(s, (x) => x.alert !== null && x.buttons.every((b) => !b.disabled), 20000);
+            assert.ok(failed.alert && /Could not sign out/.test(failed.alert), `no "Could not sign out" alert: ${JSON.stringify(failed)}`);
+            await s.press(failed.buttons.find((b) => b.text === 'I Agree & Continue'));
+            assert.equal(await s.ev(`document.querySelectorAll('[role=alert]').length`), 0, 'an alert is still in the page right after pressing I Agree & Continue');
+            const after = await waitFor(s, (x) => !x.boxText, 20000);
+            assert.equal(after.boxText, false, 'the box did not close after accepting');
+            await s.sleep(300);
+            assert.equal(await s.ev(`document.querySelectorAll('[role=alert]').length`), 0, 'an alert remains in the page after the box closed');
+        });
+    });
+
+    // (b) the save fails too, so the box stays: it may show "could not be saved", but not the old "Could not sign out".
+    test(`${name}: sign-out fails, then I Agree & Continue (save fails): the "Could not sign out" alert is gone`, async () => {
+        await withPage(size, '?fail=1&updatefail=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const failed = await waitFor(s, (x) => x.alert !== null && x.buttons.every((b) => !b.disabled), 20000);
+            assert.ok(failed.alert && /Could not sign out/.test(failed.alert), `no "Could not sign out" alert: ${JSON.stringify(failed)}`);
+            await s.press(failed.buttons.find((b) => b.text === 'I Agree & Continue'));
+            const saved = await waitFor(s, (x) => x.alert !== null && /could not be saved/.test(x.alert) && x.buttons.every((b) => !b.disabled), 20000);
+            assert.ok(saved.alert && /could not be saved/.test(saved.alert), `no "could not be saved" alert: ${JSON.stringify(saved)}`);
+            const texts = await s.ev(`[...document.querySelectorAll('[role=alert]')].map(e=>e.textContent.trim())`);
+            assert.equal(texts.length, 1, `expected only the save alert, found ${JSON.stringify(texts)}`);
+            assert.ok(!/Could not sign out/.test(texts[0]), `the old "Could not sign out" alert is still showing: ${JSON.stringify(texts)}`);
+        });
+    });
+
+    const alertTexts = (s) => s.ev(`[...document.querySelectorAll('[role=alert]')].map(e=>e.textContent.trim())`);
+    const accept = (st) => {
+        const found = st.buttons.filter((b) => b.text === 'I Agree & Continue');
+        assert.equal(found.length, 1, `expected exactly one "I Agree & Continue" button, found ${found.length} among ${JSON.stringify(st.buttons.map((b) => b.text))}`);
+        return found[0];
+    };
+
+    // T1: the save is still in flight when the session ends elsewhere; it fails later, after the visitor signed in again.
+    test(`${name}: a save still pending when the session ends fails late: after signing in again no "could not be saved" alert, both buttons work`, async () => {
+        await withPage(size, '?updatehang=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(accept(st));
+            const saving = await s.ev(BOX);
+            assert.equal(saving.updates, 1, `user.update was called ${saving.updates} times, expected 1`);
+            await s.ev('window.__signOutElsewhere()');
+            const out = await waitFor(s, (x) => !x.boxText);
+            assert.equal(out.boxText, false, 'signing out elsewhere did not close the box');
+            await s.ev('window.__rejectUpdate()');
+            await s.sleep(300);
+            await s.ev('window.__signBackIn()');
+            const again = await waitFor(s, (x) => x.headings > 0 && x.buttons.length === 2 && x.buttons.every((b) => !b.disabled));
+            assert.equal(again.headings, 1, 'the box did not show again');
+            const texts = await alertTexts(s);
+            assert.equal(texts.filter((t) => /could not be saved/.test(t)).length, 0, `an old "could not be saved" alert is showing: ${JSON.stringify(texts)}`);
+            assert.deepEqual(again.buttons.map((b) => [b.text, b.disabled]), [['I Agree & Continue', false], ['Sign out', false]], 'the buttons are not both working');
+        });
+    });
+
+    // T2: Clerk swaps to another account while still signed in; the old account's save alert must not follow.
+    test(`${name}: saving fails, then the account switches (never signed out): the box shows with no "could not be saved" alert`, async () => {
+        await withPage(size, '?updatefail=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(accept(st));
+            const failed = await waitFor(s, (x) => x.alert !== null && x.buttons.every((b) => !b.disabled), 20000);
+            assert.ok(failed.alert && /could not be saved/.test(failed.alert), `no "could not be saved" alert: ${JSON.stringify(failed)}`);
+            const before = await alertTexts(s);
+            assert.equal(before.filter((t) => /could not be saved/.test(t)).length, 1, `expected one save alert before switching, found ${JSON.stringify(before)}`);
+            await s.ev('window.__switchAccount()');
+            const after = await waitFor(s, (x) => x.headings > 0 && x.alert === null && x.buttons.length === 2 && x.buttons.every((b) => !b.disabled));
+            assert.equal(after.headings, 1, 'the box did not show after switching account');
+            const texts = await alertTexts(s);
+            assert.equal(texts.filter((t) => /could not be saved/.test(t)).length, 0, `the old "could not be saved" alert is still showing: ${JSON.stringify(texts)}`);
+            assert.deepEqual(after.buttons.map((b) => [b.text, b.disabled]), [['I Agree & Continue', false], ['Sign out', false]], 'the buttons are not both working');
+        });
+    });
+
+    // T3: the same for the sign-out alert.
+    test(`${name}: sign-out fails, then the account switches (never signed out): the box shows with no "Could not sign out" alert`, async () => {
+        await withPage(size, '?fail=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const failed = await waitFor(s, (x) => x.alert !== null && x.buttons.every((b) => !b.disabled), 20000);
+            assert.ok(failed.alert && /Could not sign out/.test(failed.alert), `no "Could not sign out" alert: ${JSON.stringify(failed)}`);
+            const before = await alertTexts(s);
+            assert.equal(before.filter((t) => /Could not sign out/.test(t)).length, 1, `expected one sign-out alert before switching, found ${JSON.stringify(before)}`);
+            await s.ev('window.__switchAccount()');
+            const after = await waitFor(s, (x) => x.headings > 0 && x.alert === null);
+            assert.equal(after.headings, 1, 'the box did not show after switching account');
+            const texts = await alertTexts(s);
+            assert.equal(texts.filter((t) => /Could not sign out/.test(t)).length, 0, `the old "Could not sign out" alert is still showing: ${JSON.stringify(texts)}`);
+        });
+    });
+
+    // T4: Sign out failed, the session then ended elsewhere, the visitor signed in again: the sign-out alert is gone.
+    test(`${name}: sign-out fails, signed out elsewhere, signing in again: the box shows with no "Could not sign out" alert`, async () => {
+        await withPage(size, '?fail=1', async (s) => {
+            const st = await waitFor(s, (x) => x.headings > 0, 5000);
+            await s.press(signOutButton(st));
+            const failed = await waitFor(s, (x) => x.alert !== null && x.buttons.every((b) => !b.disabled), 20000);
+            assert.ok(failed.alert && /Could not sign out/.test(failed.alert), `no "Could not sign out" alert: ${JSON.stringify(failed)}`);
+            const before = await alertTexts(s);
+            assert.equal(before.filter((t) => /Could not sign out/.test(t)).length, 1, `expected one sign-out alert before signing out elsewhere, found ${JSON.stringify(before)}`);
+            await s.ev('window.__signOutElsewhere()');
+            const out = await waitFor(s, (x) => !x.boxText);
+            assert.equal(out.boxText, false, 'signing out elsewhere did not close the box');
+            await s.ev('window.__signBackIn()');
+            const again = await waitFor(s, (x) => x.headings > 0 && x.buttons.length === 2);
+            assert.equal(again.headings, 1, 'the box did not show again');
+            const texts = await alertTexts(s);
+            assert.equal(texts.filter((t) => /Could not sign out/.test(t)).length, 0, `an old "Could not sign out" alert is showing: ${JSON.stringify(texts)}`);
+        });
+    });
+
     test(`${name}: pressing I Agree & Continue records consent once, closes the box, and does not sign out`, async () => {
         await withPage(size, '', async (s) => {
             const st = await waitFor(s, (x) => x.headings > 0, 5000);
