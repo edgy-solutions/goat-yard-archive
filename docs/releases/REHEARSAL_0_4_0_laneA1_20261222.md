@@ -281,6 +281,46 @@ waiting list), F11 (fix in progress) and the page file's F1, F3 and F5.
 F11 and F21 are fixed in #92 and #93. Still failing in the registers on this tree: F4 to F9, and the page
 file's F1, F3 and F5. Nothing new clashes; R14, R15 and R2-R7 stand as above.
 
+## Merges of F4, F5 and F3, 2026-12-24 (every suite after each, offline)
+
+| PR | head | merge | result |
+|---|---|---|---|
+| #96 F4 padded labels | 938841f | 7a9ec82 | clean; suites show R18 |
+| #97 F5 eval label pattern | 3230285 | ad1daad | clean; suites show R19 |
+| #96 follow-up, R18 | c58c8b8 | 36c77c1 | clean |
+| #97 follow-up, R19 | 33d3d78 | 3a4bc3a | clean |
+| #98 F3 the page reads the answer fields | 34c5d5b | 12383f1 | clean; suites show R20 |
+| #40 the register, R20 | 4bc5ab3 | 2fdaa8f | clean |
+
+**R18 (#96 + #30), fixed in #96 at c58c8b8.** On ad1daad, backend/test_padded_labels_f4.py failed its
+ABSENT check: the check matched the refusal by #96's own wording, and this tree has #30's
+`bot.CITATION_CHECK_FAILED`. The check now reads that constant where the base has it. 32/32 from 36c77c1 on.
+
+**R19 (#97 + main.py's mixed-case label pattern), fixed in #97 at 33d3d78.** On ad1daad,
+evals/test_accept_0_3_3.py was 65/66: its copy of the label pattern was upper case, so it refused a label
+main.py accepts. The copy now follows main.py. 68/68 from 3a4bc3a on. Not solved: run_eval.py:93
+(SID_FORMAT_RE) is still upper case and drops chapter-end labels; it is listed in #97.
+
+**R20 (#40's page register + #98), fixed in #40 at 4bc5ab3.** On 12383f1 the register's badge
+precondition knew only two orders of the badge condition (before #30 and #30's), so with #98 in, checks 2
+and 10 failed on a shape they could not recognise. The precondition now knows F3's order, and a new check 11
+passes only under F3's rule (cold review EP, check of fixes EP2). On 2fdaa8f the page register is 10 of 11,
+with only F1 failing (Lane B's #50, not merged here).
+
+**Every suite on 2fdaa8f:** 71 lines, 61 rc 0. Against 12383f1 the only change is the page register
+(checks 2, 10 and 11 now pass). Since ad1daad: test_padded_labels_f4 32/32, evals/test_accept_0_3_3
+68/68, frontend/tests/test_answerFieldsF3 8/8. The non-zero lines are the expected ones:
+- the four renders refused without the Secret names;
+- `backend/test_answer_path_faults.py`: F6 x2, F7 and F8 fail (F4 and F5 now pass);
+- `_bc`: F9 fails;
+- the page file: F1 fails (F3 and F5 now pass).
+
+Pushed: the rehearsal branch is at 2fdaa8f on origin.
+
+**What still clashes, as of 2fdaa8f:** R14, R15 and R2-R7 stand as above. R18, R19 and R20 are fixed in
+their own PRs (#96, #97, #40). Open faults on this tree: F6 (fix in progress), F7, F8, F9 and the
+page's F1.
+
 ## Does NOT show
 
 - Anything about the cluster. The rehearsal is a render. Whether the stored
