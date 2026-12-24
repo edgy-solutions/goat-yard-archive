@@ -334,6 +334,15 @@ def plan_continuation(verse_ref, load_page_alignments, max_pages=MAX_CONTINUATIO
             "end_fallback": end_fallback, "last_n": last_n, "truncated": truncated}
 
 
+def chunk_uuid_key(verse_ref, volume, page_number, index):
+    """Identity of one stored chunk: the verse label alone is not unique.
+
+    Two records can share a verse_ref on different pages, in different volumes,
+    or twice on one page (index is the record's position in the page's alignment list).
+    """
+    return {"verse_ref": verse_ref, "volume": volume, "page_number": page_number, "index": index}
+
+
 class GillIngestionEngine:
     """Orchestrates the ingestion of Gill Commentary into Weaviate."""
     
@@ -1291,7 +1300,7 @@ class GillIngestionEngine:
                             "needs_boundary_resolution": needs_resolution if 'needs_resolution' in locals() else False,
                             "entities": [ent['name'] for ent in serialized_ents if ent['name'] != "UNRESOLVED_PRONOUN"]
                         },
-                        "uuid": weaviate.util.generate_uuid5({"verse_ref": verse_ref}) # Explicit UUID ensures idempotent retries
+                        "uuid": weaviate.util.generate_uuid5(chunk_uuid_key(verse_ref, volume, page_num, i)) # Explicit UUID ensures idempotent retries
                     }
                     if entity_uuids:
                         insert_kwargs["references"] = {"mentions_entity": entity_uuids}
@@ -1304,6 +1313,7 @@ class GillIngestionEngine:
                     except weaviate.exceptions.UnexpectedStatusCodeError as e:
                         if e.status_code == 422:
                             # If 422 (already exists), update/replace it instead
+                            logging.warning(f"A chunk with this identity already existed and was replaced: verse_ref={verse_ref} volume={volume} page={page_num}")
                             self.chunks.data.replace(**insert_kwargs)
                             logging.debug(f"🔄 Updated {verse_ref}")
                         else:
