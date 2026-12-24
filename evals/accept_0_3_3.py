@@ -39,6 +39,7 @@ import json
 import re
 import subprocess
 import sys
+from typing import List, Optional
 
 NS = "gya-frontend"
 API_DEPLOY = "deploy/gya-frontend-api"
@@ -111,10 +112,73 @@ FLAG = "GILL_STRUCTURED_ANSWER"
 WITNESS_ID = "predestination_001"
 WITNESS_QUERY = "What does Gill teach about predestination?"
 
-# backend/main.py _SID_IN_ANSWER_RE (mixed case since F5), copied rather than imported: this script runs against a
-# cluster from an operator's shell and must not need the backend importable.
-# test_accept_0_3_3.py asserts the two patterns have not drifted apart.
-SID_RE = re.compile(r"\[([A-Za-z0-9_]+_S\d+)\]")
+# backend/main.py:18-19 (_SID_LABEL, _SID_IN_ANSWER_RE) and backend/bot.py
+# (MAX_CITE_RANGE, _CITE_LABEL_PARSE_RE, expand_cite_labels, _ANY_CITE_RE,
+# _CITE_SIGN_RE), copied rather than
+# imported: this script runs against a cluster from an operator's shell and must
+# not need the backend importable. F22: a bracket may hold a group, a range, a
+# mixed-case prefix and padding. test_accept_0_3_3.py asserts, by ast, that every
+# copy here has not drifted from its source.
+_SID_LABEL = r'[A-Za-z0-9_]+_S\d+(?:-S?\d+)?'
+SID_RE = re.compile(r'\[\s*(' + _SID_LABEL + r'(?:\s*,\s*' + _SID_LABEL + r')*)\s*\]')
+_ANY_CITE_RE = re.compile(r'\[([A-Za-z0-9_, -]+)\]')
+_CITE_SIGN_RE = re.compile(r'_S\d')
+
+# One range may name at most this many labels; a larger one is read as unreadable.
+MAX_CITE_RANGE = 50
+# At most 9 digits per number, so int() below cannot meet a huge number; more digits do not match (unreadable).
+_CITE_LABEL_PARSE_RE = re.compile(r'^([A-Za-z0-9_]+)_S(\d{1,9})(?:-S?(\d{1,9}))?$')
+
+
+def expand_cite_labels(content: str) -> Optional[List[str]]:
+    """The labels named between one pair of brackets, ranges expanded; None if unreadable.
+
+    A copy of backend/bot.py's function; see the note above SID_RE.
+    """
+    labels: List[str] = []
+    for part in (content or "").split(","):
+        m = _CITE_LABEL_PARSE_RE.match(part.strip())
+        if not m:
+            return None
+        prefix, first, last = m.group(1), m.group(2), m.group(3)
+        if last is None:
+            labels.append(f"{prefix}_S{first}")
+            continue
+        try:
+            lo, hi = int(first), int(last)
+        except ValueError:
+            return None
+        if hi < lo or hi - lo + 1 > MAX_CITE_RANGE:
+            return None
+        width = max(2, len(first))
+        labels.extend(f"{prefix}_S{i:0{width}d}" for i in range(lo, hi + 1))
+    return labels
+
+
+def cited_labels(answer):
+    """Every label the answer's brackets name, groups and ranges expanded.
+
+    A bracket expand_cite_labels cannot read (reversed range, malformed label)
+    is kept as its own stripped text. It then shows up as a cited label that is
+    not in the context and the draw fails out loud: the gate must not pass on a
+    bracket it cannot read.
+
+    Two walks. SID_RE is main.py's reader (it admits padding). _ANY_CITE_RE is
+    bot.py's faithfulness pass: any bracket holding "_S<digit>" is a citation
+    there, including one SID_RE does not match (a space-separated group, a
+    trailing comma), so it is walked too and such a bracket fails the draw
+    instead of passing unseen.
+    """
+    out = []
+    for text in SID_RE.findall(answer or ""):
+        labels = expand_cite_labels(text)
+        out.extend(labels if labels is not None else [text.strip()])
+    for m in _ANY_CITE_RE.finditer(answer or ""):
+        if not _CITE_SIGN_RE.search(m.group(1)):
+            continue
+        labels = expand_cite_labels(m.group(1))
+        out.extend(labels if labels is not None else [m.group(1).strip()])
+    return out
 
 # D-006: a provider exception is interpolated into the `answer` field and
 # returned at HTTP 200. A 200 is therefore not evidence that an answer was
@@ -365,7 +429,7 @@ def witness_draw(doc):
     observation is reported either way.
     """
     answer = doc.get("answer") or ""
-    cited = set(SID_RE.findall(answer))
+    cited = set(cited_labels(answer))
     ctx = context_sids(doc)
     obs = {"cited": sorted(cited), "n_context": len(ctx),
            "verified": doc.get("verified"), "refused": doc.get("refused"),

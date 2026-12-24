@@ -90,9 +90,53 @@ except ImportError:
 # quotation in the MIDDLE of the span. There the capture stops at the inner mark
 # and the pair still forms on the tail fragment, so the citation is not lost --
 # the quote is just shorter than the model wrote it.
+#
+# F22: the citation may also be a comma-separated GROUP of labels, each with an optional
+# range suffix ("[A_S01, B_S02]", "[A_S01-S03]"), the shapes the page and evals/run_eval.py
+# already read as citations. group(2) is then the text between the brackets; read it with
+# expand_cite_labels(). For one plain label it is that label, as before.
+#
+# The prefix is mixed case ("[NUMBERS_10_End_S01]" is a stored chapter-end spelling); "_S" is upper case.
+# Optional white space just inside the brackets is allowed ("[ A_S01 ]") and is not part of group(2).
+_CITE_LABEL = r'[A-Za-z0-9_]+_S\d+(?:-S?\d+)?'
 QUOTE_WITH_CITE_RE = re.compile(
-    r'["“”]([^"“”]+)["“”]+[^"“”\n\[\]]{0,80}\[([A-Z0-9_]+_S\d+)\]'
+    r'["“”]([^"“”]+)["“”]+[^"“”\n\[\]]{0,80}\[\s*(' + _CITE_LABEL + r'(?:\s*,\s*' + _CITE_LABEL + r')*)\s*\]'
 )
+
+# One range may name at most this many labels; a larger one is read as unreadable.
+MAX_CITE_RANGE = 50
+# At most 9 digits per number, so int() below cannot meet a huge number; more digits do not match (unreadable).
+_CITE_LABEL_PARSE_RE = re.compile(r'^([A-Za-z0-9_]+)_S(\d{1,9})(?:-S?(\d{1,9}))?$')
+
+
+def expand_cite_labels(content: str) -> Optional[List[str]]:
+    """The labels named between one pair of brackets, ranges expanded; None if unreadable.
+
+    "A_S01" -> ["A_S01"]; "A_S01, B_S02" -> ["A_S01", "B_S02"]; "A_S02-S04" (or "A_S02-04") ->
+    ["A_S02", "A_S03", "A_S04"] (same book prefix, ascending, as evals/run_eval.py _expand_range,
+    at least two digits). A reversed range, one of more than MAX_CITE_RANGE labels, a number of more
+    than 9 digits, a malformed label, or an empty part gives None; it never raises. The prefix may be
+    mixed case ("NUMBERS_10_End_S01" is a label, checked by exact spelling like any other). A plain
+    label comes back exactly as written.
+    """
+    labels: List[str] = []
+    for part in (content or "").split(","):
+        m = _CITE_LABEL_PARSE_RE.match(part.strip())
+        if not m:
+            return None
+        prefix, first, last = m.group(1), m.group(2), m.group(3)
+        if last is None:
+            labels.append(f"{prefix}_S{first}")
+            continue
+        try:
+            lo, hi = int(first), int(last)
+        except ValueError:
+            return None
+        if hi < lo or hi - lo + 1 > MAX_CITE_RANGE:
+            return None
+        width = max(2, len(first))
+        labels.extend(f"{prefix}_S{i:0{width}d}" for i in range(lo, hi + 1))
+    return labels
 
 # Tokens we strip during normalization.
 _ITALICS_RE = re.compile(r"\*([^*]+)\*")
@@ -253,7 +297,12 @@ def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, obje
 # Permissive sid extractor used post-verification to find all Gill citations
 # in the answer text — including those NOT attached to a quote — so we can
 # enforce "every cited SID has at least one Gill quote attached."
-_ANY_CITE_RE = re.compile(r'\[([A-Z0-9_]+_S\d+)\]')
+#
+# F22: this is the shape the page treats as a citation (frontend answerFootnotes.ts CITATION_PART): any
+# bracket of letters, digits, "_", ",", " " and "-". group(1) is the text between the brackets; only
+# those containing "_S<digit>" are citations here (_CITE_SIGN_RE), and expand_cite_labels() reads them.
+_ANY_CITE_RE = re.compile(r'\[([A-Za-z0-9_, -]+)\]')
+_CITE_SIGN_RE = re.compile(r'_S\d')
 
 
 _ELLIPSIS_RE = re.compile(r"\.{3,}|…")
@@ -372,69 +421,99 @@ def _repair_quotes_in_answer(
     failures: List[dict] = []
     sids_with_gill_quote: set[str] = set()
 
+    unreadable_seen: set[str] = set()
+
+    def _note_unreadable(content: str, quote: str = "") -> None:
+        # F22 fail-safe: a bracket the page shows as a citation that this code cannot fully read
+        # (reversed or oversized range, huge number, malformed) must not pass as verified. Once per bracket text.
+        if content in unreadable_seen:
+            return
+        unreadable_seen.add(content)
+        failures.append({
+            "quote": quote[:120],
+            "sentence_id": content.strip(),
+            "reason": "unreadable_citation",
+        })
+
     def _replace(match: "re.Match[str]") -> str:
         quote_raw = match.group(1)
-        sid = f"[{match.group(2)}]"
-        sources = chunks_by_sid.get(sid)
-        if sources is None:
+        # F22: the citation may be a group or a range. A quote is checked against every label it
+        # cites, in order; one label behaves exactly as before.
+        labels = expand_cite_labels(match.group(2))
+        if labels is None:
+            _note_unreadable(match.group(2), quote_raw)
+            return match.group(0)
+        in_context: List[str] = []
+        for sid in dict.fromkeys(f"[{label}]" for label in labels):
+            if chunks_by_sid.get(sid) is None:
+                failures.append({
+                    "quote": quote_raw[:120],
+                    "sentence_id": sid,
+                    "reason": "cited_sid_not_in_context",
+                })
+            else:
+                in_context.append(sid)
+        if not in_context:
+            return match.group(0)
+
+        # 1) Direct Gill match in the Gill text of any label — satisfies the group's obligation
+        # (the quote is attached to every label of the group), leave text alone.
+        for sid in in_context:
+            if _quote_in_source(quote_raw, _normalize_for_quote_match(chunks_by_sid[sid].get("gill", ""))):
+                sids_with_gill_quote.update(in_context)
+                return match.group(0)
+
+        # 2) Direct KJV match — valid quote, doesn't satisfy Gill obligation.
+        for sid in in_context:
+            kjv_norm = _normalize_for_quote_match(chunks_by_sid[sid].get("kjv", ""))
+            if kjv_norm and _quote_in_source(quote_raw, kjv_norm):
+                return match.group(0)
+
+        # 3) Repair against the combined source, label by label in order. Track which half the
+        # repaired span actually came from so we know whether to credit it
+        # toward the SID's Gill-quote obligation.
+        tried: set[str] = set()
+        for sid in in_context:
+            gill_src = chunks_by_sid[sid].get("gill", "")
+            kjv_src = chunks_by_sid[sid].get("kjv", "")
+            combined = (gill_src + " \n " + kjv_src).strip()
+            if combined in tried:
+                continue
+            tried.add(combined)
+            repaired = _try_repair_quote_difflib(quote_raw, combined)
+            repair_source = "difflib" if repaired else None
+            if not repaired:
+                repaired = _try_repair_quote_llm(quote_raw, combined)
+                repair_source = "llm" if repaired else None
+
+            if repaired:
+                # Flatten any internal whitespace runs (including newlines from
+                # the source chunk text) to a single space. Without this, splicing
+                # a repaired span containing a "\n" into the answer produces a
+                # stray paragraph break — the frontend splits on "\n" and renders
+                # each segment as its own div with margin-bottom, which displays
+                # as an orphaned period after a blank line.
+                repaired = _WHITESPACE_RE.sub(" ", repaired).strip()
+                # Determine provenance of the repaired span. Substring check
+                # against the gill source is enough — if the model was
+                # paraphrasing a Gill phrase, the repair lands in gill_src; if it
+                # was paraphrasing KJV, it lands in kjv_src.
+                if repaired and repaired in gill_src:
+                    sids_with_gill_quote.update(in_context)
+                repairs.append({
+                    "quote": quote_raw[:120],
+                    "repaired": repaired[:120],
+                    "sentence_id": sid,
+                    "source": repair_source,
+                })
+                return match.group(0).replace(quote_raw, repaired, 1)
+
+        for sid in in_context:
             failures.append({
                 "quote": quote_raw[:120],
                 "sentence_id": sid,
-                "reason": "cited_sid_not_in_context",
+                "reason": "quote_not_verbatim",
             })
-            return match.group(0)
-
-        gill_src = sources.get("gill", "")
-        kjv_src = sources.get("kjv", "")
-        gill_norm = _normalize_for_quote_match(gill_src)
-        kjv_norm = _normalize_for_quote_match(kjv_src)
-
-        # 1) Direct Gill match — satisfies the SID's obligation, leave text alone.
-        if _quote_in_source(quote_raw, gill_norm):
-            sids_with_gill_quote.add(sid)
-            return match.group(0)
-
-        # 2) Direct KJV match — valid quote, doesn't satisfy Gill obligation.
-        if kjv_norm and _quote_in_source(quote_raw, kjv_norm):
-            return match.group(0)
-
-        # 3) Repair against the combined source. Track which half the
-        # repaired span actually came from so we know whether to credit it
-        # toward the SID's Gill-quote obligation.
-        combined = (gill_src + " \n " + kjv_src).strip()
-        repaired = _try_repair_quote_difflib(quote_raw, combined)
-        repair_source = "difflib" if repaired else None
-        if not repaired:
-            repaired = _try_repair_quote_llm(quote_raw, combined)
-            repair_source = "llm" if repaired else None
-
-        if repaired:
-            # Flatten any internal whitespace runs (including newlines from
-            # the source chunk text) to a single space. Without this, splicing
-            # a repaired span containing a "\n" into the answer produces a
-            # stray paragraph break — the frontend splits on "\n" and renders
-            # each segment as its own div with margin-bottom, which displays
-            # as an orphaned period after a blank line.
-            repaired = _WHITESPACE_RE.sub(" ", repaired).strip()
-            # Determine provenance of the repaired span. Substring check
-            # against the gill source is enough — if the model was
-            # paraphrasing a Gill phrase, the repair lands in gill_src; if it
-            # was paraphrasing KJV, it lands in kjv_src.
-            if repaired and repaired in gill_src:
-                sids_with_gill_quote.add(sid)
-            repairs.append({
-                "quote": quote_raw[:120],
-                "repaired": repaired[:120],
-                "sentence_id": sid,
-                "source": repair_source,
-            })
-            return match.group(0).replace(quote_raw, repaired, 1)
-
-        failures.append({
-            "quote": quote_raw[:120],
-            "sentence_id": sid,
-            "reason": "quote_not_verbatim",
-        })
         return match.group(0)
 
     repaired_answer = QUOTE_WITH_CITE_RE.sub(_replace, answer)
@@ -443,7 +522,17 @@ def _repair_quotes_in_answer(
     # Catches the failure mode where the model attaches only KJV quotes — or
     # nothing at all — to a Gill citation, summarizing Gill rather than
     # quoting him.
-    cited_sids = {f"[{m.group(1)}]" for m in _ANY_CITE_RE.finditer(answer or "")}
+    # F22: every label of a group or range counts, and a bracket the page would show as a
+    # citation but this code cannot fully read is a failure (unreadable_citation), not silence.
+    cited_sids: set[str] = set()
+    for m in _ANY_CITE_RE.finditer(answer or ""):
+        if not _CITE_SIGN_RE.search(m.group(1)):
+            continue
+        labels = expand_cite_labels(m.group(1))
+        if labels is None:
+            _note_unreadable(m.group(1))
+            continue
+        cited_sids.update(f"[{label}]" for label in labels)
     in_context = [s for s in sorted(cited_sids) if s in chunks_by_sid]
     if in_context and all(chunks_by_sid[s].get("scripture") for s in in_context):
         failures.append({

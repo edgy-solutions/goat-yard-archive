@@ -15,7 +15,20 @@ import logging
 # Mixed case is read (F5): bot.py writes chapter-end labels back in their stored spelling,
 # NUMBERS_10_End_S01, and an upper-case-only pattern took an answer citing only such a label for
 # a refusal. backend/test_chapter_end_in_answer_f5.py.
-_SID_IN_ANSWER_RE = re.compile(r'\[([A-Za-z0-9_]+_S\d+)\]')
+# F22: a citation may be a group ("[A_S01, B_S02]") or carry a range ("[A_S01-S03]"), as the page
+# reads it; findall returns the text between the brackets, one string per bracket (a single label
+# is that label, as before). _labels_in_brackets() turns those strings into labels.
+_SID_LABEL = r'[A-Za-z0-9_]+_S\d+(?:-S?\d+)?'
+_SID_IN_ANSWER_RE = re.compile(r'\[\s*(' + _SID_LABEL + r'(?:\s*,\s*' + _SID_LABEL + r')*)\s*\]')
+
+
+def _labels_in_brackets(bracket_texts):
+    """Every label named in the bracket texts found by _SID_IN_ANSWER_RE, ranges expanded
+    (bot.expand_cite_labels; an unreadable bracket gives none)."""
+    from .bot import expand_cite_labels
+    return [label for text in bracket_texts for label in (expand_cite_labels(text) or [])]
+
+
 import warnings
 import asyncio
 from langfuse import Langfuse
@@ -1127,7 +1140,7 @@ async def search(request: Request, req: SearchRequest):
                             if s.get("sentence_id")
                         }
                         partial_match_sids = sorted({
-                            sid for sid in _SID_IN_ANSWER_RE.findall(reasoning_text)
+                            sid for sid in _labels_in_brackets(_SID_IN_ANSWER_RE.findall(reasoning_text))
                             if sid in valid_in_context
                         })
                     if (quote_failures or quote_repairs) and generation:
