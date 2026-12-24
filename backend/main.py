@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Any
 
 # Import our modules
 from .gill_search import GillSearchEngine
+from .collection_names import CollectionSettingError
 from .query_expansion import expand_query, init_vector_thesaurus
 from .bot import GroundedGillBot
 from baml_client.async_client import b
@@ -234,6 +235,8 @@ async def lifespan(app: FastAPI):
         search_engine = GillSearchEngine()
         await search_engine.connect()
         print("Search Engine initialized.")
+    except CollectionSettingError:
+        raise
     except Exception as e:
         print(f"Failed to init Search Engine/DB: {e}")
 

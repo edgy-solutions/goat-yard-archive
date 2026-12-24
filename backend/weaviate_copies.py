@@ -208,6 +208,11 @@ class CopySet:
                           % (self.addresses[i].name, type(e).__name__, self.addresses[nxt].name))
         raise AssertionError("unreachable")  # the loop always returns or raises
 
+    def connected_clients(self) -> List[tuple]:
+        """(address, client) for every copy connected now, in order."""
+        return [(self.addresses[i], self._clients[i])
+                for i in range(len(self.addresses)) if self._connected[i]]
+
     async def close(self) -> None:
         for i, c in enumerate(self._clients):
             if c is not None:

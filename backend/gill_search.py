@@ -1,4 +1,5 @@
 
+import asyncio
 import os
 import re
 import json
@@ -25,6 +26,8 @@ import httpx
 # scored; the chart sets both explicitly.
 EMBED_CONNECT_TIMEOUT_S = float(os.getenv("LITELLM_EMBED_CONNECT_TIMEOUT_S", "3"))
 EMBED_READ_TIMEOUT_S = float(os.getenv("LITELLM_EMBED_READ_TIMEOUT_S", "40"))
+from .collection_names import (
+    CHUNK_ENV, ENTITY_ENV, CollectionSettingError, collection_names)
 
 class GillSearchEngine:
     def __init__(self):
@@ -49,7 +52,29 @@ class GillSearchEngine:
         self.entities = weaviate_copies.CollectionOnCopies(self.copies, "TheologicalEntity")
 
     async def connect(self):
+        # Names first: a refused setting stops start-up before any connection.
+        chunk_name, entity_name = collection_names(os.environ)
+        print(f"Weaviate collections: chunks={chunk_name} entities={entity_name}")
+        # The handles take the configured names before any copy is reached, so
+        # a copy that comes up after a failed start serves the same names.
+        self.chunks = weaviate_copies.CollectionOnCopies(self.copies, chunk_name)
+        self.entities = weaviate_copies.CollectionOnCopies(self.copies, entity_name)
         await self.copies.connect()
+        # Weaviate's collections.get is lazy, so a typo would start fine and
+        # fail on every search. Check existence, only when a name was set, on
+        # every copy that connected: a backup without the collection would fail
+        # every search after a switch-over. A copy that was down at start is
+        # not checked here.
+        if CHUNK_ENV in os.environ or ENTITY_ENV in os.environ:
+            for address, client in self.copies.connected_clients():
+                for var, name in ((CHUNK_ENV, chunk_name), (ENTITY_ENV, entity_name)):
+                    if not await asyncio.wait_for(
+                            client.collections.exists(name), self.copies.deadline_s):
+                        how = "set by %s" % var if var in os.environ else (
+                            "the default, as %s is unset" % var)
+                        raise CollectionSettingError(
+                            "collection %r (%s) does not exist in Weaviate copy %s"
+                            % (name, how, address.name))
 
     async def close(self):
         await self.copies.close()
