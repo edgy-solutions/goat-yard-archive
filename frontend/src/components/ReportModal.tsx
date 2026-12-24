@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 
 // Where the report was made from; the server accepts exactly these (worker/feedback.js CONTEXTS).
@@ -61,6 +61,10 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
         }
     }, [isOpen, firstType]);
 
+    // Counts openings and closings, so a reply can tell whether the form it was sent from is still the one showing.
+    const openingRef = useRef(0);
+    useEffect(() => { openingRef.current += 1; }, [isOpen]);
+
     const boxRef = useDialogFocus<HTMLDivElement>(isOpen);
 
     if (!isOpen) return null;
@@ -77,12 +81,16 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
         setSending(true);
         setFailed(false);
         setBadEmail(false);
+        const opening = openingRef.current;
+        const sentDescription = description;
+        const sentReplyEmail = replyEmail;
         const result = await onSubmit(issueType, description, replyEmail);
         setSending(false);
         if (result === 'received') {
-            setDescription('');
-            setReplyEmail('');
-            onClose();
+            // The reply may land in a later opening of the form: clear only what was sent, close only the same opening.
+            setDescription(d => d === sentDescription ? '' : d);
+            setReplyEmail(m => m === sentReplyEmail ? '' : m);
+            if (openingRef.current === opening) onClose();
         } else if (result === 'invalid_reply_email') {
             // Nothing was stored; keep what they wrote and point at the address.
             setBadEmail(true);
