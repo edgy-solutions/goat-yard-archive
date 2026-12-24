@@ -1068,17 +1068,70 @@ check("F5: the reasoning partial match finds the stored-spelling label", bool(fo
 # F6
 # VISITOR SEES: if any stored label holds "?", the quote shows with the raw label text
 # (e.g. GENESIS_1_?_S00) and no citation.
-# REACH UNCONFIRMED: no count exists of stored labels with characters outside [A-Z0-9_].
-# Source: align_verses.py ~186-196 sets the verse to "?"; ingest.py ~342 swaps only space and colon.
-# COPY: make_label below mirrors ingest's label rule; it does not call ingest.
-# ONE FIX ASSUMED: these checks assert the reader side accepts the label. If the fix is instead at the
-# source (align_verses never stores '?', or ingest refuses such a label), replace these two checks with
-# one on that rule.
+# REACH (lane data census, 2026-12-24): vol.1 88 and vol.7 27 file pages make at least one "?" ref.
+# Source: align_verses.py extract_verses_regex wrote "?" for an unknown chapter or verse; ingest.py ~342
+# swaps only space and colon, so the label keeps the "?".
+# COPY: make_label mirrors ingest's label rule; it does not call ingest.
+# FIXED AT THE SOURCE (ruling 24c, taken without Chris; the F6 fix PR): align_verses never writes "?".
+# One check on that rule: extract_verses_regex, read from the source with ast (never imported: it imports
+# baml_client and loads .env), is run on the fault's cases, and every label made from its refs must hold
+# no "?" and be accepted by bot._ANY_CITE_RE. page_name is passed only where the method takes it, so the
+# check runs on the base too (where it fails). A raise is a FAIL with the error, never an abort.
 # ==============================================================================================
-check("F6: structured_answer._norm_sid accepts the label ingest's rule makes",
-      sa._norm_sid(GEN_LABEL) == "[%s]" % GEN_LABEL.upper(), sa._norm_sid(GEN_LABEL))
-check("F6: a verbatim quote under that label yields citations",
-      bool(p_f6.citations) and not p_f6.answer.startswith("I regret"), (p_f6.citations, p_f6.answer))
+def _f6_refs():
+    src = (ROOT / "pipeline" / "scripts" / "align_verses.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    cls = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "VerseAligner"]
+    if len(cls) != 1:
+        raise RuntimeError("VerseAligner found %d times" % len(cls))
+    import logging as _logging, textwrap as _textwrap, typing as _typing, inspect as _inspect
+    ns = {"re": re, "logging": _logging, "Dict": _typing.Dict, "List": _typing.List,
+          "Optional": _typing.Optional, "Any": _typing.Any}
+    stub = NS()
+    got = []
+    for node in cls[0].body:
+        if isinstance(node, ast.FunctionDef) and node.name in ("extract_verses_regex", "_create_verse_chunk"):
+            seg = ast.get_source_segment(src, node)
+            first, _, rest = seg.partition("\n")
+            exec(compile(_textwrap.dedent(" " * node.col_offset + first + "\n" + rest), "<%s>" % node.name, "exec"), ns)
+            setattr(stub, node.name, ns[node.name].__get__(stub))
+            got.append(node.name)
+        if (isinstance(node, ast.FunctionDef) and node.name == "__init__"):
+            pats = [l for l in ast.get_source_segment(src, node).splitlines()
+                    if l.strip().startswith("self.verse_pattern = re.compile(")]
+            if len(pats) != 1:
+                raise RuntimeError("verse_pattern line found %d times" % len(pats))
+            stub.verse_pattern = eval(pats[0].split("self.verse_pattern = ", 1)[1], {"re": re})
+    if "extract_verses_regex" not in got:
+        raise RuntimeError("extract_verses_regex not found")
+    takes_page = "page_name" in _inspect.signature(stub.extract_verses_regex).parameters
+    cases = [("alpha beta gamma", {"book_name": "GENESIS", "chapter": "1", "verse": ""}),
+             ("alpha beta gamma", {"book_name": "GENESIS"}),
+             ("Ver. 3. alpha beta Ver. 4. gamma delta", {"book_name": "GENESIS", "verse": "3-4"}),
+             ("intro words Ver. 1. alpha beta", {"book_name": "GENESIS"})]
+    refs = []
+    _root = _logging.getLogger()
+    _lvl = _root.level
+    _root.setLevel(_logging.CRITICAL)
+    try:
+        for text, md in cases:
+            out = (stub.extract_verses_regex(text, md, "page12_image1") if takes_page
+                   else stub.extract_verses_regex(text, md))
+            refs += [v["verse_ref"] for v in out]
+    finally:
+        _root.setLevel(_lvl)
+    return refs
+
+
+try:
+    _f6_r = _f6_refs()
+    _f6_bad = [make_label(r) for r in _f6_r
+               if "?" in r or bot._ANY_CITE_RE.findall("[" + make_label(r) + "]") != [make_label(r)]]
+    check("F6: align_verses writes no '?' ref for an unknown chapter or verse, and bot reads every label",
+          bool(_f6_r) and not _f6_bad, "refused labels: %r (of %d refs)" % (_f6_bad, len(_f6_r)))
+except Exception as _e:  # a raise is a failed check, never an abort
+    check("F6: align_verses writes no '?' ref for an unknown chapter or verse, and bot reads every label",
+          False, "raised %s: %s" % (type(_e).__name__, _e))
 
 # ==============================================================================================
 # F7
@@ -1308,7 +1361,7 @@ else:
              _F8_INFO["handler"], _F8_INFO["text"][:160]))
 
 # ----------------------------------------------------------------------------------------------
-EXPECTED_CHECKS = 12
+EXPECTED_CHECKS = 11
 print("\nFAULT REGISTER: %d checks, %d fail (each expected to fail until its fault is fixed)" % (checks, len(failures)))
 if checks != EXPECTED_CHECKS:
     print("CHECK COUNT MOVED: expected %d, ran %d. A suite that silently stops running checks "
