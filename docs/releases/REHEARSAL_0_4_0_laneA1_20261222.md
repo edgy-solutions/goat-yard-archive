@@ -354,11 +354,55 @@ non-zero lines are:
 test_align_verse_labels_f6 434 checks, 0 failures. The other 15 reextract tests and test_baml_endpoints
 pass (test_ollama_endpoint 20/20, test_baml_endpoints 6/6).
 
-Pushed: the rehearsal branch is at 7b61c6a on origin.
+Pushed: the rehearsal branch was at 7b61c6a on origin.
 
 **What still clashes, as of 7b61c6a:** R14, R15 and R2-R7 stand as above. Open faults on this tree: F7,
 F8, F9 and the page's F1. A new fault, F22 (a quote cited by a group or a range of labels is never
 checked), is confirmed offline on the base and on this tree. Its fix is in progress and is not merged here.
+
+## Merges of F22, F23 and the pattern readers, 2026-12-24 (every suite after the last, offline)
+
+| PR | head | merge | result |
+|---|---|---|---|
+| #103 F22 a quote cited by a group or a range is checked | e8ac136 | 22cec64 | 4 files conflicted, resolved as the message says; the 0.3.3 acceptance eval 98/98 |
+| #40 the register: F22 | 8b5508e | 912af3e | clean |
+| (rehearsal only) the chapter-end tests read F22's citations | | 8959e5b | a commit, not a merge |
+| #40 655522c and #101 416a0a7, main.py's pattern read by ast | | de575bb | clean |
+| #106 F23 the page's range citations | a4ba912 | dac3056 | the imports conflicted in App.tsx; both kept |
+
+**What F22 broke, and where it is fixed.** After 22cec64, four tests failed.
+- Two read main.py's `_SID_IN_ANSWER_RE` from one source line, and F22 builds it from `_SID_LABEL`:
+  - the register test_answer_path_faults.py crashed (exit 2);
+  - test_align_verse_labels_f6 raised NameError.
+
+  Both now read the pattern by ast on their own branches (#40 655522c, #101 416a0a7), so the real merges
+  will not break. Cold review FJ: 2 should-fix items, taken. Check FK: both fixed.
+- Two pin behaviour that F22 changes:
+  - test_chapter_end_labels (from 125ecaf and #96);
+  - test_chapter_end_in_answer_f5 (from #97).
+
+  They are changed here (8959e5b, cold review FI, no should-fix), because only the rehearsal holds both
+  sides. **Whichever of #96, #97 and #103 merges last into release-0.4.0 needs the same change.**
+
+**Every suite on dac3056:** 91 lines, 81 rc 0. Against 7b61c6a:
+- now passing: the two chapter-end tests, the register, which runs to the end again, and the F6 test (434/0);
+- new and passing: test_answer_path_faults_f22 (6 pass-lines) and test_citationRange.ts (17/17).
+
+The 10 non-zero lines are the same set as on 7b61c6a:
+- the four renders without Secret names;
+- the register's F7 and F8;
+- `_bc` F9;
+- the page's F1;
+- the three failures that happen only on this machine.
+
+**What still clashes, as of dac3056:**
+- R14, R15 and R2-R7 stand as above.
+- The chapter-end tests, as above.
+- Open faults on this tree: F7, F8, F9 and the page's F1.
+- FI's notes:
+  - nothing pins `_QUOTE_AFTER_MATCH_RE` to upper case; a mixed-case mutant of it passes every suite;
+  - `_ANY_CITE_RE` made upper case only is caught by test_quote_cite_grouped_f22, but not by the
+    chapter-end tests.
 
 ## Does NOT show
 
