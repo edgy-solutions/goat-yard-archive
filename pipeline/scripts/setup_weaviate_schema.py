@@ -214,6 +214,12 @@ def setup_weaviate_schema(reset_delete_all_data=False):
                         skip_vectorization=True
                     ),
                     Property(
+                        name="position_on_page",
+                        data_type=DataType.INT,
+                        skip_vectorization=True,
+                        description="0-based position of this chunk in its page's alignment list (reading order)"
+                    ),
+                    Property(
                         name="original_text_snippet", 
                         data_type=DataType.TEXT,
                         description="Hebrew/Greek snippet",

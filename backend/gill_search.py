@@ -79,6 +79,18 @@ async def fetch_direct_all(query, ref_filter, page_size, max_objects, **kwargs):
         complete = False
     return collected[:max_objects], complete
 
+
+def chunk_return_properties(has_position: bool) -> list:
+    """Properties fetched for a CommentaryChunk. position_on_page (J2) is
+    named only when the collection has it: Weaviate refuses a query that names
+    a property the collection lacks."""
+    props = ["content", "verse_ref", "page_number"]
+    if has_position:
+        props.append("position_on_page")
+    props += ["volume", "scan_json", "footnotes", "sentence_data", "lemma"]
+    return props
+
+
 class GillSearchEngine:
     def __init__(self):
         headers = {}
@@ -109,6 +121,7 @@ class GillSearchEngine:
         # a copy that comes up after a failed start serves the same names.
         self.chunks = weaviate_copies.CollectionOnCopies(self.copies, chunk_name)
         self.entities = weaviate_copies.CollectionOnCopies(self.copies, entity_name)
+        self._has_position = None  # new collection handles: check the property again
         await self.copies.connect()
         # Weaviate's collections.get is lazy, so a typo would start fine and
         # fail on every search. Check existence and the mentions_entity link,
@@ -172,6 +185,30 @@ class GillSearchEngine:
 
     async def close(self):
         await self.copies.close()
+
+    async def _has_position_on_page(self) -> bool:
+        """Does the CommentaryChunk collection have position_on_page? Decided
+        once per instance, on first use; never raises."""
+        cached = getattr(self, "_has_position", None)
+        if cached is not None:
+            return cached
+        if self.chunks is None:
+            print("[J2] no chunks collection yet; not requesting "
+                  "position_on_page")
+            return False
+        try:
+            cfg = await self.chunks.config.get()
+            names = {p.name for p in cfg.properties}
+            found = "position_on_page" in names
+            if not found:
+                print("[J2] collection has no position_on_page; same-page "
+                      "letters follow chunk_id until it is re-ingested")
+        except Exception as e:
+            found = False
+            print("[J2] could not read collection properties (%s); not "
+                  "requesting position_on_page" % type(e).__name__)
+        self._has_position = found
+        return found
 
     @observe(as_type="span", name="embedding-generation")
     async def _get_embedding(self, text: str) -> List[float]:
@@ -347,6 +384,7 @@ class GillSearchEngine:
 
         import time
         t_weaviate_start = time.perf_counter()
+        has_position = await self._has_position_on_page()
 
         async def _do_hybrid():
             return await self.chunks.query.hybrid(
@@ -356,7 +394,7 @@ class GillSearchEngine:
                 query_properties=["content", "verse_ref", "entities^3"],
                 filters=weaviate_filters,
                 limit=limit,
-                return_properties=["content", "verse_ref", "page_number", "volume", "scan_json", "footnotes", "sentence_data", "lemma"],
+                return_properties=chunk_return_properties(has_position),
                 return_references=[wvc.query.QueryReference(link_on="mentions_entity")],
                 return_metadata=wvc.query.MetadataQuery(score=True, explain_score=True)
             )
@@ -399,7 +437,7 @@ class GillSearchEngine:
                 ref_filter,
                 page_size=direct_limit,
                 max_objects=DIRECT_LOOKUP_MAX_OBJECTS,
-                return_properties=["content", "verse_ref", "page_number", "volume", "scan_json", "footnotes", "sentence_data", "lemma"],
+                return_properties=chunk_return_properties(has_position),
                 return_references=[wvc.query.QueryReference(link_on="mentions_entity")]
             )
             print("[J1] direct lookup read %d object(s), complete=%s"
@@ -501,6 +539,7 @@ class GillSearchEngine:
 
             results.append({
                 "chunk_id": str(obj.uuid),
+                "position_on_page": obj.properties.get("position_on_page"),
                 "sentence_data": s_data,
                 "content": obj.properties.get("content"),
                 "verse_ref": extracted_ref,
