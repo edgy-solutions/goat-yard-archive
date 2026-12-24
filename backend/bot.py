@@ -174,6 +174,11 @@ def _punctuation_to_space(text: str) -> str:
     return "".join(out)
 
 
+# U+00E6 ae ligature -> "ae"; U+0153 oe ligature -> "oe"; U+017F long s -> "s" (matches scripture_marks._LETTER_FOLD).
+_QUOTE_LETTER_FOLD = {chr(0xE6): "ae", chr(0x153): "oe", chr(0x17F): "s"}
+_QUOTE_LETTER_FOLD_TABLE = str.maketrans(_QUOTE_LETTER_FOLD)
+
+
 def _normalize_for_quote_match(text: str) -> str:
     """Make the quoted text and the source text comparable.
 
@@ -191,6 +196,8 @@ def _normalize_for_quote_match(text: str) -> str:
       collapses `:`/`;`/`,`, `scape-goat`/`scapegoat`, and any KJV vs Gill
       punctuation variations. The model regularly switches between these
       without changing the words; word content is what we verify.
+    - Fold the ae and oe ligatures and long s to "ae", "oe" and "s" (after
+      lowercasing, so the capitals fold too); no other letter is changed.
     - Keep combining marks attached to a letter (F11): Hebrew points and
       Greek accents are part of the word. Both sides are compared in NFD, so
       a precomposed and a decomposed spelling of the same text still match.
@@ -204,6 +211,7 @@ def _normalize_for_quote_match(text: str) -> str:
     s = s.replace("_", " ")
     s = _FOOTNOTE_REF_RE.sub("", s)
     s = s.lower()
+    s = s.translate(_QUOTE_LETTER_FOLD_TABLE)
     s = unicodedata.normalize("NFD", s)
     s = _punctuation_to_space(s)
     s = _WHITESPACE_RE.sub(" ", s).strip()
