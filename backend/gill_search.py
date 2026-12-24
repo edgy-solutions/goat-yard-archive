@@ -4,6 +4,7 @@ import os
 import re
 import json
 import logging
+import time
 import litellm
 import weaviate
 import weaviate.classes as wvc
@@ -92,6 +93,10 @@ def chunk_return_properties(has_position: bool) -> list:
 
 
 class GillSearchEngine:
+    # J2: how long a "no" from _has_position_on_page stands before the copies
+    # are read again (a failed read, or a collection loaded again later).
+    POSITION_RECHECK_S = 300.0
+
     def __init__(self):
         headers = {}
         if os.getenv("OPENROUTER_API_KEY"):
@@ -189,16 +194,22 @@ class GillSearchEngine:
     async def _has_position_on_page(self) -> bool:
         """Does every connected copy of the CommentaryChunk collection have
         position_on_page? Cached per set of connected copies; never raises.
+        A "yes" stands while that set is unchanged. A "no" (a copy lacks the
+        property, or its read failed) stands for POSITION_RECHECK_S seconds,
+        then the copies are read again.
 
-        Limit: a copy that first connects inside a search (CopySet.run
+        Limits: a copy that first connects inside a search (CopySet.run
         connects lazily) was not checked; if it lacks the property, that one
         search fails, and the next search sees the changed set of copies and
-        checks again."""
+        checks again. CopySet never drops a copy from the connected set, so a
+        dead copy keeps the answer "no" (each recheck fails on it)."""
         try:
             connected = self.copies.connected_clients()
             key = tuple(address.name for address, _ in connected)
+            now = time.monotonic()
             cached = getattr(self, "_has_position", None)
-            if cached is not None and cached[0] == key:
+            if cached is not None and cached[0] == key and (
+                    cached[1] or now - cached[2] < self.POSITION_RECHECK_S):
                 return cached[1]
             if not connected:
                 print("[J2] no Weaviate copy connected; not requesting "
@@ -214,15 +225,16 @@ class GillSearchEngine:
                     if "position_on_page" not in names:
                         found = False
                         print("[J2] copy %s: %s has no position_on_page; "
-                              "same-page order unknown until it is loaded "
-                              "again" % (address.name, self.chunks.name))
+                              "same-page order unknown, checked again in "
+                              "%d s" % (address.name, self.chunks.name,
+                                        self.POSITION_RECHECK_S))
                 except Exception as e:
                     found = False
                     print("[J2] copy %s: could not read the properties of %s "
                           "(%s); not requesting position_on_page"
                           % (address.name, self.chunks.name,
                              type(e).__name__))
-            self._has_position = (key, found)
+            self._has_position = (key, found, now)
             return found
         except Exception as e:
             print("[J2] could not check position_on_page (%s); not "

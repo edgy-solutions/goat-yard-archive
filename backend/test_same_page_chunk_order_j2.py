@@ -287,7 +287,9 @@ for node in ast.walk(gs):
             and node.name == "_has_position_on_page"):
         meth = node
 check("gill_search: _has_position_on_page found", meth is not None)
-mns = {"asyncio": asyncio}
+CLOCK = [1000.0]  # the fake time.monotonic() the method reads
+mns = {"asyncio": asyncio,
+       "time": types.SimpleNamespace(monotonic=lambda: CLOCK[0])}
 exec(compile(ast.Module(body=[meth], type_ignores=[]), "hp", "exec"), mns)
 has_pos = mns["_has_position_on_page"]
 
@@ -346,6 +348,7 @@ def _engine(pairs):
     eng = types.SimpleNamespace()
     eng.copies = _Copies(pairs)
     eng.chunks = types.SimpleNamespace(name="CommentaryChunk")
+    eng.POSITION_RECHECK_S = 300.0
     return eng
 
 
@@ -372,7 +375,7 @@ check("J2 copies: one copy of two lacks the property -> False, "
       "the printed line names that copy",
       rb[0] is False and cb2.calls == 1
       and rb[1].strip() == "[J2] copy B: CommentaryChunk has no "
-      "position_on_page; same-page order unknown until it is loaded again",
+      "position_on_page; same-page order unknown, checked again in 300 s",
       rb)
 
 # c. one copy's config.get raises
@@ -425,6 +428,65 @@ check("J2 copies: a copy connects later (set changes) -> checked again, "
 rg = _call(_engine(RuntimeError("boom")))
 check("J2 copies: connected_clients() itself raises -> False, never raises",
       rg[0] is False and "boom" not in rg[1], rg)
+
+# h. a failed read: "no" stands for the recheck time, then the copy is read again
+ch = _Config(exc=TimeoutError())
+eng_h = _engine([_pair("A", ch)])
+CLOCK[0] = 1000.0
+rh1 = _call(eng_h)
+CLOCK[0] = 1299.0
+rh2 = _call(eng_h)
+calls_h_mid = ch.calls
+ch.exc, ch.names = None, HAS
+CLOCK[0] = 1301.0
+rh3 = _call(eng_h)
+check("J2 copies: a failed read -> False, not read again before 300 s, "
+      "read again after and then True",
+      rh1[0] is False and rh2[0] is False and calls_h_mid == 1
+      and rh3[0] is True and ch.calls == 2, (rh1, rh2, rh3, ch.calls))
+
+# i. a copy that lacks it and is loaded again: seen after the recheck time
+ci = _Config(names=LACKS)
+eng_i = _engine([_pair("A", ci)])
+CLOCK[0] = 2000.0
+ri1 = _call(eng_i)
+ci.names = HAS
+CLOCK[0] = 2299.0
+ri2 = _call(eng_i)
+calls_i_mid = ci.calls
+CLOCK[0] = 2301.0
+ri3 = _call(eng_i)
+check("J2 copies: lacks it, then loaded again -> False until 300 s, then "
+      "True for the same set of copies",
+      ri1[0] is False and ri2[0] is False and calls_i_mid == 1
+      and ri3[0] is True and ci.calls == 2, (ri1, ri2, ri3, ci.calls))
+
+# j. a "yes" is not read again when time passes
+cj = _Config(names=HAS)
+eng_j = _engine([_pair("A", cj)])
+CLOCK[0] = 3000.0
+rj1 = _call(eng_j)
+CLOCK[0] = 30000.0
+rj2 = _call(eng_j)
+check("J2 copies: a True stands for the same set however long it is",
+      rj1[0] is True and rj2[0] is True and cj.calls == 1, (rj1, rj2))
+
+# k. the real module: time imported at module level, the class sets a
+#    positive POSITION_RECHECK_S
+mod_time = any(isinstance(n, ast.Import)
+               and any(a.name == "time" for a in n.names) for n in gs.body)
+recheck_vals = [n.value.value for c in gs.body
+                if isinstance(c, ast.ClassDef) and c.name == "GillSearchEngine"
+                for n in c.body if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "POSITION_RECHECK_S"
+                        for t in n.targets)
+                and isinstance(n.value, ast.Constant)]
+check("gill_search: module imports time; GillSearchEngine.POSITION_RECHECK_S "
+      "is a positive number",
+      mod_time and len(recheck_vals) == 1
+      and isinstance(recheck_vals[0], (int, float))
+      and not isinstance(recheck_vals[0], bool) and recheck_vals[0] > 0,
+      (mod_time, recheck_vals))
 
 # N3: connect resets the cached answer after it rebinds self.chunks
 conn = None
@@ -553,7 +615,7 @@ for fname in ("setup_weaviate_schema.py", "copy_test_to_prod.py"):
 
 print()
 print("-" * 70)
-EXPECTED_CHECKS = 41
+EXPECTED_CHECKS = 45
 print("checks %d, fails %d" % (checks, len(failures)))
 if checks != EXPECTED_CHECKS:
     print("CHECK COUNT MOVED: expected %d, ran %d" % (EXPECTED_CHECKS, checks))
