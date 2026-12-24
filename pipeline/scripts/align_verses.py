@@ -812,6 +812,56 @@ class VerseAligner:
                 out.append(self._create_verse_chunk(rest, intro_ref))
             return out
 
+        # F40 20261224: column order after a mid-page chapter heading. The vision read sometimes puts the new
+        # chapter's first markers before the old chapter's last ones (old 38 39 / new 1 40 41 42 2). Markers
+        # that carry on the old chapter's run are found here, by match start, before the marker loop.
+        f40_old_of = {}  # match.start() -> (old chapter, new chapter)
+        if use_heads and lengths is not None:
+            for i, (hp, _) in enumerate(heads):
+                old = c0 if i == 0 else head_chap[i - 1]
+                new_ch = head_chap[i]
+                if old is None or new_ch is None:
+                    continue
+                prev_hp = heads[i - 1][0] if i > 0 else -1
+                # markers an earlier heading's pass gave to its old chapter do not belong to `old` here
+                before = [int(mt.group(1)) for mt in matches
+                          if prev_hp <= mt.start() < hp and mt.start() not in f40_old_of]
+                if not before:
+                    continue
+                next_hp = heads[i + 1][0] if i + 1 < len(heads) else None
+                new_next = 1
+                old_next = before[-1] + 1
+                # walk: (marker, verse, candidate for the old chapter, new_next when it was seen)
+                seq = []
+                for mt in matches:
+                    if mt.start() < hp or (next_hp is not None and mt.start() >= next_hp):
+                        continue
+                    m = int(mt.group(1))
+                    if (m == old_next and new_next > 1 and m > new_next + 1
+                            and label_possible(lengths, book, old, m) is True):
+                        seq.append((mt, m, True, new_next))
+                        old_next += 1
+                    else:
+                        seq.append((mt, m, False, new_next))
+                        if m >= new_next:
+                            new_next = m + 1
+                # a run of candidates (next to each other in match order) is kept only when confirmed: it ends
+                # on the old chapter's last verse, or the marker right after it is the new chapter's next one
+                k = 0
+                while k < len(seq):
+                    if not seq[k][2]:
+                        k += 1
+                        continue
+                    e = k
+                    while e + 1 < len(seq) and seq[e + 1][2]:
+                        e += 1
+                    ends_old = label_possible(lengths, book, old, seq[e][1] + 1) is False
+                    resumes_new = e + 1 < len(seq) and seq[e + 1][1] == seq[e][3]
+                    if ends_old or resumes_new:
+                        for j in range(k, e + 1):
+                            f40_old_of[seq[j][0].start()] = (old, new_ch)
+                    k = e + 1
+
         for m_idx, match in enumerate(matches):
             verse_num = match.group(1)
             content = match.group(2).strip()
@@ -848,6 +898,13 @@ class VerseAligner:
                             f"before a new book's first chapter heading; its book is not known from "
                             f"this page, verse kept as {verse_ref!r}"
                         )
+                    elif match.start() in f40_old_of:
+                        # F40 20261224: this marker carries on the old chapter's run after the heading
+                        f40_old, f40_new = f40_old_of[match.start()]
+                        logging.warning(
+                            f"  [F40] page {page_name}: verse {verse_num} after the heading for chapter "
+                            f"{f40_new} carries on chapter {f40_old}'s run; labelled with chapter {f40_old}")
+                        verse_chapter = f40_old
                     elif lengths is not None and label_possible(lengths, book, verse_chapter, int(verse_num)) is False:
                         # F29 step 3: a marker after a heading that belongs to the chapter before it
                         before = [i for i, (hp, _) in enumerate(heads) if hp <= match.start()]
