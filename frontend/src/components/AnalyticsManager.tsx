@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useUser, useClerk } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
 
@@ -11,6 +12,8 @@ export default function AnalyticsManager() {
     const [saveFailed, setSaveFailed] = useState(false);
     const [signingOut, setSigningOut] = useState(false);
     const [signOutFailed, setSignOutFailed] = useState(false);
+    // Keyboard focus: into the box when it opens, kept inside it, and back to where it was when it closes.
+    const boxRef = useDialogFocus<HTMLDivElement>(showConsentModal);
     // Which sign-out attempt is current.  Clerk reporting the visitor signed out ends every attempt so far, so a
     // signOut() that rejects after that (even after the visitor has signed in again) is not shown as a failure.
     const signOutAttempt = useRef(0);
@@ -134,11 +137,13 @@ export default function AnalyticsManager() {
     if (!showConsentModal) return null;
 
     // Force Consent Modal
+    // z-[210], above the feedback form (z-[200], rendered after this): if the box opens while the form is open (a
+    // sign-in from another tab), the box the keyboard is in is also the one on top.
     return (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-300">
+        <div className="fixed inset-0 z-[210] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-300">
             {/* max-h-full + overflow-y-auto: on a short screen (a phone held sideways) the box scrolls, so both buttons can be reached. */}
-            <div className="bg-[#FDFBF7] border border-[#8D6E63] rounded-lg shadow-2xl max-w-lg w-full max-h-full overflow-y-auto p-6 text-center">
-                <h2 className="text-xl font-bold text-[#3E2723] mb-4 uppercase tracking-wide font-serif">
+            <div ref={boxRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="consent-title" className="bg-[#FDFBF7] border border-[#8D6E63] rounded-lg shadow-2xl max-w-lg w-full max-h-full overflow-y-auto p-6 text-center outline-none">
+                <h2 id="consent-title" className="text-xl font-bold text-[#3E2723] mb-4 uppercase tracking-wide font-serif">
                     Update to Legal Terms
                 </h2>
                 <p className="text-[#5D4037] mb-6 leading-relaxed">
