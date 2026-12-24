@@ -63,10 +63,11 @@ class GillSearchEngine:
         self.entities = weaviate_copies.CollectionOnCopies(self.copies, entity_name)
         await self.copies.connect()
         # Weaviate's collections.get is lazy, so a typo would start fine and
-        # fail on every search. Check existence, only when a name was set, on
-        # every copy that connected: a backup without the collection would fail
-        # every search after a switch-over. A copy that was down at start is
-        # not checked here.
+        # fail on every search. Check existence and the mentions_entity link,
+        # only when a name was set, on every copy that connected: a backup
+        # without the collection, or with its link aimed elsewhere, would fail
+        # or return wrong entities after a switch-over. A copy that was down at
+        # start is checked for neither.
         if CHUNK_ENV in os.environ or ENTITY_ENV in os.environ:
             for address, client in self.copies.connected_clients():
                 for var, name in ((CHUNK_ENV, chunk_name), (ENTITY_ENV, entity_name)):
@@ -77,6 +78,27 @@ class GillSearchEngine:
                         raise CollectionSettingError(
                             "collection %r (%s) does not exist in Weaviate copy %s"
                             % (name, how, address.name))
+                # A chunk collection whose link aims at another entity
+                # collection would start fine and return the wrong entities.
+                try:
+                    chunk_cfg = await asyncio.wait_for(
+                        client.collections.get(chunk_name).config.get(),
+                        self.copies.deadline_s)
+                    targets = [list(ref.target_collections) for ref in chunk_cfg.references
+                               if ref.name == "mentions_entity"]
+                except Exception as exc:
+                    # type name only: the message must not quote the exception
+                    raise CollectionSettingError(
+                        "collection %r in Weaviate copy %s: its mentions_entity "
+                        "link could not be verified (%s); refusing to start"
+                        % (chunk_name, address.name, type(exc).__name__)) from None
+                if targets != [[entity_name]]:
+                    raise CollectionSettingError(
+                        "collection %r in Weaviate copy %s: its mentions_entity "
+                        "link aims at %r, but the entity collection is %r "
+                        "(%s / %s); refusing to start"
+                        % (chunk_name, address.name, targets, entity_name,
+                           CHUNK_ENV, ENTITY_ENV))
 
     async def close(self):
         await self.copies.close()
