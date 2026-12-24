@@ -48,15 +48,22 @@ const MATCH_RE = matchLit && regexFromLiteral(matchLit);
 // COPY: App.tsx ~740-797 is inline JSX and cannot be imported, so this mirrors it. It omits the
 // expandSentenceIdRange step (App.tsx ~750), which only matters for range labels like _S02-S04; no input here
 // uses one. For a part that matches,
-// ids are the comma-separated contents; if none resolves to evidence the render returns null (here ''),
-// else a citation pill. Other parts go through the REAL stripSentenceIds. If a fix moves this render into a
-// module, this test should import that module instead of mirroring.
+// ids are the comma-separated contents; if one resolves to evidence the render gives a citation pill. If none
+// does, the render returns null (here ''), unless App.tsx has Lane B's underscore rule (b615cbd, in through #83):
+// then only a group with an underscore in some item is hidden, and any other group is prose. UNDERSCORE_RULE says
+// which, read from APP_CODE (comments removed), so a tree without that line still fails F1. Other parts go through
+// the REAL stripSentenceIds. If a fix moves this render into a module, this test should import that module
+// instead of mirroring.
+const UNDERSCORE_RULE_LINE = "if (ids.some(id => id.includes('_'))) return null;";
+let UNDERSCORE_RULE = null;          // set once APP_CODE is built below; visibleText() runs only inside tests
 function visibleText(answer, evidence) {
+    assert.ok(UNDERSCORE_RULE !== null, 'visibleText() ran before APP_CODE was read');
     return answer.split('\n').map((line) => line.split(SPLIT_RE).map((part) => {
         if (part.match(MATCH_RE)) {
             const ids = part.replace(/^\[+|\]+$/g, '').split(',').map((s) => s.trim()).filter(Boolean);
             const hit = ids.some((id) => evidence.find((ev) => ev.sentence_data?.some((s) => s.sentence_id === id)));
-            return hit ? '<PILL>' : '';          // App.tsx returns null when nothing matches
+            if (hit) return '<PILL>';
+            if (!UNDERSCORE_RULE || ids.some((id) => id.includes('_'))) return '';   // App.tsx returns null
         }
         return stripSentenceIds(part);
     }).join('')).join('\n');
@@ -94,6 +101,10 @@ const stripSlashComments = (s) => s.split('\n').map((l) => {
     return l;
 }).join('\n');
 const APP_CODE = stripSlashComments(APP.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '').replace(/\/\*[\s\S]*?\*\//g, ''));
+// Exactly one copy of the line, after the hasMatch branch, or the rule is taken as absent.
+UNDERSCORE_RULE = APP_CODE.split(UNDERSCORE_RULE_LINE).length === 2
+    && APP_CODE.indexOf(UNDERSCORE_RULE_LINE) > APP_CODE.indexOf('if (hasMatch) {')
+    && APP_CODE.indexOf('if (hasMatch) {') > 0;
 function orderFound(order) {
     let at = APP_CODE.indexOf(order[0]);
     if (at < 0) return false;
