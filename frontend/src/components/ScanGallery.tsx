@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 
 import {
     chooseScrollTop,
+    loadedByPage,
     pagesBlockingScroll,
     pickMostVisible,
     type VisibleEntry,
@@ -69,11 +70,6 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
         setFailed(false);
         if (onLoaded) onLoaded();
     };
-
-    // A new address for the same page gets a fresh try: show the image again.
-    useEffect(() => {
-        setFailed(false);
-    }, [page.url]);
 
     // Draw Function wrapped in useCallback for reuse
     const draw = React.useCallback(() => {
@@ -304,7 +300,7 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
         // separate answers, and this one names the leaves it waits on.
         const blocking = pagesBlockingScroll(
             pages.map(p => ({ page: p.page, hasBoxes: p.boxes.length > 0 })),
-            citedPage, imagesLoaded);
+            citedPage, loadedByPage(pages, imagesLoaded));
         if (blocking.length > 0) return;
 
         // Delay slightly for layout paint

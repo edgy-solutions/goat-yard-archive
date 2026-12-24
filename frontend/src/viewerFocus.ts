@@ -290,3 +290,20 @@ export function pagesBlockingScroll(
     }
     return blocking.sort((a, b) => a - b);
 }
+
+/**
+ * The gallery records a loaded scan by its URL, because another volume's page
+ * with the same number is a different scan. pagesBlockingScroll reads by file
+ * page. Passing the URL-keyed record straight through finds no page loaded, so
+ * the cited leaf blocks for ever and the viewer never scrolls. This is the one
+ * place the two keys meet: a page counts as loaded only when the scan at its
+ * current URL has loaded.
+ */
+export function loadedByPage(
+    pages: { page: number; url: string }[],
+    loadedByUrl: Record<string, boolean>,
+): Record<number, boolean> {
+    const out: Record<number, boolean> = {};
+    for (const p of pages) out[p.page] = loadedByUrl[p.url] === true;
+    return out;
+}
