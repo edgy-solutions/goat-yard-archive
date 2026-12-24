@@ -304,6 +304,13 @@ def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, obje
 _ANY_CITE_RE = re.compile(r'\[([A-Za-z0-9_, -]+)\]')
 _CITE_SIGN_RE = re.compile(r'_S\d')
 
+# A bracketed label (or a comma group of them) in an answer. It must stay equal to main.py's
+# _SID_IN_ANSWER_RE, because main.py counts an answer with such a label as NOT a refusal and so
+# can show it verified.
+_INLINE_SID_LABEL = r'[A-Za-z0-9_]+_S\d+(?:-S?\d+)?'
+_INLINE_CITE_RE = re.compile(
+    r'\[\s*(' + _INLINE_SID_LABEL + r'(?:\s*,\s*' + _INLINE_SID_LABEL + r')*)\s*\]')
+
 
 _ELLIPSIS_RE = re.compile(r"\.{3,}|…")
 _BRACKETED_RE = re.compile(r"\[[^\]]*\]")
@@ -1436,7 +1443,19 @@ class GroundedGillBot(dspy.Module):
                     answer=structured_answer.FLAT_REFUSAL_TEMPLATE.format(
                         available_books=available_books),
                     citations=[], raw_answer=pred.answer)
-            return dspy.Prediction(answer=pred.answer, citations=[], raw_answer=pred.answer)
+            # Read-through 20, finding 1b (revised after the cold review): an answer
+            # that cites with a bracketed label but sent an empty list was passed
+            # through unchecked and shown as verified. After the two checks above
+            # (so a flat refusal and an uncited long quote win as before), take the
+            # bracketed labels as the citations and fall through to the standard checks.
+            labels = []
+            for cite_match in _INLINE_CITE_RE.finditer(pred.answer):
+                for inline_label in extract_ids(cite_match.group(1)):
+                    if inline_label not in labels:
+                        labels.append(inline_label)
+            if not labels:
+                return dspy.Prediction(answer=pred.answer, citations=[], raw_answer=pred.answer)
+            citations_list = labels
 
         # ---------------------------------------------------------
         # Standard Checks (Only run if citations exist)
