@@ -648,7 +648,8 @@ function App() {
                                     <div className="text-[10px] uppercase tracking-wider text-[#8D6E63] font-ui mb-0.5 font-bold">
                                         You asked
                                     </div>
-                                    <div className="text-base text-[#5D4037] font-serif italic leading-snug">
+                                    {/* ph-mask: the question shown back is typed input, so it is hidden in replays too (ruling 16b1a0111da5adfe) */}
+                                    <div className="ph-mask text-base text-[#5D4037] font-serif italic leading-snug">
                                         {lastSearchedQuery}
                                     </div>
                                 </div>
