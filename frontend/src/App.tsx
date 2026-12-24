@@ -7,7 +7,8 @@ import { Toaster, toast } from 'sonner';
 import ReportModal, { type ReportContextKind, type ReportResult } from './components/ReportModal';
 import ResponseActions from './components/ResponseActions';
 import About from './pages/About';
-import Contact from './pages/Contact';
+import WhoWeAre from './pages/WhoWeAre';
+import Declaration from './pages/Declaration';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
 import Footer from './components/Footer';
@@ -542,13 +543,20 @@ function App() {
             />
 
             {/* Modal Backdrop & Container */}
-            {(view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms') && (
+            {view !== 'chat' && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#2C241B]/40 backdrop-blur-sm p-4 animate-in fade-in duration-200">
                     <div className="w-full max-w-4xl max-h-[85vh] overflow-hidden rounded-xl shadow-2xl border border-[#D7CCC8] bg-[#FDFBF7] animate-in zoom-in-95 duration-200 flex flex-col">
                         <div className="flex-1 overflow-y-auto custom-scrollbar">
                             {view === 'about' && <About onClose={closeOverlay} />}
-                            {view === 'contact' && <Contact onClose={closeOverlay} onReport={() => handleReportOpen()} />}
-                            {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => navigate('contact')} />}
+                            {view === 'who' && (
+                                <WhoWeAre
+                                    onClose={closeOverlay}
+                                    onOpenDeclaration={() => navigate('declaration')}
+                                    onTellUs={() => { closeOverlay(); handleReportOpen(); }}
+                                />
+                            )}
+                            {view === 'declaration' && <Declaration onClose={closeOverlay} onBack={() => navigate('who')} />}
+                            {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => navigate('who')} />}
                             {view === 'terms' && <Terms onClose={closeOverlay} />}
                         </div>
                     </div>
@@ -563,7 +571,7 @@ function App() {
                 {/* Header - Minimalist */}
                 <Header
                     onOpenAbout={() => navigate('about')}
-                    onOpenContact={() => navigate('contact')}
+                    onOpenWhoWeAre={() => navigate('who')}
                 />
 
                 {/* Main Content Area - 50/50 split, with padding for search bar */}

@@ -4,23 +4,24 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ROUTES, SITE_ORIGIN, routeFor, canonicalFor, viewFromLocation } from '../src/siteRoutes.ts';
 
-const VIEWS = ['chat', 'about', 'contact', 'privacy', 'terms'];
-const PAGES = VIEWS.filter((v) => v !== 'chat');
+const VIEWS = ['chat', 'about', 'who', 'declaration', 'privacy', 'terms'];
+const PATHS = ['/', '/about', '/who-we-are', '/declaration', '/privacy', '/terms'];
+const PAGES = VIEWS.map((v, i) => [v, PATHS[i]]).slice(1);
 
-test('the five routes, their paths and canonical addresses', () => {
+test('the routes, their paths and canonical addresses', () => {
     assert.deepEqual(ROUTES.map((r) => r.view), VIEWS);
-    assert.deepEqual(ROUTES.map((r) => r.path), ['/', '/about', '/contact', '/privacy', '/terms']);
+    assert.deepEqual(ROUTES.map((r) => r.path), PATHS);
     assert.equal(canonicalFor('chat'), 'https://goatyardarchive.org/');
-    for (const v of PAGES) {
+    for (const [v, path] of PAGES) {
         assert.equal(routeFor(v).view, v);
-        assert.equal(canonicalFor(v), `${SITE_ORIGIN}/${v}`);
+        assert.equal(canonicalFor(v), SITE_ORIGIN + path);
     }
 });
 
 test('a known path opens its page, with a trailing slash or .html too', () => {
     for (const path of ['/', '/index.html']) assert.equal(viewFromLocation(path, ''), 'chat', path);
-    for (const v of PAGES) {
-        for (const path of [`/${v}`, `/${v}/`, `/${v}.html`]) {
+    for (const [v, own] of PAGES) {
+        for (const path of [own, `${own}/`, `${own}.html`]) {
             assert.equal(viewFromLocation(path, ''), v, path);
         }
     }
@@ -32,6 +33,10 @@ test('?view= names a page on / only', () => {
         assert.equal(viewFromLocation('/index.html', `?view=${v}`), v, v);
     }
     assert.equal(viewFromLocation('/', '?a=1&view=about&b=2'), 'about');
+});
+
+test('?view=contact and ?view=who-we-are open Who We Are', () => {
+    for (const name of ['contact', 'who-we-are']) assert.equal(viewFromLocation('/', `?view=${name}`), 'who', name);
 });
 
 test('anything else is the search page', () => {

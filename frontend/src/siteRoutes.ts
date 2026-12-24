@@ -4,7 +4,7 @@
 export const SITE_ORIGIN = 'https://goatyardarchive.org';
 export const SITE_NAME = 'Dr. Voluminous';
 
-export type View = 'chat' | 'about' | 'contact' | 'privacy' | 'terms';
+export type View = 'chat' | 'about' | 'who' | 'declaration' | 'privacy' | 'terms';
 
 export interface SiteRoute {
     view: View;
@@ -29,11 +29,18 @@ export const ROUTES: SiteRoute[] = [
         description: 'Dr. Voluminous is an AI-powered research assistant for the works of John Gill (1697–1771), the Particular Baptist pastor and theologian. About the project and its sources.',
     },
     {
-        view: 'contact',
-        path: '/contact',
-        title: 'Contact and Support | Dr. Voluminous',
-        description: 'Contact the makers of Dr. Voluminous, the John Gill commentary search: report a problem, ask for help or send feedback.',
+        view: 'who',
+        path: '/who-we-are',
+        title: 'Who We Are | Dr. Voluminous',
+        description: 'Who is behind the Goat Yard Archive and Dr. Voluminous, the John Gill commentary search, and how to write to us.',
         heldFromSitemap: true, // until #11 (Who We Are) is on main
+    },
+    {
+        view: 'declaration',
+        path: '/declaration',
+        title: 'The Goat Yard Declaration of Faith | Dr. Voluminous',
+        description: 'The Goat Yard Declaration of Faith, written by John Gill in 1729 for his own congregation.',
+        heldFromSitemap: true, // until #11 is on main and the text is supplied
     },
     {
         view: 'privacy',
@@ -66,5 +73,6 @@ export function viewFromLocation(pathname: string, search: string): View {
         return ROUTES.find(route => route.path === path)?.view ?? 'chat';
     }
     const named = new URLSearchParams(search).get('view');
-    return ROUTES.find(route => route.view === named)?.view ?? 'chat';
+    if (named === 'contact') return 'who'; // the old Contact page's address; Who We Are replaced it
+    return ROUTES.find(route => route.view === named || route.path === `/${named}`)?.view ?? 'chat';
 }

@@ -71,7 +71,12 @@ try {
 
     for (const route of ROUTES) {
         const file = route.path === '/' ? 'index.html' : `${route.path.slice(1)}.html`;
-        writeFileSync(dist(file), pageFrom(headFor(route), render(route.view)));
+        const body = render(route.view);
+        // A page still waiting for some of its words is served, but kept out of search results.
+        const unfinished = body.includes('data-placeholder="true"');
+        if (unfinished && !route.heldFromSitemap) throw new Error(`prerender: ${file} holds a placeholder but is in the sitemap`);
+        const robots = unfinished ? '\n  <meta name="robots" content="noindex" />' : '';
+        writeFileSync(dist(file), pageFrom(headFor(route) + robots, body));
     }
 
     // The 404 page is plain HTML: the app would show the search page at an address that does not exist.

@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import Brand from './components/Brand';
 import Welcome from './components/Welcome';
 import About from './pages/About';
-import Contact from './pages/Contact';
+import WhoWeAre from './pages/WhoWeAre';
+import Declaration from './pages/Declaration';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
 import { routeFor, type View } from './siteRoutes.ts';
@@ -16,7 +17,7 @@ const noop = () => { };
 const NAV: [View, string][] = [
     ['chat', 'Home'],
     ['about', 'About'],
-    ['contact', 'Contact'],
+    ['who', 'Who We Are'],
     ['privacy', 'Privacy'],
     ['terms', 'Terms'],
 ];
@@ -36,7 +37,8 @@ function SiteNav() {
 function page(view: View) {
     switch (view) {
         case 'about': return <About onClose={noop} />;
-        case 'contact': return <Contact onClose={noop} onReport={noop} />;
+        case 'who': return <WhoWeAre onClose={noop} onOpenDeclaration={noop} onTellUs={noop} />;
+        case 'declaration': return <Declaration onClose={noop} onBack={noop} />;
         case 'privacy': return <Privacy onClose={noop} onOpenContact={noop} />;
         case 'terms': return <Terms onClose={noop} />;
         case 'chat': return (

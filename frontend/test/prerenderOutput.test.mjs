@@ -22,7 +22,8 @@ const rootOf = (html) => {
     return found[1];
 };
 const hasEveryLink = (root) => {
-    for (const { path } of ROUTES) assert.ok(root.includes(`href="${path}"`), `no link to ${path}`);
+    // The Declaration is reached from Who We Are, and is not linked here while its text is to follow.
+    for (const { path } of ROUTES.filter((r) => r.view !== 'declaration')) assert.ok(root.includes(`href="${path}"`), `no link to ${path}`);
 };
 
 for (const route of ROUTES) {
@@ -38,6 +39,7 @@ for (const route of ROUTES) {
         const root = rootOf(html);
         assert.ok(root.includes('<h1'), 'no h1');
         hasEveryLink(root);
+        assert.equal(/<meta name="robots" content="noindex"/.test(html), root.includes('data-placeholder="true"'), 'noindex');
     });
 }
 
@@ -68,7 +70,7 @@ test('404.html is not indexed, has no canonical and runs no script', () => {
     hasEveryLink(root);
 });
 
-test('sitemap.xml lists the pages whose text is settled, not Contact or Privacy', () => {
+test('sitemap.xml lists the pages whose text is settled, not Who We Are, the Declaration or Privacy', () => {
     const locs = [...built('sitemap.xml').matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);
     assert.deepEqual(locs, ['chat', 'about', 'terms'].map(canonicalFor));
 });
