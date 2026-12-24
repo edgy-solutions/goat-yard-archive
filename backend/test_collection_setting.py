@@ -121,12 +121,54 @@ class _Collections:
 
     def get(self, name):
         self.asked.append(name)
-        return ("collection", name)
+        return _Coll(name, self.owner)
+
+
+class _Ref:
+    def __init__(self, name, target_collections):
+        self.name = name
+        self.target_collections = target_collections
+
+
+class _Cfg:
+    def __init__(self, references):
+        self.references = references
+
+
+class _ConfigApi:
+    def __init__(self, coll):
+        self.coll = coll
+
+    async def get(self):
+        owner = self.coll.owner
+        owner.config_calls.append(self.coll.name)
+        if owner.config_error is not None:
+            raise owner.config_error
+        targets = owner.link_targets
+        if targets is None:      # a correct link: aims at the entity name in force
+            targets = [collection_names(os.environ)[1]]
+        return _Cfg([_Ref("other_ref", ["Elsewhere"]),
+                     _Ref("mentions_entity", list(targets))])
+
+
+class _Coll(tuple):
+    """Equal to ("collection", name) so older asserts hold; also has .config."""
+    def __new__(cls, name, owner):
+        self = super().__new__(cls, ("collection", name))
+        self.name = name
+        self.owner = owner
+        self.config = _ConfigApi(self)
+        return self
 
 
 class _FakeClient:
-    def __init__(self, existing=None, exists_error=None):
+    def __init__(self, existing=None, exists_error=None, link_targets=None,
+                 config_error=None):
         self.collections = _Collections(existing, exists_error)
+        self.collections.owner = self
+        self.link_targets = link_targets   # None: the link is right
+        self.config_calls = []
+        self.config_error = config_error
         self.connected = 0
 
     async def connect(self):
@@ -148,18 +190,20 @@ def _environ(**settings):
                 os.environ[k] = v
 
 
-def _connect(_existing=None, _exists_error=None, **settings):
+def _connect(_existing=None, _exists_error=None, _link=None, _config_error=None,
+             **settings):
     """Run GillSearchEngine().connect() on a fake client; return (engine,
     client, printed text). Raises whatever connect() raises."""
     with _environ(**settings):
         engine = GillSearchEngine()
-        engine.client = _FakeClient(_existing, _exists_error)
+        engine.client = _FakeClient(_existing, _exists_error, _link, _config_error)
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
                 asyncio.run(engine.connect())
         finally:
             _connect.last = (engine.client, buf.getvalue())
+            _connect.engine = engine
         return engine, engine.client, buf.getvalue()
 
 
@@ -241,6 +285,81 @@ def test_exists_check_failure_is_not_a_setting_error():
         raise AssertionError("fault swallowed")
 
 
+# --- the chunk collection's link must aim at the entity collection ----------
+
+def test_link_right_starts_and_is_checked_on_the_chunk_collection():
+    engine, client, _ = _connect(**{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+    assert client.config_calls == ["ChunkV2"], client.config_calls
+    assert engine.chunks == ("collection", "ChunkV2")
+
+
+def test_link_to_the_old_entity_collection_is_refused_naming_both():
+    try:
+        _connect(_link=["TheologicalEntity"], **{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+    except CollectionSettingError as exc:
+        assert "ChunkV2" in str(exc) and "EntityV2" in str(exc), str(exc)
+        assert "TheologicalEntity" in str(exc), str(exc)
+    else:
+        raise AssertionError("a link to the old entity collection was accepted")
+
+
+def test_link_to_two_targets_or_none_is_refused():
+    for link in (["EntityV2", "TheologicalEntity"], []):
+        try:
+            _connect(_link=link, **{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+        except CollectionSettingError:
+            pass
+        else:
+            raise AssertionError("link %r was accepted" % (link,))
+
+
+def test_one_setting_alone_still_checks_the_link():
+    try:
+        _connect(_link=["Elsewhere"], **{CHUNK: "ChunkV2"})
+    except CollectionSettingError:
+        pass
+    else:
+        raise AssertionError("link check skipped when only one setting is set")
+
+
+def test_refused_link_leaves_the_handles_unset():
+    try:
+        _connect(_link=["TheologicalEntity"], **{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+    except CollectionSettingError:
+        pass
+    else:
+        raise AssertionError("not refused")
+    engine = _connect.engine
+    assert engine.chunks is None and engine.entities is None, (engine.chunks, engine.entities)
+
+
+def test_config_failure_with_a_setting_is_a_setting_error_type_name_only():
+    boom = RuntimeError("secret-host-9.9.9.9 timed out")
+    try:
+        _connect(_config_error=boom, **{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+    except CollectionSettingError as exc:
+        msg = str(exc)
+        assert "could not be verified" in msg and "RuntimeError" in msg, msg
+        assert "secret-host" not in msg and "timed out" not in msg, msg
+    else:
+        raise AssertionError("a config.get() failure did not stop start-up")
+    engine = _connect.engine
+    assert engine.chunks is None and engine.entities is None
+
+
+def test_no_setting_never_calls_config_get_even_if_it_would_fail():
+    engine, client, _ = _connect(_config_error=RuntimeError("x"))
+    assert client.config_calls == [], client.config_calls
+    assert engine.chunks == ("collection", "CommentaryChunk")
+
+
+def test_no_settings_makes_no_config_call():
+    # even a wrong link is not looked at: behaviour is exactly as before
+    engine, client, _ = _connect(_link=["Anything"])
+    assert client.config_calls == [], client.config_calls
+    assert engine.chunks == ("collection", "CommentaryChunk")
+
+
 # --- main.py start-up -------------------------------------------------------
 
 def test_startup_fails_when_the_setting_is_refused():
@@ -272,7 +391,7 @@ def test_startup_fails_when_the_setting_is_refused():
 
 
 if __name__ == "__main__":
-    EXPECTED_TEST_COUNT = 21
+    EXPECTED_TEST_COUNT = 29
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"

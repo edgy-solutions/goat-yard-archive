@@ -79,9 +79,30 @@ class GillSearchEngine:
                     raise CollectionSettingError(
                         "collection %r (%s) does not exist in Weaviate"
                         % (name, how))
-        self.chunks = self.client.collections.get(chunk_name)
-        self.entities = self.client.collections.get(entity_name)
-        
+        chunks = self.client.collections.get(chunk_name)
+        entities = self.client.collections.get(entity_name)
+        if CHUNK_ENV in os.environ or ENTITY_ENV in os.environ:
+            # A chunk collection whose link aims at another entity collection
+            # would start fine and return the wrong entities. Refuse it. The
+            # handles are assigned only after the check passes.
+            try:
+                chunk_cfg = await chunks.config.get()
+                targets = [list(ref.target_collections) for ref in chunk_cfg.references
+                           if ref.name == "mentions_entity"]
+            except Exception as exc:
+                # type name only: the message must not quote the exception
+                raise CollectionSettingError(
+                    "collection %r: its mentions_entity link could not be "
+                    "verified (%s); refusing to start"
+                    % (chunk_name, type(exc).__name__)) from None
+            if targets != [[entity_name]]:
+                raise CollectionSettingError(
+                    "collection %r: its mentions_entity link aims at %r, but the "
+                    "entity collection is %r (%s / %s); refusing to start"
+                    % (chunk_name, targets, entity_name, CHUNK_ENV, ENTITY_ENV))
+        self.chunks = chunks
+        self.entities = entities
+
     async def close(self):
         await self.client.close()
 
