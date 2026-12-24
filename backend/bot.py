@@ -1,6 +1,7 @@
 
 import dspy
 import re
+import unicodedata
 from typing import List, Dict, Optional, Tuple
 
 # Define Signature
@@ -90,6 +91,31 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _NON_WORD_RE = re.compile(r"[^\w\s]", re.UNICODE)
 
 
+def _punctuation_to_space(text: str) -> str:
+    """Replace what _NON_WORD_RE matches with a space, except a combining mark attached to a letter.
+
+    F11: _NON_WORD_RE alone turns combining marks (Unicode category M: Hebrew points and cantillation, Greek
+    accents in decomposed text) into spaces, so a quote whose points differ from Gill's verified with no repair.
+    A mark is kept when the character before it was a kept letter, digit or mark. A mark after a space or
+    punctuation is dropped like punctuation. Every other character is treated exactly as _NON_WORD_RE treats it.
+    """
+    out = []
+    attached = False
+    for ch in text:
+        if ch.isalnum() or ch == "_":
+            out.append(ch)
+            attached = True
+        elif ch.isspace():
+            out.append(ch)
+            attached = False
+        elif unicodedata.category(ch).startswith("M"):
+            out.append(ch if attached else " ")
+        else:
+            out.append(" ")
+            attached = False
+    return "".join(out)
+
+
 def _normalize_for_quote_match(text: str) -> str:
     """Make the quoted text and the source text comparable.
 
@@ -107,6 +133,9 @@ def _normalize_for_quote_match(text: str) -> str:
       collapses `:`/`;`/`,`, `scape-goat`/`scapegoat`, and any KJV vs Gill
       punctuation variations. The model regularly switches between these
       without changing the words; word content is what we verify.
+    - Keep combining marks attached to a letter (F11): Hebrew points and
+      Greek accents are part of the word. Both sides are compared in NFD, so
+      a precomposed and a decomposed spelling of the same text still match.
     - Collapse whitespace runs to a single space and strip leading/trailing
       whitespace.
     """
@@ -117,7 +146,8 @@ def _normalize_for_quote_match(text: str) -> str:
     s = s.replace("_", " ")
     s = _FOOTNOTE_REF_RE.sub("", s)
     s = s.lower()
-    s = _NON_WORD_RE.sub(" ", s)
+    s = unicodedata.normalize("NFD", s)
+    s = _punctuation_to_space(s)
     s = _WHITESPACE_RE.sub(" ", s).strip()
     return s
 
