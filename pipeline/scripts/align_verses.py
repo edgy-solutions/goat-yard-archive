@@ -176,10 +176,21 @@ class VerseAligner:
         with open(md_path, 'r', encoding='utf-8') as f:
             return f.read()
     
-    def extract_verses_regex(self, text: str, metadata: Dict) -> List[Dict]:
+    def extract_verses_regex(self, text: str, metadata: Dict, page_name: str = None) -> List[Dict]:
         """
         Extract verses using Regex from normalized markdown.
         Captures spillover text (before first marker) as the start verse from metadata.
+
+        F6: a ref is never "?". Where the chapter or verse is unknown, the ref
+        carries the FILE page token (FILEPAGE<n>[IMAGE<m>], from page_name) so
+        that it is unique (ingest derives the chunk UUID from the ref alone):
+          chapter unknown:           "<BOOK> <T>" and, per marker, "<BOOK> <T>:<v>"
+          chapter known, no verse:   "<BOOK> <chapter> <T>"
+        The "_image<m>" part of a file name is the VOLUME number (the Dagster asset names a
+        page page{page}_image{volume}; every vol.1 file is _image1 and every vol.7 file
+        _image7), so IMAGE<m>, added whenever m is not 1, also keeps the same file page of
+        two volumes apart; volume 1 carries no IMAGE part.
+        Without a usable page_name the plain intro form is used and an ERROR is logged.
         """
         logging.info(f"Extracting verses regex. Metadata keys: {list(metadata.keys())}")
         verses = []
@@ -188,6 +199,36 @@ class VerseAligner:
         verse_range = metadata.get('verse', '')
         
         # Try to parse start verse from metadata (e.g. "18-22" -> "18")
+        # F6: never emit "?" in a ref (see docstring).
+        chapter_s = str(chapter).strip()
+        chapter_known = chapter_s.isascii() and chapter_s.isdigit()
+        page_m = re.match(r'^page(\d+)_image(\d+)$', page_name or '')
+        if page_m:
+            page_tok = f"FILEPAGE{page_m.group(1)}"
+            if page_m.group(2) != "1":  # the image number is the volume number (see docstring)
+                page_tok += f"IMAGE{page_m.group(2)}"
+        else:
+            page_tok = None
+
+        def _unplaced_ref(with_verse=None):
+            """Ref for text whose chapter and/or verse the metadata cannot give."""
+            plain = f"{book} {chapter}" if chapter_known else f"{book}"
+            if page_tok is None:
+                logging.error(
+                    f"  [F6] No usable page_name ({page_name!r}) for an unplaced ref "
+                    f"(book {book}); using {plain!r}, which may collide with an intro"
+                )
+                return plain
+            if chapter_known:
+                return f"{book} {chapter} {page_tok}"
+            if with_verse is not None:
+                return f"{book} {page_tok}:{with_verse}"
+            return f"{book} {page_tok}"
+
+        def _intro_ref():
+            """Spillover/intro ref: the old chapter form when the chapter is known."""
+            return f"{book} {chapter}" if chapter_known else _unplaced_ref()
+
         start_verse_ref = "?"
         if verse_range:
             parts = verse_range.split('-')
@@ -247,18 +288,23 @@ class VerseAligner:
                                      post_content = '\n'.join(post_lines[1:]).strip()
                                 
                                 spillover_content = post_content
-                                spillover_ref = f"{book} {chapter}"
+                                spillover_ref = _intro_ref()
                             else:
                                 # No header split found, treat all as intro
-                                spillover_ref = f"{book} {chapter}"
+                                spillover_ref = _intro_ref()
 
                         else:
                             # Normal spillover from previous verse
                             spillover_num = first_verse_num - 1
                             spillover_ref = f"{book} {chapter}:{spillover_num}"
+                            if not chapter_known:
+                                spillover_ref = _intro_ref()
                     except ValueError:
                         # Fallback to metadata start if parsing fails
-                        spillover_ref = f"{book} {chapter}:{start_verse_ref}"
+                        if start_verse_ref == "?" or not chapter_known:
+                            spillover_ref = _unplaced_ref()
+                        else:
+                            spillover_ref = f"{book} {chapter}:{start_verse_ref}"
 
                     verses.append(self._create_verse_chunk(
                         spillover_content, 
@@ -266,9 +312,13 @@ class VerseAligner:
                     ))
         elif text.strip():
             # No markers found, treat whole text as one chunk (belonging to start verse)
+            if start_verse_ref == "?" or not chapter_known:
+                whole_ref = _unplaced_ref()
+            else:
+                whole_ref = f"{book} {chapter}:{start_verse_ref}"
             verses.append(self._create_verse_chunk(
                 text.strip(),
-                f"{book} {chapter}:{start_verse_ref}"
+                whole_ref
             ))
             return [v for v in verses if v]
         
@@ -282,9 +332,17 @@ class VerseAligner:
                 continue
             
             found_verse_nums.add(int(verse_num))
+            if chapter_known:
+                verse_ref = f"{book} {chapter}:{verse_num}"
+            else:
+                verse_ref = _unplaced_ref(verse_num)
+                logging.error(
+                    f"  [F6] Verse marker {verse_num} on a page with no chapter in metadata "
+                    f"(book {book}); verse kept with no chapter as {verse_ref!r}"
+                )
             verses.append(self._create_verse_chunk(
                 content,
-                f"{book} {chapter}:{verse_num}"
+                verse_ref
             ))
             
         # Validation: Check for missing verses based on metadata range
@@ -340,7 +398,7 @@ class VerseAligner:
         # Try Regex first if we have page context
         if page_name:
             metadata = self.load_metadata(page_name)
-            regex_verses = self.extract_verses_regex(markdown_text, metadata)
+            regex_verses = self.extract_verses_regex(markdown_text, metadata, page_name)
             
             if regex_verses:
                 logging.info(f"Extracted {len(regex_verses)} verses via Regex")
