@@ -475,6 +475,22 @@ merge that brings #83 into release-0.4.0 needs it.**
 - #83's scan-load test in Lane B's browser suite must keep D-009: no file page number shown. Lane B's
   browser tests have not run on this head.
 
+## F27 and F28, 2026-12-24 (every suite after each, offline)
+
+| Fault | PR | Merge | Kind |
+|---|---|---|---|
+| F27, ingest walks a verse on past the next page | #121 | 2b26cdc | a merge |
+| F28, a chunk's id is label, volume, page and position | #120 | 3ad4173 | a merge |
+| F27's test loader follows names (748e740 on #121) | #121 | c58428c | a merge |
+
+Both code merges were clean. After F25, extract_footnotes keeps its signature `(self, text, current_md, next_md="")`.
+
+**Every suite on 3ad4173 (run 11):** 101 lines, 93 at rc 0. One new failure: F27's test crashed with NameError on F25's page_footnote_blocks. The test execs a fixed list of ingest functions taken by ast, and after F25, extract_footnotes calls a helper that the list did not hold. The fault was in the test, not in ingest. R13 applies: the test was fixed on the F27 branch (748e740). Its loader now follows names, and a name it cannot safely run stops the test with a FAIL that names it. Cold review GP: 0 blockers and 2 should-fixes, both taken. The check of the fixes, GP2, found nothing.
+
+**Every suite on c58428c (run 12):** 101 lines, 94 at rc 0. F27 63/0, F28 16/0. The 7 non-zero lines are the four renders without Secret names (correct refusals) and the three machine-only failures recorded at 4490863: test_audit_record 11/12, test_sitting_export and test_endpoint_guard 32/33.
+
+**What still clashes, as of c58428c:** as at 4490863. Whichever of #121 and the F25 PR merges second needs 748e740, which is already on #121.
+
 ## Does NOT show
 
 - That pipeline/reextract, pipeline/common and the F6 test passed on any tree before
