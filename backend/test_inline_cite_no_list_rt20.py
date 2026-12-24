@@ -5,15 +5,19 @@ Run directly (no pytest needed):  python -B backend/test_inline_cite_no_list_rt2
 Read-through 20, finding 1b. GroundedGillBot.forward parses the model's `citations` field. When
 that list came out empty, the `if not citations_list:` branch returned the answer at once and never
 called _repair_quotes_in_answer, so the Prediction carried no quote_failures and main.py showed
-"verified" for a quote nobody had checked. The branch now reads the inline labels out of the answer
-and, if it finds any, takes them as the citations and runs the standard checks.
+"verified" for a quote nobody had checked. The branch now, after its 40-character uncited-quote check
+and its flat-refusal mark check, reads the BRACKETED labels out of the answer (bot._INLINE_CITE_RE,
+equal to main.py's _SID_IN_ANSWER_RE) and, if it finds any, takes them as the citations and runs the
+standard checks. A refusal that only mentions a caret mark, an unbracketed label or "(NOTE_S1)" is
+passed through as before.
 
-Every test goes through GroundedGillBot.forward with the model call replaced by a stub (no model is
-called, no network). `_try_repair_quote_llm` is replaced by a stub that returns None. The text is
+Every test goes through GroundedGillBot.__call__ (as main.py does: bot(question=..., context_chunks=...))
+with the model call replaced by a stub (no model is called, no network). `_try_repair_quote_llm` is replaced by a stub that returns None. The text is
 invented English; no Gill text is used.
 
 The check count is asserted: a raise inside a check is recorded as a FAIL, never an abort.
 """
+import ast
 import asyncio
 import os
 import sys
@@ -23,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from backend import bot  # noqa: E402
 from backend import structured_answer as sa  # noqa: E402
 
-EXPECTED_CHECKS = 21
+EXPECTED_CHECKS = 34
 
 RESULTS = []
 
@@ -51,7 +55,9 @@ CHUNK = {
     ],
 }
 FALSE_ANSWER = 'He says "mercy is plain" [' + SID + '].'
-TRUE_ANSWER = 'He says "' + TRUE_WORDS + '" [' + SID + '].'
+# Under 40 characters: a quote of 40+ with an empty list becomes the flat refusal before labels are read.
+SHORT_TRUE_WORDS = "the lamp of the keeper burned plainly"
+TRUE_ANSWER = 'He says "' + SHORT_TRUE_WORDS + '" [' + SID + '].'
 REFUSAL = "The commentary does not address this."
 LONG_UNCITED = ('He wrote "' + TRUE_WORDS + ' and the ships came home again" in plain terms.')
 
@@ -61,7 +67,7 @@ def no_llm(*_a, **_k):
 
 
 def run(answer, citations):
-    """GroundedGillBot.forward with the model call stubbed; returns the Prediction."""
+    """GroundedGillBot called as main.py calls it (bot(question=..., context_chunks=...)), model stubbed."""
     class StubGen:
         async def acall(self, **kw):
             return bot.dspy.Prediction(answer=answer, citations=citations, reasoning="")
@@ -73,7 +79,7 @@ def run(answer, citations):
     try:
         g = bot.GroundedGillBot()
         g.generate_answer = StubGen()
-        return g.forward("q", [CHUNK])
+        return g(question="q", context_chunks=[CHUNK], available_books="Genesis, Matthew")
     finally:
         bot.KJV_DATA, bot._try_repair_quote_llm, bot.answer_deadline.run_bounded = saved
 
@@ -89,6 +95,31 @@ def names_label(pred, sid):
 def outcome(pred):
     return (pred.answer, list(pred.citations),
             [(f.get("sentence_id"), f.get("reason")) for f in failures(pred)])
+
+
+def main_pattern():
+    """The pattern text of main.py's _SID_IN_ANSWER_RE, built from its source with ast."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py")
+    with open(path, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    values = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and getattr(node.targets[0], "id", None) in ("_SID_LABEL", "_SID_IN_ANSWER_RE"):
+            values[node.targets[0].id] = node.value
+    label = ast.literal_eval(values["_SID_LABEL"])
+    call = values["_SID_IN_ANSWER_RE"]  # re.compile(<concatenation>)
+
+    def ev(node):
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name) and node.id == "_SID_LABEL":
+            return label
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return ev(node.left) + ev(node.right)
+        raise ValueError("unexpected node " + type(node).__name__)
+
+    return ev(call.args[0])
 
 
 def main():
@@ -144,6 +175,47 @@ def main():
           lambda: outcome(p7a) == outcome(p7b))
     check("N7 the label is not shown as checked-and-clean",
           lambda: outcome(p7a) != (ghost_answer, ["[" + ghost + "]"], []))
+
+    # N8 the flat-refusal sentence plus an in-context bracketed label: the template, as before
+    p8 = run(sa.PROMPT_FLAT_REFUSAL_MARK + " address this ([" + SID + "]).", [])
+    check("N8 flat-refusal sentence + in-context label becomes the reader's template",
+          lambda: p8.answer == flat)
+    check("N8 flat refusal: citations empty and no quote_failures",
+          lambda: list(p8.citations) == [] and failures(p8) == [])
+
+    # N9 a refusal holding only a caret mark
+    caret = "Not addressed here.[^" + SID + "]"
+    p9 = run(caret, [])
+    check("N9 caret mark only: answer passed through", lambda: p9.answer == caret)
+    check("N9 caret mark only: citations empty", lambda: list(p9.citations) == [])
+    check("N9 caret mark only: no quote_failures", lambda: failures(p9) == [])
+
+    # N10 a refusal holding an unbracketed label and a prose token
+    bare = "The commentary is silent; " + SID + " is not it (NOTE_S1)."
+    p10 = run(bare, [])
+    check("N10 unbracketed label and (NOTE_S1): answer passed through", lambda: p10.answer == bare)
+    check("N10 unbracketed label and (NOTE_S1): citations empty", lambda: list(p10.citations) == [])
+    check("N10 unbracketed label and (NOTE_S1): no quote_failures", lambda: failures(p10) == [])
+
+    # N11 an uncited 40+ character quote and an in-context label elsewhere in the answer
+    p11 = run(LONG_UNCITED + " See also [" + SID + "].", [])
+    check("N11 uncited long quote + label elsewhere becomes the flat refusal", lambda: p11.answer == flat)
+    check("N11 citations empty and no quote_failures",
+          lambda: list(p11.citations) == [] and failures(p11) == [])
+
+    # N12 the pattern equals main.py's (main.py is read with ast, not imported)
+    check("N12 _INLINE_CITE_RE.pattern equals main.py's _SID_IN_ANSWER_RE.pattern",
+          lambda: bot._INLINE_CITE_RE.pattern == main_pattern())
+
+    # N13 a bracketed group of labels, invented words
+    p13 = run('He says "mercy is plain" [GEN_1_1_S00, ' + SID + '].', [])
+    check("N13 group of labels + empty list + invented words: quote_failures recorded",
+          lambda: bool(failures(p13)))
+
+    # N14 a bracketed label and a prose token: only the bracketed label is taken as a citation
+    p14 = run(FALSE_ANSWER + " Compare (NOTE_S1).", [])
+    check("N14 bracketed label + (NOTE_S1): only the bracketed label is a citation",
+          lambda: list(p14.citations) == ["[" + SID + "]"] and names_label(p14, SID))
 
     n = len(RESULTS)
     bad = sum(1 for _, ok in RESULTS if not ok)
