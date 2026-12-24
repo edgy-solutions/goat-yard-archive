@@ -37,7 +37,7 @@ const Terms: React.FC<TermsProps> = ({ onClose }) => {
                             as well as any other related products and services that refer or link to these legal terms (the "Legal Terms") (collectively, the "Services").
                         </p>
                         <p>
-                            You can contact us by email at <strong>privacy@goatyardarchive.org</strong>.
+                            You can contact us by email at <strong><a href="mailto:privacy@goatyardarchive.org" className="text-amber-800 underline hover:text-amber-600">privacy@goatyardarchive.org</a></strong>.
                         </p>
                         <p>
                             These Legal Terms constitute a legally binding agreement made between you, whether personally or on behalf of an entity ("you"), and Edgy Solutions,
@@ -152,7 +152,7 @@ const Terms: React.FC<TermsProps> = ({ onClose }) => {
                             <p className="font-bold text-[#3E2723]">Edgy Solutions</p>
                             <p>Rogersville, AL 35652</p>
                             <p>United States</p>
-                            <p className="mt-4"><strong>Email:</strong> privacy@goatyardarchive.org</p>
+                            <p className="mt-4"><strong>Email:</strong> <a href="mailto:privacy@goatyardarchive.org" className="text-amber-800 underline hover:text-amber-600">privacy@goatyardarchive.org</a></p>
                         </div>
                     </section>
 
