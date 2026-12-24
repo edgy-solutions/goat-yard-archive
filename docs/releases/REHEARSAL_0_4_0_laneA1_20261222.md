@@ -509,6 +509,20 @@ All merges were clean. 88848f0 also brings 78550eb, whose register file is alrea
 
 **What still clashes, as of 3bd91dc:** as at c58428c. #123 is stacked on #101 (F6); whichever of #40 and #123 merges second carries no extra edit, since the two loaders are in different files. The F30-F32 fix (in review) changes fixture strings in the F6 and F29 tests, so it must merge after #123.
 
+## F30-F32, and Lane B's browser suite, 2026-12-24
+
+| Fault | PR | Merge | Kind |
+|---|---|---|---|
+| F30 grouped heads, F31 notes between verses, F32 a cross-reference read as a head | #126 (cfa6160, base #123) | 25166d0 | a merge |
+
+The merge was clean.
+
+**Every suite on 25166d0 (run 15):** 105 lines, 98 at rc 0. F30-F32 52/0, F29 204/0, F6 434/0. The 7 non-zero lines are the same as run 14: the four renders without Secret names (correct refusals) and the three machine-only failures.
+
+**Lane B's browser suite on eb46859 (an ancestor of this head): 16 checks fail in 5 files**, twice each: highlight-page-width, scan-load-fail, scan-load-stale, scan-old-boxes and scan-stale-boxes. All five pass on a64c975, which has #83 without the 0.4.0 base. So the failures came with the merge into the rehearsal. It is not yet known whether a visitor of 0.4.0 would see them, or whether the tests were written before D-008 and D-009. It is being diagnosed. **Until this is settled, this branch is not "all suites passing".** Every-suite runs up to run 15 had no browser section.
+
+**What still clashes, as of 25166d0:** as at 3bd91dc. #126 must merge after #123.
+
 ## Does NOT show
 
 - That pipeline/reextract, pipeline/common and the F6 test passed on any tree before
