@@ -60,6 +60,7 @@ from . import debug_gate
 from . import search_check
 from . import answer_status
 from . import trace_identity
+from . import sign_in_status
 
 # Rate Limiting
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -354,9 +355,26 @@ async def auth_middleware(request: Request, call_next):
                 signing_key = client.get_signing_key_from_jwt(token)
                 data = jwt.decode(token, signing_key.key, algorithms=["RS256"], issuer=CLERK_ISSUER, options={"verify_aud": False})
                 request.state.user_id = data.get("sub")
-            except:
-                pass 
-    
+            except Exception as exc:
+                # F9: still served as anonymous, but never silently. Reason word only; never the token,
+                # the user id, the address or the exception's text.
+                if isinstance(exc, jwt.ExpiredSignatureError):
+                    word = "expired"
+                elif isinstance(exc, jwt.InvalidTokenError):
+                    word = "invalid"
+                elif isinstance(exc, jwt.PyJWKClientError):
+                    word = "key_fetch"
+                else:
+                    word = "other"
+                # Every failure is counted; the WARNING is throttled per word (sign_in_status.py). The line
+                # carries the word and the exception's class name only, never its text or args.
+                should_log, suppressed = sign_in_status.status.record(word)
+                if should_log:
+                    logging.getLogger("gya.sign_in").warning(
+                        "sign-in token not honoured (%s: %s); served as anonymous%s",
+                        word, type(exc).__name__,
+                        " (+%d not logged)" % suppressed if suppressed else "")
+
     response = await call_next(request)
     return response
 
@@ -1406,7 +1424,8 @@ _key_usage = answer_status.key_usage_from_env()
 @app.get("/api/health/search")
 async def health_search():
     (body, ok), usage = await asyncio.gather(_search_check.result(), _key_usage.body())
-    body = dict(body, answer=_answer_status.body(), openrouter=usage)
+    body = dict(body, answer=_answer_status.body(), openrouter=usage,
+                sign_in=sign_in_status.status.body())
     return JSONResponse(status_code=200 if ok else 503, content=body,
                         headers={"Cache-Control": "no-store"})
 
