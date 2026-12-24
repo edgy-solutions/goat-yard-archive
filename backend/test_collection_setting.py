@@ -125,7 +125,7 @@ class _Collections:
 
     def get(self, name):
         self.asked.append(name)
-        return _FakeCollection(name)
+        return _Coll(name, self.owner)
 
 
 class _FakeQuery:
@@ -136,14 +136,52 @@ class _FakeQuery:
         return ("fetched", self.name)
 
 
-class _FakeCollection:
-    def __init__(self, name):
+class _Ref:
+    def __init__(self, name, target_collections):
+        self.name = name
+        self.target_collections = target_collections
+
+
+class _Cfg:
+    def __init__(self, references):
+        self.references = references
+
+
+class _ConfigApi:
+    def __init__(self, coll):
+        self.coll = coll
+
+    async def get(self):
+        owner = self.coll.owner
+        owner.config_calls.append(self.coll.name)
+        if owner.config_error is not None:
+            raise owner.config_error
+        targets = owner.link_targets
+        if targets is None:      # a correct link: aims at the entity name in force
+            targets = [collection_names(os.environ)[1]]
+        return _Cfg([_Ref("other_ref", ["Elsewhere"]),
+                     _Ref("mentions_entity", list(targets))])
+
+
+class _Coll(tuple):
+    """Equal to ("collection", name) so older asserts hold; also has .config."""
+    def __new__(cls, name, owner):
+        self = super().__new__(cls, ("collection", name))
+        self.name = name
+        self.owner = owner
+        self.config = _ConfigApi(self)
         self.query = _FakeQuery(name)
+        return self
 
 
 class _FakeClient:
-    def __init__(self, existing=None, exists_error=None):
+    def __init__(self, existing=None, exists_error=None, link_targets=None,
+                 config_error=None):
         self.collections = _Collections(existing, exists_error)
+        self.collections.owner = self
+        self.link_targets = link_targets   # None: the link is right
+        self.config_calls = []
+        self.config_error = config_error
         self.connected = 0
 
     async def connect(self):
@@ -175,18 +213,20 @@ def _environ(**settings):
                 os.environ[k] = v
 
 
-def _connect(_existing=None, _exists_error=None, **settings):
+def _connect(_existing=None, _exists_error=None, _link=None, _config_error=None,
+             **settings):
     """Run GillSearchEngine().connect() on a fake client; return (engine,
     client, printed text). Raises whatever connect() raises."""
     with _environ(**settings):
         engine = GillSearchEngine()
-        _install(engine, _FakeClient(_existing, _exists_error))
+        _install(engine, _FakeClient(_existing, _exists_error, _link, _config_error))
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
                 asyncio.run(engine.connect())
         finally:
             _connect.last = (engine.client, buf.getvalue())
+            _connect.engine = engine
         return engine, engine.client, buf.getvalue()
 
 
@@ -206,7 +246,9 @@ def test_connect_asks_for_the_set_names():
     engine, client, _ = _connect(**{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
     assert _fetch(engine.chunks) == ("fetched", "ChunkV2")
     assert _fetch(engine.entities) == ("fetched", "EntityV2")
-    assert client.collections.asked == ["ChunkV2", "EntityV2"], client.collections.asked
+    # the first get is the link check on the chunk collection, made by connect()
+    assert client.collections.asked == ["ChunkV2", "ChunkV2", "EntityV2"], \
+        client.collections.asked
 
 
 def test_connect_prints_the_one_line():
@@ -353,6 +395,182 @@ def test_handles_carry_the_set_names_when_every_copy_is_down_at_start():
         assert engine.entities.name == "EntityV2", engine.entities.name
 
 
+# --- the chunk collection's link must aim at the entity collection ----------
+
+def test_link_right_starts_and_is_checked_on_the_chunk_collection():
+    engine, client, _ = _connect(**{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+    assert client.config_calls == ["ChunkV2"], client.config_calls
+    assert engine.chunks.name == "ChunkV2"
+
+
+def test_link_to_the_old_entity_collection_is_refused_naming_both():
+    try:
+        _connect(_link=["TheologicalEntity"], **{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+    except CollectionSettingError as exc:
+        assert "ChunkV2" in str(exc) and "EntityV2" in str(exc), str(exc)
+        assert "TheologicalEntity" in str(exc), str(exc)
+    else:
+        raise AssertionError("a link to the old entity collection was accepted")
+
+
+def test_link_to_two_targets_or_none_is_refused():
+    for link in (["EntityV2", "TheologicalEntity"], []):
+        try:
+            _connect(_link=link, **{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+        except CollectionSettingError:
+            pass
+        else:
+            raise AssertionError("link %r was accepted" % (link,))
+
+
+def test_one_setting_alone_still_checks_the_link():
+    try:
+        _connect(_link=["Elsewhere"], **{CHUNK: "ChunkV2"})
+    except CollectionSettingError:
+        pass
+    else:
+        raise AssertionError("link check skipped when only one setting is set")
+
+
+def test_refused_link_stops_start_up_and_handles_keep_the_set_names():
+    try:
+        _connect(_link=["TheologicalEntity"], **{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+    except CollectionSettingError:
+        pass
+    else:
+        raise AssertionError("not refused")
+    # the handles are made before any copy is reached (rehearsal design), so
+    # they carry the set names; start-up stopped all the same
+    engine = _connect.engine
+    assert engine.chunks.name == "ChunkV2" and engine.entities.name == "EntityV2"
+
+
+def test_config_failure_with_a_setting_is_a_setting_error_type_name_only():
+    boom = RuntimeError("secret-host-9.9.9.9 timed out")
+    try:
+        _connect(_config_error=boom, **{CHUNK: "ChunkV2", ENTITY: "EntityV2"})
+    except CollectionSettingError as exc:
+        msg = str(exc)
+        assert "could not be verified" in msg and "RuntimeError" in msg, msg
+        assert "secret-host" not in msg and "timed out" not in msg, msg
+    else:
+        raise AssertionError("a config.get() failure did not stop start-up")
+    engine = _connect.engine
+    assert engine.chunks.name == "ChunkV2" and engine.entities.name == "EntityV2"
+
+
+def test_no_setting_never_calls_config_get_even_if_it_would_fail():
+    engine, client, _ = _connect(_config_error=RuntimeError("x"))
+    assert client.config_calls == [], client.config_calls
+    assert engine.chunks.name == "CommentaryChunk"
+
+
+def test_no_settings_makes_no_config_call():
+    # even a wrong link is not looked at: behaviour is exactly as before
+    engine, client, _ = _connect(_link=["Anything"])
+    assert client.config_calls == [], client.config_calls
+    assert engine.chunks.name == "CommentaryChunk"
+
+
+# --- the link check runs on every copy that connected -------------------------
+
+_TWO = {CHUNK: "ChunkV2", ENTITY: "EntityV2"}
+
+
+def test_link_right_on_the_first_copy_wrong_on_the_second_names_copy1():
+    a = _FakeClient()
+    b = _FakeClient(link_targets=["TheologicalEntity"])
+    try:
+        _connect_two(a, b, **_TWO)
+    except CollectionSettingError as exc:
+        assert "copy1" in str(exc) and "copy0" not in str(exc), str(exc)
+        assert "mentions_entity" in str(exc), str(exc)
+    else:
+        raise AssertionError("a wrong link on the second copy was accepted")
+    assert a.config_calls == ["ChunkV2"] and b.config_calls == ["ChunkV2"]
+
+
+def test_config_failure_on_the_second_copy_names_copy1_and_the_type_only():
+    a = _FakeClient()
+    b = _FakeClient(config_error=RuntimeError("secret-host-9.9.9.9 timed out"))
+    try:
+        _connect_two(a, b, **_TWO)
+    except CollectionSettingError as exc:
+        msg = str(exc)
+        assert "RuntimeError" in msg and "copy1" in msg, msg
+        assert "secret-host" not in msg and "timed out" not in msg, msg
+    else:
+        raise AssertionError("a config.get() failure on the second copy did not stop start-up")
+
+
+def test_a_config_get_that_never_returns_is_bounded_by_the_deadline():
+    class _Hang(_FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.collections.get = self._get
+
+        def _get(self, name):
+            coll = _Coll(name, self)
+
+            async def hang():
+                await asyncio.sleep(3600)
+            coll.config.get = hang
+            return coll
+
+    with _environ(**_TWO):
+        engine = GillSearchEngine()
+        _install(engine, _Hang())
+        engine.copies.deadline_s = 0.05
+        t0 = time.monotonic()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                # the outer 2 s only guards the suite against a missing bound
+                asyncio.run(asyncio.wait_for(engine.connect(), 2))
+        except CollectionSettingError as exc:
+            assert "TimeoutError" in str(exc), str(exc)
+        else:
+            raise AssertionError("a hung config.get() did not stop start-up")
+        assert time.monotonic() - t0 < 1.0, "not bounded by the copies' deadline"
+
+
+def test_unset_names_make_no_config_call_on_any_copy():
+    a, b = _FakeClient(), _FakeClient(config_error=RuntimeError("x"))
+    _connect_two(a, b)
+    assert a.config_calls == [] and b.config_calls == [], (a.config_calls, b.config_calls)
+
+
+# --- a plain fault on one copy does not stop the other copies being checked ---
+
+def test_a_fault_on_the_first_copy_still_checks_the_second_and_refuses_its_wrong_link():
+    # Before: the fault on copy0 ended the loop, start-up printed it and served,
+    # and copy1 served with its link aimed at the old entity collection.
+    a = _FakeClient(exists_error=ConnectionError("copy0 down"))
+    b = _FakeClient(link_targets=["TheologicalEntity"])
+    try:
+        _connect_two(a, b, **_TWO)
+    except CollectionSettingError as exc:
+        assert "copy1" in str(exc) and "mentions_entity" in str(exc), str(exc)
+    else:
+        raise AssertionError("copy1's wrong link was not refused after a fault on copy0")
+    assert b.config_calls == ["ChunkV2"], b.config_calls
+
+
+def test_a_fault_on_the_first_copy_is_raised_as_itself_after_the_second_is_checked():
+    boom = ConnectionError("copy0 down")
+    a = _FakeClient(exists_error=boom)
+    b = _FakeClient()
+    try:
+        _connect_two(a, b, **_TWO)
+    except CollectionSettingError:
+        raise AssertionError("a Weaviate fault was reported as a setting error")
+    except ConnectionError as exc:
+        assert exc is boom
+    else:
+        raise AssertionError("fault swallowed")
+    assert b.collections.exists_calls == ["ChunkV2", "EntityV2"], b.collections.exists_calls
+    assert b.config_calls == ["ChunkV2"], b.config_calls
+
+
 # --- main.py start-up -------------------------------------------------------
 
 def test_startup_fails_when_the_setting_is_refused():
@@ -384,7 +602,7 @@ def test_startup_fails_when_the_setting_is_refused():
 
 
 if __name__ == "__main__":
-    EXPECTED_TEST_COUNT = 25
+    EXPECTED_TEST_COUNT = 39   # 25 on the rehearsal side + 8 from #137 + 4 new (per-copy link) + 2 (fault on one copy)
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"
