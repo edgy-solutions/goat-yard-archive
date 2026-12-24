@@ -5,6 +5,16 @@ Weaviate Schema Setup for Gill Commentary Knowledge Graph.
 This script initializes the Weaviate collections for:
 1. TheologicalEntity - Knowledge graph nodes
 2. CommentaryChunk - Searchable commentary content with sentence granularity
+
+Run with no flag, this script never deletes anything; it only creates a
+collection that is missing. With --reset-delete-all-data (or
+setup_weaviate_schema(reset_delete_all_data=True)) it first deletes both
+collections and all their data.
+
+Does NOT solve: it does not back up data, and with the flag it still deletes
+without asking. If the first delete succeeds and the second fails, the server
+is left half reset. It does not compare an existing collection's schema with
+the one it would create.
 """
 
 import os
@@ -12,7 +22,14 @@ import weaviate
 import weaviate.classes as wvc
 from weaviate.classes.config import Configure, Property, DataType, ReferenceProperty, Tokenization
 
-def setup_weaviate_schema():
+# Printed for a collection that already exists. Its schema is NOT compared with
+# the one this script would create.
+_EXISTS_NOTE = (
+    "{name} exists: left untouched. Its schema was not compared with this "
+    "script's; if it predates ADR-0005, run evolve_schema.py."
+)
+
+def setup_weaviate_schema(reset_delete_all_data=False):
     """Initialize Weaviate collections."""
     weaviate_url = os.getenv("WEAVIATE_URL", "localhost")
     weaviate_port = int(os.getenv("WEAVIATE_PORT", 80))
@@ -45,11 +62,15 @@ def setup_weaviate_schema():
         client = weaviate.connect_to_local(headers=headers)
         
     try:
-        # Delete existing collections (for clean slate)
-        # Uncomment these lines to reset schema
-        client.collections.delete("TheologicalEntity")
-        client.collections.delete("CommentaryChunk")
-        
+        # Delete existing collections (for clean slate) only when the caller
+        # passes reset_delete_all_data=True (CLI: --reset-delete-all-data).
+        if reset_delete_all_data:
+            print("--reset-delete-all-data given: deleting TheologicalEntity and CommentaryChunk and all their data")
+            client.collections.delete("TheologicalEntity")
+            client.collections.delete("CommentaryChunk")
+
+        created = []
+
         # 1. TheologicalEntity
         if not client.collections.exists("TheologicalEntity"):
             client.collections.create(
@@ -132,6 +153,9 @@ def setup_weaviate_schema():
                 ]
             )
             print("Created TheologicalEntity collection")
+            created.append("TheologicalEntity")
+        else:
+            print(_EXISTS_NOTE.format(name="TheologicalEntity"))
 
         # 2. CommentaryChunk
         if not client.collections.exists("CommentaryChunk"):
@@ -239,14 +263,31 @@ def setup_weaviate_schema():
                 ]
             )
             print("✓ Created CommentaryChunk collection")
-            
-        print("\n✅ Weaviate schema setup complete!")
+            created.append("CommentaryChunk")
+        else:
+            print(_EXISTS_NOTE.format(name="CommentaryChunk"))
+
+        if created:
+            print(f"\n✅ Weaviate schema setup complete! Created: {', '.join(created)}")
+        else:
+            print("\nNothing created: both collections already exist and were left untouched.")
         print(f"Collections: {client.collections.list_all()}")
         
     finally:
         client.close()
 
+def parse_args(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(description="Create missing Weaviate collections.")
+    parser.add_argument(
+        "--reset-delete-all-data",
+        action="store_true",
+        help="DANGER: delete both collections (TheologicalEntity, CommentaryChunk) and all their data before creating them",
+    )
+    return parser.parse_args(argv)
+
 if __name__ == "__main__":
     from dotenv import load_dotenv
     load_dotenv()
-    setup_weaviate_schema()
+    args = parse_args()
+    setup_weaviate_schema(reset_delete_all_data=args.reset_delete_all_data)
