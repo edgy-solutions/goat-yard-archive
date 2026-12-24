@@ -355,6 +355,68 @@ def f41_carried_chapter(current, earlier, marker_nums, lengths, later=None):
     return None, f"rule A: no page with chapter {cur - 1} within {F41_WALK_LIMIT} pages; walked {walked}"
 
 
+# F42 20261224: taken without Chris 20261224. Verse markers that stand before a new book's first chapter
+# heading (F37 holds them, book unknown) belong to the book and chapter the page before ended in, when that
+# page's verses run up to just before them and each is a possible verse of that chapter. Pure function;
+# extract_verses_regex calls it with the page before read from its files (the F41 page-info cache).
+# The chapter in force is the page before's metadata chapter, cross-checked: if that page has a chapter
+# heading, its last heading must equal the metadata chapter, else the markers stay held (F37).
+def f42_previous_last(previous):
+    """F42 20261224: the last verse of the page before's verse field (no ':'), or None."""
+    vf = (previous or {}).get('verse_field')
+    vf = "" if vf is None else str(vf)
+    nums = re.findall(r'\d+', vf)
+    return int(nums[-1]) if nums and ':' not in vf else None
+
+
+def f42_carried_book(current, previous, marker_nums, lengths):
+    """F42 20261224: returns ((book, chapter) or None, reason). current and previous are F41 page dicts
+    {book, chapter, verse_field, has_heading, last_heading}; marker_nums are the markers before the heading.
+    Gives (previous book, previous chapter in force) only when the previous page has metadata and another
+    book than current; its chapter in force is an int: its metadata chapter, and when the page has a heading
+    its last heading must be a number equal to that metadata chapter (a disagreement, or a heading that is
+    not a number, holds: a heading misread one chapter off would otherwise label wrongly); its verse field
+    is parseable (no ':') and every marker is above its last verse; the markers are not empty and each is a
+    verse of that chapter in the KJV table (lengths None: None)."""
+    def _int(v):
+        s = str(v).strip() if v is not None else ""
+        return int(s) if s.isascii() and s.isdigit() else None
+
+    if not previous or not previous.get('book'):
+        return None, "F42: no page before with metadata"
+    pbook = previous.get('book')
+    if not current or pbook == current.get('book'):
+        return None, f"F42: the page before is of the same book ({pbook})"
+    pchap = _int(previous.get('chapter'))
+    if previous.get('has_heading'):
+        lh = _int(previous.get('last_heading'))
+        if lh is None or pchap is None:
+            return None, (f"F42: the page before ({pbook}) has a heading but its last heading "
+                          f"{previous.get('last_heading')!r} or metadata chapter {previous.get('chapter')!r} is not a number")
+        if lh != pchap:
+            return None, (f"F42: the page before ({pbook}) has last heading {lh} but metadata chapter {pchap}; "
+                          f"they must agree")
+    if pchap is None:
+        return None, f"F42: the chapter in force on the page before ({pbook}) is not a number"
+    vf = previous.get('verse_field')
+    vf = "" if vf is None else str(vf)
+    nums = re.findall(r'\d+', vf)
+    if ':' in vf or not nums:
+        return None, f"F42: the verse field of the page before ({pbook} {pchap}) is not parseable: {vf!r}"
+    last = int(nums[-1])
+    if not marker_nums:
+        return None, "F42: no markers"
+    if not all(n > last for n in marker_nums):
+        return None, f"F42: a marker is not above the last verse {last} of the page before ({pbook} {pchap})"
+    if lengths is None:
+        return None, "F42: no KJV table"
+    for n in marker_nums:
+        if label_possible(lengths, pbook, pchap, n) is not True:
+            return None, f"F42: verse {n} is not a verse of {pbook} {pchap} in the KJV table"
+    return (pbook, pchap), (f"rule F42: the page before ends {pbook} {pchap} at verse {last}; "
+                            f"every marker is above it and a verse of that chapter")
+
+
 class VerseAligner:
     """Aligns verse chunks to OCR bounding boxes."""
     
@@ -771,6 +833,37 @@ class VerseAligner:
                     c0 = other_top
                     head_chap = other_hc
 
+        # F42 20261224: one decision per page for the markers F37 would hold (before the new book's first
+        # heading) and for the spillover before the first of them. The page before comes from the caller's
+        # page-info reader (one read per page, cached); without one (a direct call) the rule does not apply.
+        f42_state = {}
+        f42_result = (None, "")
+
+        def _f42_decide(head_at=None):
+            nonlocal f42_result
+            if 'done' in f42_state:
+                return f42_result[0]
+            f42_state['done'] = True
+            reader = getattr(self, '_f42_previous', None)
+            if reader is None or not use_heads or c0 is not None:
+                return None
+            if head_at is None:
+                head_at = [(hp, c) for (hp, _), c in zip(heads, head_chap)]
+            held = [int(mt.group(1)) for mt in matches
+                    if chapter_at(mt.start(), head_at, c0) is None
+                    and not (new_book_pos is not None and mt.start() > new_book_pos and not new_book_titled)]
+            try:
+                previous = reader(page_name)
+            except Exception:  # noqa: BLE001 - any failure reading the page before: the rule does not apply
+                previous = None
+            f42_result = f42_carried_book({'book': book}, previous, held, get_kjv_lengths())
+            f42_state['last'] = f42_previous_last(previous)
+            if f42_result[0] is not None:
+                logging.warning(
+                    f"  [F42] page {page_name}: verses {held} before the new book's first heading labelled "
+                    f"{f42_result[0][0]} {f42_result[0][1]} ({f42_result[1]})")
+            return f42_result[0]
+
         # Handle spillover text (content before first "Ver.")
         if matches:
             first_match_start = matches[0].start()
@@ -802,6 +895,11 @@ class VerseAligner:
                                 # the header line itself is dropped; the rest is the chapter intro
                                 spillover_content = '\n'.join(post_content.split('\n')[1:]).strip()
                                 spillover_ref = f"{book} {head_chap[0]}"
+                            elif (c0 is None and _f42_decide() is not None
+                                  and first_verse_num - 1 == f42_state.get('last')):
+                                # F42 20261224: the text before the first held marker ends the verse before it,
+                                # the last verse of the page before (contiguous): the old book's label
+                                spillover_ref = f"{f42_result[0][0]} {f42_result[0][1]}:{first_verse_num - 1}"
                             elif c0 is None:
                                 logging.warning(
                                     f"  [F29] Chapter at the top of the page is not known ({book}); "
@@ -996,7 +1094,11 @@ class VerseAligner:
                 else:
                     head_at = [(hp, c) for (hp, _), c in zip(heads, head_chap)]
                     verse_chapter = chapter_at(match.start(), head_at, c0)
-                    if verse_chapter is None:
+                    if verse_chapter is None and _f42_decide(head_at) is not None:
+                        # F42 20261224: the page before ends this book's chapter; the markers carry on from it
+                        f42_book, f42_chap = f42_result[0]
+                        verse_ref = f"{f42_book} {f42_chap}:{verse_num}"
+                    elif verse_chapter is None:
                         # F37: the marker stands before a new book's first heading (no chapter in force)
                         verse_ref = _unplaced_ref(verse_num, chapter_unknown=True)
                         logging.error(
@@ -1096,6 +1198,7 @@ class VerseAligner:
         # Try Regex first if we have page context
         if page_name:
             metadata = self.load_metadata(page_name)
+            f42_reader = None  # F42 20261224: set on the aligner only inside the try below
             # F41 20261224: a page without a chapter heading whose metadata chapter is one too high
             # (read from the running head), or a book's first page that kept the book before's chapter.
             # The earlier pages' files are read, so the result does not depend on run order.
@@ -1137,6 +1240,15 @@ class VerseAligner:
                         cache[key] = info
                     return cache[key]
 
+                # F42 20261224: the page before, read lazily (only when F37 would hold markers) through the
+                # same per-aligner cache as the F41 walk, so no file is read twice.
+                def _f42_previous(name):
+                    m_p = re.match(r'^page(\d+)_image(\d+)$', name or '')
+                    if not m_p or int(m_p.group(1)) <= 1:
+                        return None
+                    return _f41_neighbor(f"page{int(m_p.group(1)) - 1}_image{m_p.group(2)}")
+                f42_reader = _f42_previous
+
                 current = _f41_info(page_name, metadata, markdown_text, raw_text)
                 if not current['has_heading']:
                     earlier, later = [], []
@@ -1157,8 +1269,13 @@ class VerseAligner:
                         logging.warning(f"  [F41] page {page_name}: chapter {metadata.get('chapter')} -> {new_ch} ({why})")
                         metadata = dict(metadata)
                         metadata['chapter'] = str(new_ch) if isinstance(metadata.get('chapter'), str) else new_ch
-            regex_verses = self.extract_verses_regex(markdown_text, metadata, page_name, raw_text=raw_text)
-            
+            try:
+                if f42_reader is not None:
+                    self._f42_previous = f42_reader
+                regex_verses = self.extract_verses_regex(markdown_text, metadata, page_name, raw_text=raw_text)
+            finally:
+                self.__dict__.pop('_f42_previous', None)  # F42 20261224: the reader is for this page only
+
             if regex_verses:
                 logging.info(f"Extracted {len(regex_verses)} verses via Regex")
                 return regex_verses
