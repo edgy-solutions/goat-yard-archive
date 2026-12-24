@@ -215,10 +215,13 @@ def main():
     out, errs, _ = run(new, one_two, 28, "27-28")
     check(refs_of(out)[2:] == ["BOOKX FILEPAGE12:1", "BOOKX FILEPAGE12:2", "BOOKX FILEPAGE12:1"],
           f"verses after a mid-page head 1 stay unplaced after a later head: {refs_of(out)}")
-    # head 1 mid-page, meta chapter 1, nothing before it known
+    # head 1 mid-page, meta chapter 1, nothing before it known. F37 (20261224): the marker before the head is
+    # held too (it was given the metadata chapter, which on vol.1 page 794 stored Leviticus 27:33 as NUMBERS 1:33)
     one_m1 = "Ver. 1. alpha beta\n# Chapter I\nVer. 1. gamma delta"
     out, errs, warns = run(new, one_m1, 1, "1-1")
-    check(refs_of(out) == ["BOOKX 1:1", "BOOKX FILEPAGE12:1"] and warns, f"head 1, meta 1: {refs_of(out)} and a WARNING")
+    check(refs_of(out) == ["BOOKX FILEPAGE12:1", "BOOKX FILEPAGE12:1"]
+          and any("[F37]" in e.getMessage() for e in errs),
+          f"head 1, meta 1: {refs_of(out)}, both held, and an [F37] ERROR")
 
     # spillover that contains a head
     sp = "tail words here\n{H}\nintro words here\nVer. 1. aa bb\nVer. 2. cc dd"
