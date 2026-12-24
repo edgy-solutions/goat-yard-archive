@@ -390,9 +390,33 @@ def _try_repair_quote_llm(quote_raw: str, source_text: str) -> Optional[str]:
         return None
 
 
+_ANY_QUOTE_RE = re.compile(r'["“”]([^"“”]+)["“”]')
+
+
+def _blank_cited_quotes(answer: str) -> str:
+    """The answer with every span QUOTE_WITH_CITE_RE matches replaced by spaces (same length)."""
+    text = answer or ""
+    blanked = list(text)
+    for m in QUOTE_WITH_CITE_RE.finditer(text):
+        for i in range(m.start(), m.end()):
+            blanked[i] = " "
+    return "".join(blanked)
+
+
+def _uncited_quotes(answer: str) -> List[str]:
+    """Quoted spans of the answer that QUOTE_WITH_CITE_RE did not pair with a [SID].
+
+    The spans the pairing regex matches are blanked (same length) first, so a cited quote is
+    never also reported here. Returns the quoted texts in order, single-word ones included;
+    the caller decides which are exempt.
+    """
+    return [m.group(1) for m in _ANY_QUOTE_RE.finditer(_blank_cited_quotes(answer))]
+
+
 def _repair_quotes_in_answer(
     answer: str, chunks_by_sid: Dict[str, Dict[str, str]],
     scripture_quote_sids: "frozenset[str]" = frozenset(),
+    question: str = "",
 ) -> Tuple[str, List[dict], List[dict]]:
     """Hybrid quote repair + provenance-aware verification.
 
@@ -404,6 +428,18 @@ def _repair_quotes_in_answer(
       3. Else try difflib/LLM repair against the combined source; if the
          repaired span lands in Gill text, that satisfies the SID.
       4. Else: quote_not_verbatim failure.
+      5. A quoted span with no [SID] of its own (see _uncited_quotes) must still be verbatim in
+         the Gill or KJV text of some chunk in context; if not, an uncited_quote failure
+         (sentence_id ""). It is never repaired and the answer text is not changed.
+         Exempt: a single-word quote, and a quote verbatim in `question` (the visitor's own
+         words echoed back). RISK of the question exemption: a false quote the visitor typed,
+         echoed by the model without a [SID], passes this pass. It still carries no citation,
+         so it cannot count as Gill.
+         Known limit: a real verse from outside the chunks in context fails here too.
+      6. An odd number of double-quote marks (straight, U+201C, U+201D) left in the answer once
+         the cited quotes are blanked means the marks cannot be paired: one unbalanced_quote
+         failure (quote "", sentence_id ""), so the badge shows unverified. Counted outside the
+         cited quotes because QUOTE_WITH_CITE_RE accepts a doubled close ("..."" [SID]) on purpose.
 
     After all quote/cite pairs are processed, scan the answer for any [SID]
     references (with or without an attached quote) and check: every cited
@@ -530,6 +566,33 @@ def _repair_quotes_in_answer(
         return match.group(0)
 
     repaired_answer = QUOTE_WITH_CITE_RE.sub(_replace, answer)
+
+    # Uncited quotes: a quoted span with no [SID] within 80 characters was never checked above, so
+    # invented words could ride under a true citation. Check each against every chunk in context.
+    # Limit: a single-word quote (a scare-quoted term) is exempt, and single-quote marks ('...')
+    # are not read as quotes at all. A quote verbatim in the visitor's question is exempt.
+    norm_question = _normalize_for_quote_match(question) if question else ""
+    for q in _uncited_quotes(answer):
+        if not q.strip() or len(q.split()) < 2:
+            continue
+        if norm_question and _quote_in_source(q, norm_question):
+            continue
+        found = False
+        for chunk in chunks_by_sid.values():
+            for key in ("gill", "kjv"):
+                src = chunk.get(key, "")
+                if src and _quote_in_source(q, _normalize_for_quote_match(src)):
+                    found = True
+                    break
+            if found:
+                break
+        if not found:
+            failures.append({"quote": q[:120], "sentence_id": "", "reason": "uncited_quote"})
+
+    # Marks that cannot be paired: an odd count of double-quote marks (straight, U+201C, U+201D)
+    # outside the cited quotes.
+    if sum(1 for ch in _blank_cited_quotes(answer) if ord(ch) in (0x22, 0x201C, 0x201D)) % 2:
+        failures.append({"quote": "", "sentence_id": "", "reason": "unbalanced_quote"})
 
     # Faithfulness pass: every cited Gill SID needs at least one Gill quote.
     # Catches the failure mode where the model attaches only KJV quotes — or
@@ -1586,6 +1649,7 @@ class GroundedGillBot(dspy.Module):
             scripture_quote_sids=frozenset(
                 (structured_meta or {}).get("scripture_quote_sids") or ()
             ),
+            question=question,
         )
 
         if quote_repairs:
