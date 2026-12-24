@@ -254,6 +254,107 @@ def trusted_heads(text, heads, meta, lengths, book, page_name):
     return kept
 
 
+# F41 20261224: the plain marker pattern of extract_verses_regex ("plain_re" there: "Ver. N."),
+# used to list the marker numbers of a page for f41_carried_chapter.
+F41_MARKER_RE = re.compile(r'Ver\.\s*(\d+)\.')
+F41_WALK_LIMIT = 30
+
+
+def f41_carried_chapter(current, earlier, marker_nums, lengths, later=None):
+    """F41 20261224: a page whose metadata chapter was read one too high from the running head.
+
+    current and each entry of earlier (nearest page first, at most F41_WALK_LIMIT walked) are dicts
+    {book, chapter, verse_field, has_heading, last_heading} (and optionally page, for the reason text).
+    Returns (chapter or None, reason).
+    Rule A (one-ahead run): the current page has no heading; walking earlier pages of the same book whose
+      verses never run backwards, through pages with the current chapter, the first page with chapter
+      current - 1 (or whose last heading is current - 1) gives the chapter, when every marker is a
+      possible verse of it in the KJV. Then (forward confirmation) later (the pages after the current one,
+      nearest first, same dict shape plus first_heading) is walked: pages with no heading must be of the same
+      book and the current chapter, and the first page with a heading must have the current chapter as its
+      first heading number; anything else gives None.
+    Rule B (book start): the current page has no heading, the page before is of another book and the book
+      has no such chapter: the chapter is 1.
+    """
+    def _int(v):
+        s = str(v).strip() if v is not None else ""
+        return int(s) if s.isascii() and s.isdigit() else None
+
+    def _name(p):
+        return str(p.get('page')) if p.get('page') is not None else '?'
+
+    def _span(p):
+        s = p.get('verse_field')
+        s = "" if s is None else str(s)
+        if ':' in s:
+            return None
+        nums = re.findall(r'\d+', s)
+        return (int(nums[0]), int(nums[-1])) if nums else None
+
+    if current.get('has_heading'):
+        return None, "F41: the page has a chapter heading"
+    book = current.get('book')
+    cur = _int(current.get('chapter'))
+    if not book or cur is None:
+        return None, "F41: no book or chapter in the page metadata"
+    earlier = list(earlier or [])[:F41_WALK_LIMIT]
+    # Rule B
+    if earlier and earlier[0].get('book') and earlier[0].get('book') != book:
+        if label_possible(lengths, book, cur, 1) is False:
+            for n in marker_nums:  # F41 20261224 (round 3): every marker must be a verse of chapter 1
+                if label_possible(lengths, book, 1, n) is not True:
+                    return None, f"rule B: marker {n} is not a verse of {book} 1"
+            return 1, (f"rule B: {book} has no chapter {cur}; the page before ({_name(earlier[0])}) is "
+                       f"{earlier[0].get('book')}")
+        return None, "rule B: the book has that chapter"
+    # Rule A
+    prev = current
+    walked = [_name(current)]
+    for p in earlier:
+        walked.append(_name(p))
+        if p.get('book') != book or _int(p.get('chapter')) is None:
+            return None, f"rule A: stopped at {_name(p)} (other book or no metadata); walked {walked}"
+        a, b = _span(prev), _span(p)
+        if a is None or b is None:
+            return None, f"rule A: stopped at {_name(p)} (verse field not usable); walked {walked}"
+        if a[0] < b[1]:
+            return None, f"rule A: stopped at {_name(p)} (verses run backwards); walked {walked}"
+        if p.get('has_heading'):
+            ch = _int(p.get('last_heading'))
+        else:
+            ch = _int(p.get('chapter'))
+            if ch == cur:
+                prev = p
+                continue
+        if ch is None or ch != cur - 1:
+            return None, f"rule A: stopped at {_name(p)} (chapter {ch} is not {cur} - 1); walked {walked}"
+        if lengths is None:
+            return None, f"rule A: no KJV table; walked {walked}"
+        for n in marker_nums:
+            if label_possible(lengths, book, ch, n) is not True:
+                return None, f"rule A: marker {n} is not a verse of {book} {ch}; walked {walked}"
+        # F41 20261224 (round 3): forward confirmation. A real chapter start whose heading no read caught
+        # looks the same going backwards. The run is one too high only when it ends at a page whose first
+        # heading names the metadata chapter, through pages of the same book and that chapter.
+        fwd = [_name(current)]
+        for q in list(later or [])[:F41_WALK_LIMIT]:
+            fwd.append(_name(q))
+            if q.get('book') != book or _int(q.get('chapter')) is None:
+                return None, (f"rule A: forward walk stopped at {_name(q)} (other book or no metadata); "
+                              f"walked back {walked}, forward {fwd}")
+            if q.get('has_heading'):
+                if _int(q.get('first_heading')) == cur:
+                    return ch, (f"rule A: back walk {walked} one chapter ahead of {_name(p)}; forward walk "
+                                f"{fwd} ends at a heading numbered {cur}")
+                return None, (f"rule A: forward walk stopped at {_name(q)} (first heading is not {cur}); "
+                              f"walked back {walked}, forward {fwd}")
+            if _int(q.get('chapter')) != cur:
+                return None, (f"rule A: forward walk stopped at {_name(q)} (chapter is not {cur}); "
+                              f"walked back {walked}, forward {fwd}")
+        return None, f"rule A: no confirming heading in the forward walk {fwd}; walked back {walked}"
+    return None, f"rule A: no page with chapter {cur - 1} within {F41_WALK_LIMIT} pages; walked {walked}"
+
+
 class VerseAligner:
     """Aligns verse chunks to OCR bounding boxes."""
     
@@ -361,30 +462,34 @@ class VerseAligner:
                 })
         return words
     
-    def load_markdown(self, page_name: str) -> str:
-        """Load markdown text for a page from vision model output."""
+    def load_markdown(self, page_name: str, *, quiet: bool = False, _vision_dirs=None) -> str:
+        """Load markdown text for a page from vision model output.
+        F41 20261224: quiet=True skips this method's logging only (the F41 walk reads earlier pages
+        with it); _vision_dirs, when given, replaces the qwen* listing."""
         def _checked_read(content, path):
             # F36: an empty vision read gives no verses; say so (the content is returned as it is)
-            if not content.strip():
+            if not content.strip() and not quiet:
                 logging.error(
                     f"  [F36] The vision read for page {page_name} is empty ({path}); "
                     f"the page will give no verses")
             return content
 
         # Try vision model output directory first (qwen subdirectory)
-        vision_dirs = list(self.extracted_dir.glob("qwen*"))
+        vision_dirs = list(self.extracted_dir.glob("qwen*")) if _vision_dirs is None else _vision_dirs
         if vision_dirs:
             # Try normalized markdown first
             norm_md_path = vision_dirs[0] / f"{page_name}_normalized.md"
             if norm_md_path.exists():
-                logging.info(f"Using normalized markdown: {norm_md_path}")
+                if not quiet:
+                    logging.info(f"Using normalized markdown: {norm_md_path}")
                 with open(norm_md_path, 'r', encoding='utf-8') as f:
                     return _checked_read(f.read(), norm_md_path)
 
             # Fallback to raw markdown in vision dir
             md_path = vision_dirs[0] / f"{page_name}.md"
             if md_path.exists():
-                logging.info(f"Using vision model markdown: {md_path}")
+                if not quiet:
+                    logging.info(f"Using vision model markdown: {md_path}")
                 with open(md_path, 'r', encoding='utf-8') as f:
                     return _checked_read(f.read(), md_path)
 
@@ -396,10 +501,11 @@ class VerseAligner:
         with open(md_path, 'r', encoding='utf-8') as f:
             return _checked_read(f.read(), md_path)
     
-    def load_raw_read(self, page_name: str) -> Optional[str]:
+    def load_raw_read(self, page_name: str, *, quiet: bool = False, _vision_dirs=None) -> Optional[str]:
         """F39 20261224: the raw vision read <page>.md, only when load_markdown returns the
-        normalized file for this page (the normalized file exists); otherwise None."""
-        vision_dirs = list(self.extracted_dir.glob("qwen*"))
+        normalized file for this page (the normalized file exists); otherwise None.
+        F41 20261224: quiet and _vision_dirs as in load_markdown (this method logs nothing)."""
+        vision_dirs = list(self.extracted_dir.glob("qwen*")) if _vision_dirs is None else _vision_dirs
         if not vision_dirs:
             return None
         if not (vision_dirs[0] / f"{page_name}_normalized.md").exists():
@@ -990,6 +1096,67 @@ class VerseAligner:
         # Try Regex first if we have page context
         if page_name:
             metadata = self.load_metadata(page_name)
+            # F41 20261224: a page without a chapter heading whose metadata chapter is one too high
+            # (read from the running head), or a book's first page that kept the book before's chapter.
+            # The earlier pages' files are read, so the result does not depend on run order.
+            page_m = re.match(r'^page(\d+)_image(\d+)$', page_name)
+            if page_m and isinstance(metadata, dict) and metadata:
+                def _f41_info(name, meta, text, raw):
+                    reads = [t for t in (text, raw) if t]
+                    raw_heads = raw_chapter_heads(raw) if raw else []
+                    norm_heads = chapter_heads(text) if text else []
+                    has = any(CHAPTER_HEAD_RE.search(t) or RAW_CHAPTER_HEAD_RE.search(t) for t in reads)
+                    last = raw_heads[-1] if raw_heads else (norm_heads[-1][1] if norm_heads else None)
+                    first = raw_heads[0] if raw_heads else (norm_heads[0][1] if norm_heads else None)
+                    return {'page': name, 'book': meta.get('book_name'), 'chapter': meta.get('chapter'),
+                            'verse_field': meta.get('verse'), 'has_heading': has, 'last_heading': last,
+                            'first_heading': first}
+
+                def _f41_neighbor(name):
+                    """Info of another page, or None (the walk stops there). Each page is read once per
+                    aligner (cache keyed by extracted_dir and page name); any failure is a stop."""
+                    cache = self.__dict__.setdefault('_f41_cache', {})
+                    key = (str(self.extracted_dir), name)
+                    if key not in cache:
+                        info = None
+                        try:
+                            meta_path = self.extracted_dir / f"{name}_metadata.json"
+                            if meta_path.exists():
+                                with open(meta_path, 'r', encoding='utf-8') as f:
+                                    meta_k = json.load(f)
+                                if isinstance(meta_k, dict) and meta_k:
+                                    vd = self.__dict__.setdefault('_f41_vdirs', {})
+                                    if str(self.extracted_dir) not in vd:
+                                        vd[str(self.extracted_dir)] = list(self.extracted_dir.glob("qwen*"))
+                                    dirs = vd[str(self.extracted_dir)]
+                                    text_k = self.load_markdown(name, quiet=True, _vision_dirs=dirs)
+                                    raw_k = self.load_raw_read(name, quiet=True, _vision_dirs=dirs)
+                                    info = _f41_info(name, meta_k, text_k, raw_k)
+                        except Exception:  # noqa: BLE001 - any failure on a neighbour page stops the walk
+                            info = None
+                        cache[key] = info
+                    return cache[key]
+
+                current = _f41_info(page_name, metadata, markdown_text, raw_text)
+                if not current['has_heading']:
+                    earlier, later = [], []
+                    n0, vol = int(page_m.group(1)), page_m.group(2)
+                    for k in range(1, F41_WALK_LIMIT + 1):
+                        info_k = _f41_neighbor(f"page{n0 - k}_image{vol}") if n0 - k >= 1 else None
+                        if info_k is None:
+                            break
+                        earlier.append(info_k)
+                    for k in range(1, F41_WALK_LIMIT + 1):
+                        info_k = _f41_neighbor(f"page{n0 + k}_image{vol}")
+                        if info_k is None:
+                            break
+                        later.append(info_k)
+                    marks = [int(m.group(1)) for m in F41_MARKER_RE.finditer(markdown_text)]
+                    new_ch, why = f41_carried_chapter(current, earlier, marks, get_kjv_lengths(), later)
+                    if new_ch is not None and str(new_ch) != str(metadata.get('chapter')).strip():
+                        logging.warning(f"  [F41] page {page_name}: chapter {metadata.get('chapter')} -> {new_ch} ({why})")
+                        metadata = dict(metadata)
+                        metadata['chapter'] = str(new_ch) if isinstance(metadata.get('chapter'), str) else new_ch
             regex_verses = self.extract_verses_regex(markdown_text, metadata, page_name, raw_text=raw_text)
             
             if regex_verses:
