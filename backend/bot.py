@@ -361,6 +361,32 @@ def _try_repair_quote_difflib(quote_raw: str, source_text: str, min_coverage: fl
     return repaired
 
 
+REPAIR_MIN_WORD_COVERAGE = 0.8  # first value, taken without Chris, read-through 18 F2, no census
+
+
+def _repair_keeps_quote(quote_raw: str, repaired: str) -> bool:
+    """True only if the repaired span still carries the quote's words.
+
+    A repair that cuts the quote short would be shown in quote marks with the
+    Verified Source badge. Share of the quote's words found in the repaired
+    words (multiset: each repaired word is used once) must reach
+    REPAIR_MIN_WORD_COVERAGE. Empty quote or empty repair is False.
+    """
+    from collections import Counter
+
+    q_words = _normalize_for_quote_match(quote_raw or "").split()
+    r_words = _normalize_for_quote_match(repaired or "").split()
+    if not q_words or not r_words:
+        return False
+    available = Counter(r_words)
+    found = 0
+    for w in q_words:
+        if available[w] > 0:
+            available[w] -= 1
+            found += 1
+    return found / len(q_words) >= REPAIR_MIN_WORD_COVERAGE
+
+
 def _try_repair_quote_llm(quote_raw: str, source_text: str) -> Optional[str]:
     """LLM fallback for ambiguous quote repairs that difflib couldn't resolve.
 
@@ -494,9 +520,13 @@ def _repair_quotes_in_answer(
                 continue
             tried.add(combined)
             repaired = _try_repair_quote_difflib(quote_raw, combined)
+            if repaired and not _repair_keeps_quote(quote_raw, repaired):
+                repaired = None
             repair_source = "difflib" if repaired else None
             if not repaired:
                 repaired = _try_repair_quote_llm(quote_raw, combined)
+                if repaired and not _repair_keeps_quote(quote_raw, repaired):
+                    repaired = None
                 repair_source = "llm" if repaired else None
 
             if repaired:
