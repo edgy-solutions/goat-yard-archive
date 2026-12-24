@@ -297,12 +297,12 @@ async def auth_middleware(request: Request, call_next):
     request.state.user_id = None
     if auth_header and auth_header.startswith("Bearer "):
         token = auth_header.split(" ")[1]
-        from .auth import PyJWKClient, jwt, CLERK_ISSUER
+        from .auth import jwks_client, jwt, CLERK_ISSUER
         if CLERK_ISSUER:
             try:
                 # Optimized: In prod, cache JWKs. PyJWKClient does caching.
-                jwks_client = PyJWKClient(f"{CLERK_ISSUER}/.well-known/jwks.json", cache_keys=True)
-                signing_key = jwks_client.get_signing_key_from_jwt(token)
+                client = jwks_client(CLERK_ISSUER)
+                signing_key = client.get_signing_key_from_jwt(token)
                 data = jwt.decode(token, signing_key.key, algorithms=["RS256"], issuer=CLERK_ISSUER, options={"verify_aud": False})
                 request.state.user_id = data.get("sub")
             except:
