@@ -33,9 +33,10 @@ export const DESKTOP = { width: 1366, height: 900, mobile: false };
 
 const b64 = (s) => Buffer.from(s).toString('base64');
 
-/** The catch for an event handler's promise: a failure while the browser is closing is dropped; any other failure
- *  is thrown again, so the test still fails on it. */
-export const dropWhileClosing = (isClosing) => (e) => { if (!isClosing()) throw e; };
+/** The catch for an event handler's promise. Only a command to the browser that failed while the browser is closing
+ *  is dropped (send() marks its own errors `fromBrowser`). Any other failure is thrown again, so the test still fails
+ *  on it: one before close(), and one of the test's own (an answer function that throws) even during close(). */
+export const dropWhileClosing = (isClosing) => (e) => { if (!(isClosing() && e && e.fromBrowser === true)) throw e; };
 
 /** Open the site. `api` maps a path ('/api/search') to a function (bodyText) => [status, jsonValue]. */
 export async function openSite({ size = DESKTOP, api = {}, scans = null, cpuThrottle = 1, query = '' } = {}) {
@@ -71,7 +72,7 @@ export async function openSite({ size = DESKTOP, api = {}, scans = null, cpuThro
     const sid = (await raw('Target.attachToTarget', { targetId: tgt, flatten: true })).result.sessionId;
     const send = async (method, params = {}) => {
         const r = await raw(method, params, sid);
-        if (r.error) throw new Error(`${method}: ${r.error.message}`);
+        if (r.error) throw Object.assign(new Error(`${method}: ${r.error.message}`), { fromBrowser: true });
         return r.result;
     };
 
