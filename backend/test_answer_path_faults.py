@@ -1144,6 +1144,62 @@ def _f6_refs():
             stub.verse_pattern = eval(pats[0].split("self.verse_pattern = ", 1)[1], {"re": re})
     if "extract_verses_regex" not in got:
         raise RuntimeError("extract_verses_regex not found")
+    # Since F29 the method calls module-level helpers of align_verses.py. Follow the names it uses,
+    # transitively, and exec the top-level defs and single-Name assigns that bind them, in source order.
+    # A needed name bound at top level any other way (import, class, tuple/aug/ann assign, for, with), or
+    # twice, is a RuntimeError (a FAIL with this message), never a silent skip.
+    ns.update({"Tuple": _typing.Tuple, "os": os, "Path": Path, "__file__": str(ROOT / "pipeline" / "scripts" / "align_verses.py")})
+
+    def _free(nd):
+        loads, bound = set(), set()
+        for sub in ast.walk(nd):
+            if isinstance(sub, ast.Name):
+                (loads if isinstance(sub.ctx, ast.Load) else bound).add(sub.id)
+            elif isinstance(sub, ast.arg):
+                bound.add(sub.arg)
+            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bound.add(sub.name)
+            elif isinstance(sub, ast.ExceptHandler) and sub.name:
+                bound.add(sub.name)
+            elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                bound.update((a.asname or a.name).split(".")[0] for a in sub.names)
+        return loads - bound
+
+    binds = {}
+    for top in tree.body:
+        if isinstance(top, ast.FunctionDef):
+            binds.setdefault(top.name, []).append(("def", top))
+        elif isinstance(top, ast.Assign) and len(top.targets) == 1 and isinstance(top.targets[0], ast.Name):
+            binds.setdefault(top.targets[0].id, []).append(("assign", top))
+        else:
+            stack = [top]
+            while stack:
+                sub = stack.pop()
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                    binds.setdefault(sub.id, []).append(("other", top))
+                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    binds.setdefault(sub.name, []).append(("other", top))
+                    continue
+                elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                    for a in sub.names:
+                        binds.setdefault((a.asname or a.name).split(".")[0], []).append(("other", top))
+                stack.extend(ast.iter_child_nodes(sub))
+    needed, todo = set(), [n for n in cls[0].body if isinstance(n, ast.FunctionDef) and n.name in got]
+    while todo:
+        for nm in sorted(_free(todo.pop())):
+            if nm in ns or nm in needed or nm not in binds:
+                continue
+            kinds = binds[nm]
+            if len(kinds) != 1 or kinds[0][0] not in ("def", "assign"):
+                raise RuntimeError(
+                    "align_verses.py: the methods use the module-level name %r, bound at top level %d time(s) as %s; "
+                    "only a single def or a single Name assignment can be pulled in" % (
+                        nm, len(kinds), sorted(set(k for k, _ in kinds))))
+            needed.add(nm)
+            todo.append(kinds[0][1])
+    for top in tree.body:
+        if any(top is b[1] for nm in needed for b in binds[nm]):
+            exec(compile(ast.Module(body=[top], type_ignores=[]), "<module name>", "exec"), ns)
     takes_page = "page_name" in _inspect.signature(stub.extract_verses_regex).parameters
     cases = [("alpha beta gamma", {"book_name": "GENESIS", "chapter": "1", "verse": ""}),
              ("alpha beta gamma", {"book_name": "GENESIS"}),
