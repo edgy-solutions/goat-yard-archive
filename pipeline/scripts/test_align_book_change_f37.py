@@ -169,11 +169,13 @@ def main():
     tail3 = "\n".join(f"Ver. {n}. text{n} gamma delta" for n in (1, 2, 3))
     text_a2 = f"{head3}\nCHAP. I.\nBOOKY.\n{tail3}"
     refs, errs = run(new, text_a2, 1)
-    check(refs == pre_held + new_labels, f"a2: title after the heading: same labels as a: {refs}")
+    # F38 20261224: the introduction after the heading is its own chunk
+    check(refs == pre_held + ["BOOKY 1"] + new_labels, f"a2: title after the heading: the labels of a with the BOOKY 1 introduction chunk: {refs}")
     check(not msgs(errs, "[F29]") and len(msgs(errs, "[F37]")) == 3, "a2: three [F37] ERRORs, no [F29] ERROR")
     text_a2b = f"{head3}\n# Chapter I\nTHE FIRST BOOK OF BOOKY, CALLED BOOKY.\nan introduction in words\n{tail3}"
     refs, errs = run(new, text_a2b, 1)
-    check(refs == pre_held + new_labels, f"a2: long title line, then an introduction, then the markers: {refs}")
+    # F38 20261224: the introduction after the heading is its own chunk
+    check(refs == pre_held + ["BOOKY 1"] + new_labels, f"a2: long title line, then an introduction, then the markers: the labels of a with the BOOKY 1 introduction chunk: {refs}")
     # a title line only after the first marker that follows the heading does not count
     text_a3 = f"{head3}\nCHAP. I.\nVer. 1. text1 gamma delta\nBOOKY.\nVer. 2. text2 gamma\nVer. 3. text3 gamma"
     refs, errs = run(new, text_a3, 1)

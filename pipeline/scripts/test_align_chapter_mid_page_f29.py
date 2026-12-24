@@ -196,7 +196,8 @@ def main():
     nov = "Ver. 3. alpha beta gamma\nVer. 4. delta epsilon\n# Chapter VI\nsome closing words"
     for meta in (5, 6):
         out, errs, _ = run(new, nov, meta)
-        check(refs_of(out) == ["BOOKX 5:3", "BOOKX 5:4"] and not errs, f"head with no verse after, meta {meta}: {refs_of(out)}")
+        # F38 20261224: the introduction after the heading is its own chunk
+        check(refs_of(out) == ["BOOKX 5:3", "BOOKX 5:4", "BOOKX 6"] and not errs, f"head with no verse after, meta {meta}: {refs_of(out)}")
 
     # head numbered 1 in the middle of the page: a new book, not known from this page
     one = "Ver. 27. alpha beta gamma\nVer. 28. delta epsilon\n# Chapter I\nVer. 1. zeta eta\nVer. 2. iota kappa"
