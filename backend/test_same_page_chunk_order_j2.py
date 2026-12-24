@@ -34,6 +34,8 @@ REAL = {
     "setup_weaviate_schema.py": os.path.join(
         ROOT, "pipeline", "scripts", "setup_weaviate_schema.py"),
     "main.py": os.path.join(ROOT, "backend", "main.py"),
+    "copy_test_to_prod.py": os.path.join(
+        ROOT, "pipeline", "scripts", "copy_test_to_prod.py"),
 }
 
 
@@ -139,6 +141,15 @@ m_c = chunk("mmmm-5", None)
 o4b, p4b = run([m_a, m_c])
 check("None position counts as missing",
       "[J2] order unknown" in p4b and "missing for 1 of 2" in p4b, repr(p4b))
+# a bool is an int in Python; True must not count as position 1
+b_a = chunk("zzzz-9", 0)
+b_b = chunk("aaaa-1", True)
+o4c, p4c = run([b_a, b_b])
+check("bool position is unknown: letters follow chunk_id (aaaa=A, zzzz=B)",
+      letters(o4c) == {"aaaa-1": "EXODUS_36_8_V1P0622A_S00",
+                       "zzzz-9": "EXODUS_36_8_V1P0622B_S00"}, letters(o4c))
+check("bool position is unknown: the [J2] order unknown line is printed",
+      "[J2] order unknown" in p4c and "missing for 1 of 2" in p4c, repr(p4c))
 
 # ---- 4. equal positions ----------------------------------------------------
 e_a = chunk("zzzz-9", 3)
@@ -332,6 +343,55 @@ check("lazy check: config read raises -> False, one [J2] line naming the "
       and r_bad[2].strip() == "[J2] could not read collection properties "
       "(RuntimeError); not requesting position_on_page", r_bad)
 
+# N4: no chunks collection yet -> False, not cached, one [J2] line
+eng_none = _Engine()
+eng_none.chunks = None
+buf_none = io.StringIO()
+with contextlib.redirect_stdout(buf_none):
+    n_first = asyncio.run(has_pos(eng_none))
+check("lazy check: chunks is None -> False, not cached, one [J2] line",
+      n_first is False
+      and getattr(eng_none, "_has_position", None) is None
+      and buf_none.getvalue().strip() == "[J2] no chunks collection yet; "
+      "not requesting position_on_page", (n_first, buf_none.getvalue()))
+cfg_late = _Config(names=["content", "position_on_page"])
+eng_none.chunks = _Chunks(cfg_late)
+with contextlib.redirect_stdout(io.StringIO()):
+    n_later = asyncio.run(has_pos(eng_none))
+check("lazy check: after chunks is set, the property is found -> True",
+      n_later is True and cfg_late.calls == 1, (n_later, cfg_late.calls))
+
+# N3: connect resets the cached answer after it rebinds self.chunks
+conn = None
+for node in ast.walk(gs):
+    if isinstance(node, ast.AsyncFunctionDef) and node.name == "connect":
+        if any(isinstance(t, ast.Attribute) and t.attr == "chunks"
+               for s in ast.walk(node) if isinstance(s, ast.Assign)
+               for t in s.targets):
+            conn = node
+
+
+def _self_assign(stmt, attr):
+    return (isinstance(stmt, ast.Assign) and any(
+        isinstance(t, ast.Attribute) and t.attr == attr
+        and isinstance(t.value, ast.Name) and t.value.id == "self"
+        for t in stmt.targets))
+
+
+i_chunks = i_reset = None
+if conn is not None:
+    for i, stmt in enumerate(conn.body):
+        if _self_assign(stmt, "chunks") and i_chunks is None:
+            i_chunks = i
+        if (_self_assign(stmt, "_has_position")
+                and isinstance(stmt.value, ast.Constant)
+                and stmt.value.value is None):
+            i_reset = i
+check("gill_search: connect sets self._has_position = None after "
+      "self.chunks is assigned",
+      i_chunks is not None and i_reset is not None and i_reset > i_chunks,
+      (i_chunks, i_reset))
+
 result_dicts = []
 for node in ast.walk(gs):
     if isinstance(node, ast.Dict):
@@ -392,9 +452,43 @@ for node in ast.walk(st):
             found = True
 check("schema: Property position_on_page of DataType.INT", found)
 
+
+def chunk_property_names(tree):
+    """{name: data_type attr} of the Property list passed as properties= to
+    a call that has name="CommentaryChunk"; None if there is no such call."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        kws = {kw.arg: kw.value for kw in node.keywords}
+        n = kws.get("name")
+        props = kws.get("properties")
+        if (isinstance(n, ast.Constant) and n.value == "CommentaryChunk"
+                and isinstance(props, ast.List)):
+            out = {}
+            for el in props.elts:
+                if (isinstance(el, ast.Call) and isinstance(el.func, ast.Name)
+                        and el.func.id == "Property"):
+                    k = {kw.arg: kw.value for kw in el.keywords}
+                    pn, dt = k.get("name"), k.get("data_type")
+                    if isinstance(pn, ast.Constant):
+                        out[pn.value] = (
+                            dt.value.id + "." + dt.attr
+                            if isinstance(dt, ast.Attribute)
+                            and isinstance(dt.value, ast.Name) else None)
+            return out
+    return None
+
+
+for fname in ("setup_weaviate_schema.py", "copy_test_to_prod.py"):
+    names = chunk_property_names(tree_of(fname))
+    check("%s: CommentaryChunk properties list declares position_on_page "
+          "as DataType.INT" % fname,
+          names is not None and names.get("position_on_page") == "DataType.INT",
+          None if names is None else names.get("position_on_page"))
+
 print()
 print("-" * 70)
-EXPECTED_CHECKS = 31
+EXPECTED_CHECKS = 38
 print("checks %d, fails %d" % (checks, len(failures)))
 if checks != EXPECTED_CHECKS:
     print("CHECK COUNT MOVED: expected %d, ran %d" % (EXPECTED_CHECKS, checks))

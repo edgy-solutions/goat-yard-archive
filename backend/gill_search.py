@@ -78,6 +78,7 @@ class GillSearchEngine:
     async def connect(self):
         await self.client.connect()
         self.chunks = self.client.collections.get("CommentaryChunk")
+        self._has_position = None  # new collection handle: check again
         self.entities = self.client.collections.get("TheologicalEntity")
         
     async def close(self):
@@ -89,6 +90,10 @@ class GillSearchEngine:
         cached = getattr(self, "_has_position", None)
         if cached is not None:
             return cached
+        if self.chunks is None:
+            print("[J2] no chunks collection yet; not requesting "
+                  "position_on_page")
+            return False
         try:
             cfg = await self.chunks.config.get()
             names = {p.name for p in cfg.properties}
