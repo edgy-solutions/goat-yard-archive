@@ -390,17 +390,6 @@ def _try_repair_quote_llm(quote_raw: str, source_text: str) -> Optional[str]:
         return None
 
 
-# A cited quote of fewer normalized words than this still counts as verbatim, but does not satisfy
-# the SID's Gill-quote obligation. First value, taken without Chris, from read-through 18 F4;
-# there is no census behind it.
-MIN_WORDS_FOR_GILL_CREDIT = 2
-
-
-def _earns_gill_credit(text: str) -> bool:
-    """True when `text` has enough normalized words to satisfy the Gill-quote obligation."""
-    return len(_normalize_for_quote_match(text).split()) >= MIN_WORDS_FOR_GILL_CREDIT
-
-
 def _repair_quotes_in_answer(
     answer: str, chunks_by_sid: Dict[str, Dict[str, str]],
     scripture_quote_sids: "frozenset[str]" = frozenset(),
@@ -604,6 +593,17 @@ def _repair_quotes_in_answer(
         })
 
     return repaired_answer, repairs, failures
+
+
+# A cited quote of fewer normalized words than this still counts as verbatim, but does not satisfy
+# the SID's Gill-quote obligation. First value, taken without Chris, from read-through 18 F4;
+# there is no census behind it.
+MIN_WORDS_FOR_GILL_CREDIT = 2
+
+
+def _earns_gill_credit(text: str) -> bool:
+    """True when `text` has enough normalized words to satisfy the Gill-quote obligation."""
+    return len(_normalize_for_quote_match(text).split()) >= MIN_WORDS_FOR_GILL_CREDIT
 
 
 def _find_at_word_boundary(needle: str, haystack: str, start: int = 0) -> int:
