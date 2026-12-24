@@ -12,6 +12,54 @@ from .bible_mapping import BIBLE_BOOK_MAP
 from .verse_ref_query import parse_verse_query, verse_sort_key
 from . import printed_pages
 
+# A ceiling, not a budget: a direct lookup reads pages of page_size objects
+# until a page comes back short, and stops at this ceiling.
+DIRECT_LOOKUP_MAX_OBJECTS = 2000
+
+
+async def fetch_direct_all(query, ref_filter, page_size, max_objects, **kwargs):
+    """Read every object matching ref_filter, page by page.
+
+    Returns (objects, complete). complete is False only when the collected
+    count reached max_objects and one more probe fetch (limit=1 at offset
+    max_objects) still found an object. Repeated objects (same uuid, which
+    offset paging can produce when the corpus changes mid-lookup) are dropped,
+    keeping the first.
+    """
+    if page_size < 1:
+        raise ValueError("page_size must be >= 1, got %r" % (page_size,))
+    collected = []
+    seen = set()
+    dropped = 0
+    complete = True
+    offset = 0
+    while True:
+        response = await query.fetch_objects(
+            filters=ref_filter, limit=page_size, offset=offset, **kwargs)
+        page = list(response.objects)
+        for obj in page:
+            if obj.uuid in seen:
+                dropped += 1
+            else:
+                seen.add(obj.uuid)
+                collected.append(obj)
+        if len(page) < page_size:
+            break
+        if len(collected) >= max_objects:
+            probe = await query.fetch_objects(
+                filters=ref_filter, limit=1, offset=max_objects, **kwargs)
+            complete = not list(probe.objects)
+            break
+        offset += page_size
+    if dropped:
+        print("[J1] dropped %d repeated object(s) across pages" % dropped)
+    # A short last page can still carry the count past the ceiling (98 read,
+    # then a short page of 5 with max 100): the trim below drops objects, so
+    # the lookup is not complete.
+    if len(collected) > max_objects:
+        complete = False
+    return collected[:max_objects], complete
+
 class GillSearchEngine:
     def __init__(self):
         # reuse connection logic from ingest.py (simplified)
@@ -257,7 +305,6 @@ class GillSearchEngine:
                 return_metadata=wvc.query.MetadataQuery(score=True, explain_score=True)
             )
 
-        response = None
         used_hybrid_fallback = False
         ref_order = []
         if verse_query is not None:
@@ -282,22 +329,32 @@ class GillSearchEngine:
                     for r in ref_order
                 ])
 
-            # The budget is measured, not guessed. On the gya-test corpus
-            # 2026-11-29, CommentaryChunk holds 7294 objects over 7294
-            # distinct verse_refs -- exactly one chunk per verse, corpus-wide
-            # -- so a range of N verses needs N objects. max() keeps that true
-            # if the 1:1 ever stops holding, instead of truncating the tail of
-            # a range in silence.
+            # Since F27/F28 a verse may have several chunks (it was one per
+            # verse on the 2026-11-29 gya-test corpus), so a range of N
+            # verses can hold more than N objects. The lookup therefore reads
+            # pages until one comes back short, instead of trusting one fetch
+            # of a guessed size.
             direct_limit = max(limit, len(ref_order))
 
-            print("Executing Direct Lookup for %d ref(s), limit %d"
+            print("Executing Direct Lookup for %d ref(s), page size %d"
                   % (len(ref_order), direct_limit))
-            response = await self.chunks.query.fetch_objects(
-                filters=ref_filter,
-                limit=direct_limit,
+            direct_objects, direct_complete = await fetch_direct_all(
+                self.chunks.query,
+                ref_filter,
+                page_size=direct_limit,
+                max_objects=DIRECT_LOOKUP_MAX_OBJECTS,
                 return_properties=["content", "verse_ref", "page_number", "volume", "scan_json", "footnotes", "sentence_data", "lemma"],
                 return_references=[wvc.query.QueryReference(link_on="mentions_entity")]
             )
+            print("[J1] direct lookup read %d object(s), complete=%s"
+                  % (len(direct_objects), direct_complete))
+            if not direct_complete:
+                print("[J1] ERROR direct lookup stopped at the ceiling of %d "
+                      "objects; missing verses will not be reported as silent"
+                      % DIRECT_LOOKUP_MAX_OBJECTS)
+            if _debug_capture is not None:
+                _debug_capture["direct_lookup_complete"] = direct_complete
+            result_objects = direct_objects
 
             # The old "safety net" fell back to hybrid whenever the exact
             # lookup came back empty, and its comment claimed the user "still
@@ -307,7 +364,7 @@ class GillSearchEngine:
             # which verse_ref_query now refuses by name, so what is left is a
             # real absence -- Gill does not comment on every verse. An absence
             # is reported, never papered over with unrelated retrieval.
-            if not response.objects:
+            if not result_objects:
                 print("Direct lookup empty for %s -- no Gill commentary on "
                       "these verses. NOT falling back to hybrid: a reference "
                       "query that found nothing is an absence, and hybrid "
@@ -315,6 +372,9 @@ class GillSearchEngine:
                       % ", ".join(ref_order))
         else:
             response = await _do_hybrid()
+            result_objects = response.objects
+            if _debug_capture is not None:
+                _debug_capture["direct_lookup_complete"] = True
 
         t_weaviate_end = time.perf_counter()
         print(f"[TIMING] Weaviate query: {t_weaviate_end-t_weaviate_start:.3f}s")
@@ -332,7 +392,7 @@ class GillSearchEngine:
             target_refs = None
 
         results = []
-        for obj in response.objects:
+        for obj in result_objects:
             # Post-filter for Exact Reference Match (if active)
             extracted_ref = obj.properties.get("verse_ref")
             
