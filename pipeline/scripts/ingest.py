@@ -68,6 +68,125 @@ except LookupError:
     nltk.download('punkt', quiet=True)
 
 
+MAX_CONTINUATION_PAGES = 8
+
+
+def continuation_page_numbers(page_num, last_n):
+    """Page numbers P+2 .. P+last_n whose markdown joins the context (empty if last_n < 2)."""
+    return [page_num + k for k in range(2, last_n + 1)]
+
+
+def continuation_scan_entries(volume, page_num, continuation_pages):
+    """Scan-data entries for the pages after P; continuation_pages is [(n, boxes), ...]."""
+    entries = []
+    for cont_n, boxes in continuation_pages:
+        if not boxes:
+            continue
+        entries.append({"vol": volume, "page": page_num + cont_n, "boxes": boxes})
+    return entries
+
+
+def split_text_by_pages(text, page_texts):
+    """Cut text at the page boundaries of "\n".join(page_texts) (F27).
+
+    Returns [(page_index, segment), ...], non-empty segments only, in order;
+    page_index 0 is page P. The segments joined back give text exactly. The anchor
+    is the first 50 characters of text, as in extract_footnotes; if it is not
+    found, the whole text is taken to be on page 0.
+    """
+    context = "\n".join(page_texts)
+    pos = context.find(text[:50])
+    if pos == -1:
+        return [(0, text)]
+    starts = []
+    offset = 0
+    for page_text in page_texts:
+        starts.append(offset)
+        offset += len(page_text) + 1
+    cuts = [0]
+    for start in starts[1:]:
+        cuts.append(min(max(start - pos, 0), len(text)))
+    cuts.append(len(text))
+    segments = []
+    for index in range(len(page_texts)):
+        segment = text[cuts[index]:cuts[index + 1]]
+        if segment:
+            segments.append((index, segment))
+    return segments
+
+
+def footnotes_across_pages(extract_footnotes, text_segments, page_texts):
+    """Footnotes for a text that runs over three or more pages (F27).
+
+    text_segments comes from split_text_by_pages. The part on pages 0 and 1 goes to
+    extract_footnotes with those two pages, as before; each later segment is looked up
+    on its own page only, because footnote numbers restart on every page.
+    """
+    early_text = "".join(seg for idx, seg in text_segments if idx <= 1)
+    footnotes = list(extract_footnotes(early_text, page_texts[0], page_texts[1]))
+    for page_index, segment in text_segments:
+        if page_index >= 2:
+            footnotes += extract_footnotes(segment, page_texts[page_index], "")
+    return footnotes
+
+
+def plan_continuation(verse_ref, load_page_alignments, max_pages=MAX_CONTINUATION_PAGES, page_num=None):
+    """Walk the pages after page P to find where verse_ref ends (F27).
+
+    load_page_alignments(n) returns the alignment list of page P+n ([] if none).
+    Each page is read exactly as the old single-page loop read page P+1. The walk
+    moves on only when the page held a continuation record and no record of a
+    different verse (a whole-page continuation).
+    """
+    pages = []
+    stop_phrase = None
+    end_fallback = None
+    last_n = 0
+    truncated = False
+    for n in range(1, max_pages + 1):
+        page_alignments = load_page_alignments(n)
+        if not page_alignments:
+            break
+        page_boxes = None
+        held_continuation = False
+        held_other_verse = False
+        for next_align in page_alignments:
+            if next_align.get("verse_ref") == verse_ref:
+                held_continuation = True
+                nb = next_align.get("boxes") or next_align.get("highlight_box")
+                if nb:
+                    if isinstance(nb, list) and len(nb) > 0 and isinstance(nb[0], list):
+                        page_boxes = nb
+                    elif isinstance(nb, dict):
+                        page_boxes = [nb]
+                    elif isinstance(nb, list):
+                        page_boxes = nb
+                if next_align.get("end_phrase"):
+                    end_fallback = next_align.get("end_phrase")
+                    logging.info(f"  extended end_fallback for {verse_ref} to page +{n}")
+            if next_align.get("verse_ref") != verse_ref:
+                held_other_verse = True
+                if not stop_phrase:
+                    stop_phrase = next_align.get("start_phrase")
+                    if stop_phrase:
+                        last_n = n
+        if held_continuation:
+            pages.append((n, page_boxes))
+            last_n = n
+        if held_continuation and not held_other_verse:
+            if n == max_pages:
+                first_lost = (page_num + max_pages + 1) if page_num is not None else f"P+{max_pages + 1}"
+                logging.error(
+                    f"Verse {verse_ref} still continues after {max_pages} pages; "
+                    f"the text from page {first_lost} on will not be stored")
+                truncated = True
+                break
+            continue
+        break
+    return {"pages": pages, "stop_phrase": stop_phrase,
+            "end_fallback": end_fallback, "last_n": last_n, "truncated": truncated}
+
+
 class GillIngestionEngine:
     """Orchestrates the ingestion of Gill Commentary into Weaviate."""
     
@@ -816,37 +935,32 @@ class GillIngestionEngine:
                 
             # Determine Stop Phrase & Check Next Page for Spanning Boxes
             stop_phrase = None
-            next_page_boxes = None
-            
+            continuation_pages = []
+            context_text = full_context_text
+            page_texts = [current_md, next_md]
+            plan_last_n = 0
+
             if i + 1 < len(alignments):
                 stop_phrase = alignments[i+1].get("start_phrase")
             elif next_alignments:
-                # Check next page for continuation of THIS verse
-                for next_align in next_alignments:
-                    if next_align.get("verse_ref") == verse_ref:
-                         # Found continuation!
-                         nb = next_align.get("boxes") or next_align.get("highlight_box")
-                         if nb:
-                             if isinstance(nb, list) and len(nb) > 0 and isinstance(nb[0], list):
-                                  # Already list of lists?
-                                  next_page_boxes = nb
-                             elif isinstance(nb, dict):
-                                  next_page_boxes = [nb]
-                             elif isinstance(nb, list):
-                                  next_page_boxes = nb
-                         
-                         # CRITICAL FIX: Update end_fallback to the end of the NEXT page's chunk
-                         # This allows the slicer to capture the full text if "stop_phrase" (next verse) isn't found
-                         if next_align.get("end_phrase"):
-                             end_fallback = next_align.get("end_phrase")
-                             logging.info(f"  extended end_fallback for {verse_ref} to next page")
-                    
-                    if next_align.get("verse_ref") != verse_ref and not stop_phrase:
-                        # This is the start of the Next verse, so our stop phrase is its start
-                        stop_phrase = next_align.get("start_phrase")
-                        # Don't break immediately if we are looking for continuation, 
-                        # but typically continuation comes before next verse.
-                        
+                # F27: follow the verse over as many pages as it runs
+                plan = plan_continuation(
+                    verse_ref,
+                    lambda n: next_alignments if n == 1 else self.load_alignment_json(
+                        f"page{page_num + n}_image{file_volume}", alignment_dir),
+                    page_num=page_num)
+                continuation_pages = plan["pages"]
+                plan_last_n = plan["last_n"]
+                if not stop_phrase and plan["stop_phrase"]:
+                    stop_phrase = plan["stop_phrase"]
+                if plan["end_fallback"] is not None:
+                    end_fallback = plan["end_fallback"]
+                for cont_number in continuation_page_numbers(page_num, plan["last_n"]):
+                    page_texts.append(self.load_adjacent_markdown(
+                        f"page{cont_number}_image{file_volume}", qwen_dir)[1])
+                if plan["last_n"] >= 2:
+                    context_text = "\n".join(page_texts)
+
             # Construct Composite Scan Data
             # Format: [ { "vol": 1, "page": 100, "boxes": [...] }, ... ]
             
@@ -863,22 +977,18 @@ class GillIngestionEngine:
                  })
             
             # Next Page (if spanning)
-            if next_page_boxes:
-                 # CRITICAL FIX: Use the 'volume' variable which respects the override!
-                 # Do NOT re-parse from filename as it might default to Vol 1 (legacy heuristic).
-                 final_scan_data.append({
-                     "vol": volume,
-                     "page": page_num + 1,
-                     "boxes": next_page_boxes
-                 })
-                 logging.info(f"Merged spanning boxes for {verse_ref} (Page {page_num} -> {page_num+1})")
+            # CRITICAL FIX: Use the 'volume' variable which respects the override!
+            # Do NOT re-parse from filename as it might default to Vol 1 (legacy heuristic).
+            for entry in continuation_scan_entries(volume, page_num, continuation_pages):
+                 final_scan_data.append(entry)
+                 logging.info(f"Merged spanning boxes for {verse_ref} (Page {page_num} -> {entry['page']})")
 
             # Update scan_data variable for insertion
             # If we have structured data, use it. If effectively empty, None.
             scan_data_to_store = final_scan_data if final_scan_data else None
             
             # Slice Text
-            commentary_text = self.slice_verse_text(full_context_text, start_phrase, stop_phrase, end_fallback)
+            commentary_text = self.slice_verse_text(context_text, start_phrase, stop_phrase, end_fallback)
             
             if not commentary_text:
                 logging.warning(f"Could not extract text for {verse_ref}")
@@ -886,7 +996,12 @@ class GillIngestionEngine:
             
             # Extract Footnotes
             # Pass current_md and next_md separately so we can match refs to correct page definitions
-            footnotes = self.extract_footnotes(commentary_text, current_md, next_md)
+            if plan_last_n <= 1:
+                footnotes = self.extract_footnotes(commentary_text, current_md, next_md)
+            else:
+                # F27: footnote numbers restart on each page, so a mark is looked up on its own page only
+                text_segments = split_text_by_pages(commentary_text, page_texts)
+                footnotes = footnotes_across_pages(self.extract_footnotes, text_segments, page_texts)
             
             # Clean text (remove footnotes and next-verse headers)
             commentary_text = self.clean_text(commentary_text)
