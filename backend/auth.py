@@ -13,6 +13,16 @@ CLERK_ISSUER = os.getenv("CLERK_ISSUER")  # e.g. https://clerk.your-app.com
 if not CLERK_ISSUER:
     logging.warning("CLERK_ISSUER not set. JWT verification will fail.")
 
+_JWKS_CLIENTS = {}
+
+def jwks_client(issuer):
+    # F10: one PyJWKClient per issuer for the life of the process, so its key-set cache survives between
+    # requests. The key set is cached for PyJWT's default 300 s and refetched on an unknown kid. Single keys
+    # are not cached (cache_keys=False): with them cached, a key the provider removed would verify until restart.
+    if issuer not in _JWKS_CLIENTS:
+        _JWKS_CLIENTS[issuer] = PyJWKClient(f"{issuer}/.well-known/jwks.json", cache_keys=False)
+    return _JWKS_CLIENTS[issuer]
+
 def get_current_user_id(credentials: HTTPAuthorizationCredentials = Security(security)):
     """
     Validates the Bearer token against Clerk JWKS.
@@ -26,9 +36,8 @@ def get_current_user_id(credentials: HTTPAuthorizationCredentials = Security(sec
     
     try:
         # Fetch JWKS
-        jwks_url = f"{CLERK_ISSUER}/.well-known/jwks.json"
-        jwks_client = PyJWKClient(jwks_url, cache_keys=True)
-        signing_key = jwks_client.get_signing_key_from_jwt(token)
+        client = jwks_client(CLERK_ISSUER)
+        signing_key = client.get_signing_key_from_jwt(token)
         
         data = jwt.decode(
             token,
