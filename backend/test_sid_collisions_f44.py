@@ -140,6 +140,9 @@ WRAPS = [lambda i: i, lambda i: "[%s]" % i, lambda i: '"some quote" [%s]' % i,
          lambda i: "[%s, %s]" % (i, i), lambda i: "[%s-S03]" % i]
 SID_MARK = re.compile(r"_S\\d")
 PIN = {"bot.py": 5, "main.py": 1, "structured_answer.py": 1}
+# Regexes that only test for the "_S<digit>" sign and never hold a whole id
+# (F22's bot._CITE_SIGN_RE). Any other regex must read the old id "whole".
+SIGN_ONLY = {("bot.py", r"_S\d")}
 
 
 def source_regexes(fname):
@@ -158,25 +161,42 @@ def source_regexes(fname):
     return found
 
 
-def sees(rx, sid):
-    """True if rx matches SOME wrapping and the match holds the whole id."""
+def reading(rx, sid):
+    """How rx reads sid: "whole" if some wrapping's match holds the whole id,
+    "sign" if it matches only part of it (a sign test such as F22's r'_S\d'),
+    "none" if no wrapping matches at all."""
+    part = False
     for w in WRAPS:
         m = rx.search(w(sid))
         if m and sid in m.group(0):
-            return True
-    return False
+            return "whole"
+        part = part or bool(m)
+    return "sign" if part else "none"
 
+
+# reading() itself: one regex of each kind, so a broken reading() cannot pass silently.
+check("reading(): an id-shape regex reads the old id whole",
+      reading(re.compile(r"\[[A-Z0-9_]+_S\d+\]"), OLD_ID) == "whole")
+check("reading(): a sign test reads the old id as sign only",
+      reading(re.compile(r"_S\d"), OLD_ID) == "sign")
+check("reading(): a regex that cannot match reads none",
+      reading(re.compile(r"ZZZ_Q\d"), OLD_ID) == "none")
 
 for fname in ("bot.py", "main.py", "structured_answer.py"):
     found = source_regexes(fname)
     check("%s: %d id-shape regexes read from source (pinned %d)"
           % (fname, len(found), PIN[fname]), len(found) == PIN[fname],
           [f[0] for f in found])
-    blind = [p for p, rx in found if not sees(rx, OLD_ID)]
+    blind = [p for p, rx in found if reading(rx, OLD_ID) == "none"]
     check("%s: the probe sees the OLD id in every regex (else it proves nothing)"
           % fname, not blind, blind)
-    bad = [(p, i) for p, rx in found for i in NEW_IDS if not sees(rx, i)]
-    check("%s: every regex accepts the new id shapes" % fname, not bad, bad)
+    partial = [p for p, rx in found if reading(rx, OLD_ID) == "sign" and (fname, p) not in SIGN_ONLY]
+    check("%s: only a known sign test reads part of the old id" % fname,
+          not partial, partial)
+    bad = [(p, i, reading(rx, OLD_ID), reading(rx, i)) for p, rx in found
+           for i in NEW_IDS if reading(rx, i) != reading(rx, OLD_ID)]
+    check("%s: every regex reads the new id shapes as it reads the old id" % fname,
+          not bad, bad)
 
 # normalize_id_for_cmp lives inside bot(): it must not strip the new segment.
 with open(os.path.join(HERE, "bot.py"), encoding="utf-8") as fh:
@@ -420,7 +440,7 @@ check("new segment is upper-case letters and digits only",
 
 print()
 print("-" * 70)
-EXPECTED_CHECKS = 53
+EXPECTED_CHECKS = 59
 print("checks %d, fails %d" % (checks, len(failures)))
 if checks != EXPECTED_CHECKS:
     print("CHECK COUNT MOVED: expected %d, ran %d" % (EXPECTED_CHECKS, checks))
