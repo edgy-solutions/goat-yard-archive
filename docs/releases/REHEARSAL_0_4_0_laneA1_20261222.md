@@ -491,6 +491,24 @@ Both code merges were clean. After F25, extract_footnotes keeps its signature `(
 
 **What still clashes, as of c58428c:** as at 4490863. Whichever of #121 and the F25 PR merges second needs 748e740, which is already on #121.
 
+## F29, F34 and F35, 2026-12-24 (every suite after F29 and after the last, offline)
+
+| Fault | PR | Merge | Kind |
+|---|---|---|---|
+| F29, a verse takes the chapter of the heading in force | #123 | 9465633 | a merge |
+| The F6 test loads the helpers F29 calls (1fc220f on #123) | #123 | af4f50c | a merge |
+| The register's F6 check loads the same helpers (3a7018b on #40) | #40 | 88848f0 | a merge |
+| F34, the KJV lookup keeps footnotes, subscriptions and Psalm 119 heads in verse text | #124 | 7f493b8 | a merge |
+| F35, the KJV lookup has full-name keys for only 32 books | #125 | 3bd91dc | a merge |
+
+All merges were clean. 88848f0 also brings 78550eb, whose register file is already here, identical, as e8311ef.
+
+**Every suite on 9465633 (run 13):** 102 lines, 93 at rc 0. Two new failures, both F29 against a test loader: test_align_verse_labels_f6.py stopped with NameError: chapter_heads, and the register's F6 check failed with the same error. Both tests exec the labelling methods without the module, and after F29 those methods call module-level helpers. The fault was in the tests. R13 applies: each loader now follows the names the methods use (1fc220f, 3a7018b; cold review GT, no blocker, no should-fix). F29's own test passed because it lists the helpers by name.
+
+**Every suite on 3bd91dc (run 14):** 104 lines, 97 at rc 0. F6 test 434/0, register 11 pass-lines and 0 fail-lines, F34 33/0, F35 4/0. The 7 non-zero lines are the four renders without Secret names (correct refusals) and the three machine-only failures recorded at 4490863: test_audit_record 11/12, test_sitting_export and test_endpoint_guard 32/33.
+
+**What still clashes, as of 3bd91dc:** as at c58428c. #123 is stacked on #101 (F6); whichever of #40 and #123 merges second carries no extra edit, since the two loaders are in different files. The F30-F32 fix (in review) changes fixture strings in the F6 and F29 tests, so it must merge after #123.
+
 ## Does NOT show
 
 - That pipeline/reextract, pipeline/common and the F6 test passed on any tree before
