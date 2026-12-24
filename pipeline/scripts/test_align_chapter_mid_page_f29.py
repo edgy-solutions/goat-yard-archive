@@ -236,12 +236,12 @@ def main():
     intro_words = out[0]["start_phrase"]
     check(intro_words == "intro words here", f"the header line is dropped from the intro: {intro_words!r}")
     # normal spillover with a head after it
-    nsp = "tail words Ver. 4. aa bb\n# Chapter VI\nVer. 1. cc dd"
+    nsp = "tail words Ver. 4. Aa bb\n# Chapter VI\nVer. 1. cc dd"
     for meta in (5, 6):
         out, _, _ = run(new, nsp, meta, "4-4")
         check(refs_of(out) == ["BOOKX 5:3", "BOOKX 5:4", "BOOKX 6:1"], f"normal spillover then head, meta {meta}: {refs_of(out)}")
     # spillover (verse 1) without a head in it, head later
-    out, _, _ = run(new, "intro words Ver. 1. aa\n# Chapter II\nVer. 1. bb", 1, "1-1")
+    out, _, _ = run(new, "intro words Ver. 1. Aa\n# Chapter II\nVer. 1. bb", 1, "1-1")
     check(refs_of(out) == ["BOOKX 1", "BOOKX 1:1", "BOOKX 2:1"], f"intro, then a later head: {refs_of(out)}")
     # a head in a spillover that ends before verse > 1: kept as before, with a WARNING
     out, errs, warns = run(new, "tail words\n# Chapter VI\nmore words\nVer. 4. aa bb", 6, "4-4")
@@ -262,9 +262,9 @@ def main():
     # ---- no head: output identical to OLD (full output)
     plain_pages = [
         "alpha beta gamma delta",
-        "Ver. 3. alpha beta gamma Ver. 4. delta epsilon zeta",
-        "intro words here Ver. 4. delta epsilon zeta Ver. 5. eta theta",
-        "intro words here Ver. 1. delta epsilon",
+        "Ver. 3. alpha beta gamma Ver. 4. Delta epsilon zeta",
+        "intro words here Ver. 4. Delta epsilon zeta Ver. 5. Eta theta",
+        "intro words here Ver. 1. Delta epsilon",
         "Ver. 3. see Chapter VI here\nVer. 4. as in CHAP. VI. said",
         "Ver. 3. alpha beta\nthe # Chapter VI end\nVer. 4. gamma\nso **CHAP. VI.** ends",
         "Ver. 3. alpha beta\nVer. 4. gamma delta\n\n[^1]: note words",
