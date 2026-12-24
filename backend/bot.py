@@ -1456,10 +1456,11 @@ class GroundedGillBot(dspy.Module):
         # structured renderer upper-cases every label (_norm_sid) and the model may
         # too, so the two rules above can never find it (ruling 20261221h). A label
         # that fails them but matches exactly one stored label without regard to case
-        # is accepted. The quote checks below find labels with upper-case-only patterns
-        # (QUOTE_WITH_CITE_RE, _ANY_CITE_RE, _LAST_SID_RE), so for them the label is
-        # spelled in upper case and the context map gets that spelling as an alias;
-        # a mixed-case label there would escape quote verification entirely. After
+        # is accepted. While the checks below run, the label is spelled in upper case and
+        # the context map gets that spelling as an alias. Since F22 the quote patterns
+        # (QUOTE_WITH_CITE_RE, _ANY_CITE_RE) read mixed case; _LAST_SID_RE (the
+        # trailing-prose cut) and _QUOTE_AFTER_MATCH_RE still read upper case only, so
+        # a label written back early would escape those (test_chapter_end_labels.py). After
         # the checks, the label is WRITTEN BACK in its stored spelling in the answer
         # text, the citation list and the quote records, because the page links a
         # label to its evidence by exact equality. A key two stored labels share is

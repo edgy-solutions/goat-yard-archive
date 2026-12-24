@@ -16,11 +16,13 @@ THE FIX, AND WHY IT HAS THREE PARTS
 1. Match: a label that fails the two old rules but matches exactly ONE stored
    label without regard to case is accepted. If two stored labels share that key,
    nothing is guessed; the label stays missing.
-2. Verify: the quote checks find labels with upper-case-only patterns
-   (QUOTE_WITH_CITE_RE, _ANY_CITE_RE, _LAST_SID_RE). So, while they run, the label
-   is spelled in upper case, and the context map gets that spelling as an alias.
-   Written back BEFORE the checks, a mixed-case label would escape quote
-   verification entirely. Arm MUT-WRITE-BACK-FIRST shows that hole.
+2. Verify: while the checks run, the label is spelled in upper case, and the
+   context map gets that spelling as an alias. Before F22 the quote patterns
+   (QUOTE_WITH_CITE_RE, _ANY_CITE_RE) read upper case only, so a label written
+   back BEFORE the checks escaped quote verification. Since F22 they read mixed
+   case: arm MUT-WRITE-BACK-FIRST shows the quote is caught either way.
+   _LAST_SID_RE (the trailing-prose cut) still reads upper case only, so the order
+   still matters there: arm MUT-WRITE-BACK-FIRST-PROSE shows it.
 3. Write back: afterwards, the answer text, the citation list and the quote
    records carry the stored spelling, because the page links a label to its
    evidence by exact equality.
@@ -32,9 +34,11 @@ the end: a suite that silently stops running checks reports zero failures.
 DOES NOT SOLVE
 --------------
 A model that writes the stored mixed-case label itself ("NUMBERS_10_End_S01")
-passes rule 1, and the upper-case-only quote patterns never see it, so its
-quote is not checked. That is unchanged from 0.3.3 (arm EXACT-STORED pins it as
-unchanged). Widening those patterns is a 0.4.0 item.
+passes rule 1 and is never upper-cased. Since F22 its quote is checked (arm
+EXACT-STORED-NOT-GILL). But _LAST_SID_RE still reads upper case only, so closing
+prose after such a label is not cut (arm EXACT-STORED-PROSE pins that), and
+_QUOTE_AFTER_MATCH_RE, the Zone-3 quote exemption, is upper case only too (not
+tested here). Widening those two patterns is a separate item.
 """
 import os
 import sys
@@ -48,7 +52,7 @@ import dspy  # noqa: E402
 import bot  # noqa: E402
 import structured_answer as sa  # noqa: E402
 
-EXPECTED_CHECKS = 31
+EXPECTED_CHECKS = 35
 checks, failures = 0, []
 
 
@@ -213,8 +217,23 @@ m = mutant("MUT-WRITE-BACK-FIRST",
            '                {cited: "[" + stored.strip().strip("[]").upper() + "]"\n',
            "                {cited: stored\n")
 p = run(quoted(UPPER, NOT_GILL), [UPPER], [END_CHUNK], m)
-check("MUT-WRITE-BACK-FIRST: a mixed-case label during the checks lets a non-Gill quote through",
-      p.quote_failures == [] and not failed(p), p.quote_failures)
+check("MUT-WRITE-BACK-FIRST: since F22, a mixed-case label during the checks still has its non-Gill quote caught",
+      "quote_not_verbatim" in [f.get("reason") for f in p.quote_failures], p.quote_failures)
+
+# What the upper-casing still guards after F22: the trailing-prose cut (_LAST_SID_RE, upper case only).
+PROSE = " In short, the camps moved on."
+pp = run(quoted(UPPER) + PROSE, [UPPER], [END_CHUNK])
+check("TRAILING: closing prose after an upper-cased END label is cut",
+      "camps moved on" not in pp.answer and STORED in pp.answer, pp.answer)
+pm = run(quoted(UPPER) + PROSE, [UPPER], [END_CHUNK], m)
+check("MUT-WRITE-BACK-FIRST-PROSE: written back first, the closing prose would be kept",
+      "camps moved on" in pm.answer, pm.answer)
+ps = run(quoted(STORED) + PROSE, [STORED], [END_CHUNK])
+check("EXACT-STORED-PROSE: closing prose after the stored spelling is not cut (Does NOT solve)",
+      "camps moved on" in ps.answer, ps.answer)
+pn = run(quoted(STORED, NOT_GILL), [STORED], [END_CHUNK])
+check("EXACT-STORED-NOT-GILL: since F22, an invented quote under the stored spelling is caught",
+      "quote_not_verbatim" in [f.get("reason") for f in pn.quote_failures], pn.quote_failures)
 
 print("model repair calls stubbed: %d (no network call is made)" % len(llm_repair_calls))
 print("checks run: %d   failures: %d" % (checks, len(failures)))
