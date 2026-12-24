@@ -24,6 +24,15 @@ data:
   {{- if .Values.api.env.MINIO_HTTP_ENDPOINT }}
   MINIO_HTTP_ENDPOINT: {{ .Values.api.env.MINIO_HTTP_ENDPOINT | quote }}
   {{- end }}
+  {{- range $k := list "GYA_CHUNK_COLLECTION" "GYA_ENTITY_COLLECTION" }}
+  {{- if hasKey $.Values.api.env $k }}
+  {{- $v := index $.Values.api.env $k }}
+  {{- if not (and (kindIs "string" $v) (regexMatch "^[A-Z][A-Za-z0-9_]{0,99}$" $v)) }}
+  {{- fail (printf "api.env.%s must be a non-empty string matching ^[A-Z][A-Za-z0-9_]{0,99}$ (got %v)" $k $v) }}
+  {{- end }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+  {{- end }}
   
   # External Integrations (Non-Sensitive)
   {{- if .Values.api.env.APP_ENV }}
