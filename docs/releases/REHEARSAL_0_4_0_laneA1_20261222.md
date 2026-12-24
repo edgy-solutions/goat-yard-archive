@@ -545,6 +545,28 @@ Both merges were clean. 626301b changes align_verses.py, adds the F37-F40 tests,
 - Everything else is as at 25166d0 (the list at 4490863, plus 748e740 for whichever of #121 and the F25 PR merges second).
 - The three machine-only failures stay: they fail on this machine alone, as recorded at 4490863, the same on every run since.
 
+## Browser fix and F42, 2026-12-24 (every suite after each merge, offline)
+
+| Merge | What | Files |
+|---|---|---|
+| 9593a20 | browser fix, draft PR #132 (4288778, based on af8e6aa) | 7, frontend/ only |
+| dc6888b | F42, draft PR #133 (7e022cf, on #131): verses before a new book's first heading take the page before's book (vol.1 p794, LEVITICUS 27:32-34) | 2, pipeline/scripts/ only |
+
+Both merged clean.
+
+**Every suite on 9593a20 (run 18):** 156 lines, 145 at rc 0. All 41 browser files pass, including the 5 that failed in runs 16 and 17 and the new scan-label-offset.
+
+**Every suite on dc6888b (run 19):** 157 lines, 146 at rc 0. The one new line is F42, 50/0. Every other line has the same rc as run 18.
+
+**All suites pass on dc6888b**, with "pass" meaning what it has meant since 4490863. The 7 non-zero lines are the expected ones:
+- 4 helm renders without Secret names. These must be non-zero: they are correct refusals.
+- 3 tests that fail on this machine alone, as recorded at 4490863: test_audit_record 11/1, test_sitting_export (a missing local file) and test_endpoint_guard 1 failing.
+
+**What still clashes, as of dc6888b:**
+- #133 is on #131, which tops the stack #127-#131 on #126, on #123, on #101 (F6). They must merge in that order.
+- #132 (browser fix) is based on af8e6aa and touches only frontend/. Draft #100 (seo, base main) also edits ScanGallery.tsx (alt text, one line), away from the fix's lines; no trial merge has been run.
+- Everything else is as listed at 9498833 above.
+
 ## Does NOT show
 
 - That pipeline/reextract, pipeline/common and the F6 test passed on any tree before
