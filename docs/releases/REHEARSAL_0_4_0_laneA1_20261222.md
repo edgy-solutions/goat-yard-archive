@@ -168,6 +168,51 @@ Since ruling 20261222h, every suite is rerun after every merge, passing ones inc
 - **A fault in my run script, found at 2f046ad and fixed there.** The script ran backend/test_answer_path_faults.py without `env -i`. The file's environment allow-list refused (rc 2, no result), as designed. Every run since uses `env -i`.
 - **Lane B's browser check of the seven fix PRs**, at 1440x900 and at 390x844 with touch, offline, with the answer text and verse text mocked (Lane B, 2026-12-22 23:13). Six look as described at both widths. #53 is right offline only. Lane B saw nothing worse than the base, and no interaction between the fixes. The base faults Lane B saw are in release-0.4.0 too: on a phone the gallery does not scroll to the cited page (Lane B's #58 on main), and Sign In is clipped at 390 px (#48). Lane B's third base fault, a search that never sends when the sign-in script cannot load, is fixed on this stack by #28 (26e4d53, the four-second wait). Bare release-0.4.0 lacks that fix.
 
+## One branch with every 0.4.0 draft (ruling 20261224b item 3, offline)
+
+On 2026-12-24 the eight 0.4.0 draft heads the stack did not yet hold were merged, with merge commits:
+
+| PR | head | merge | result |
+|---|---|---|---|
+| #15 api pages two copies | ccb2871 | edfa5e5 | clean |
+| #28 release-0.4.0 takes release-0.3.5 (B4-first setting test) | 61ca47a | 9e0640b | conflict, R14 |
+| #29 Langfuse keyed hash | 3fcb443 | 278981d | clean |
+| #31 tunnel token Secret | 653d0c4 | d959914 | clean |
+| #32 Weaviate two namespaces | 52b6430 | d68c420 | clean |
+| #40 answer-path fault register (F20) | d55816c | 22ea55d | clean |
+| #80 F19 span gather | 753dc32 | 30f098a | clean |
+| #85 punkt_tab | d069a30 | ecc3e65 | clean |
+
+Every open draft whose base is release-0.4.0, or a branch stacked on it, is now in this tree: #4, #7, #9,
+#10, #15, #20, #28–#33, #35–#37, #40, #41, #52–#56, #80 and #85. #23 (rc2) is the 0.3.5 release and
+comes in through #28.
+
+**R14 (#28 + the stack), resolved here as the union.** charts/test_image_helper.py: the stack's `_render`
+passes the stored-Secret names, and #28's adds `extra_values` and `show_only`; the merge keeps both. Each
+side added 3 tests to a base of 33, so the file's count is 39. It is 39/39 on this tree. The fix belongs to
+whichever of #28 and the PR carrying the stored-Secret names merges second.
+
+**Every suite on ecc3e65** (run_all_040_r2.sh, which adds F20 and pipeline/scripts/test_sentence_splitter.py
+to the earlier run script):
+- helm lint ×3, 0 failed; the four renders (1238/168/1160/168 lines), each refused without the Secret names;
+- charts: 9 suites green (test_image_helper 39/39) and mutate_d007 10/10;
+- tools parity 38/38;
+- backend 22/22; evals 66/66, 35/35 and 10/10;
+- frontend answerFootnotes 8/8, highlightBoxes 10/10, viewerFocus 28/28, node --test 44 pass, tsc 0;
+- pipeline sentence splitter 15/15, 1 skipped (the real-data test needs a local punkt_tab.zip).
+
+**Fault files on ecc3e65:**
+- the register: rc 1, 10 of 12 fail, as before;
+- `_bc`: F9, F10 and F11 fail, as before (they have no fix PR);
+- the page file: F1, F3 ×3 and F5 fail, as before; BC page 16/16;
+- `_bx`: **F19-a and F19-b now pass**, with all 7 preconditions passing. That is #80's fix;
+- `_f20`: rc 1. Its 3 preconditions pass and F20 fails: a reference with its number glued to the book
+  ("2Cor.") finds no verse. F20 has no fix PR yet.
+
+**What still clashes:** nothing in the merge. R14 is resolved here and must be carried by whichever PR
+merges second; R2–R7 stand as recorded above. The open faults are F9, F10, F11, F20 and the page file's
+F1, F3 and F5. Each is a fault with no fix in any draft, not a clash between drafts.
+
 ## Does NOT show
 
 - Anything about the cluster. The rehearsal is a render. Whether the stored
