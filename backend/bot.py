@@ -1374,11 +1374,21 @@ class GroundedGillBot(dspy.Module):
         # the checks, the label is WRITTEN BACK in its stored spelling in the answer
         # text, the citation list and the quote records, because the page links a
         # label to its evidence by exact equality. A key two stored labels share is
-        # not guessed between; it stays missing. Rules 1 and 2 are unchanged, so every
-        # answer they passed is passed exactly as before.
+        # not guessed between; it stays missing. Rule 1 is unchanged.
+        #
+        # 2, rewritten (F4). Rule 2 accepted a zero-padded label such as NUMBERS_10_05_S1
+        # but left it as written, so the quote checks, which look a label up by exact
+        # spelling, reported "cited_sid_not_in_context": a correct verbatim quote showed
+        # as unverified and its marker linked to nothing. Now a label rule 2 accepts is
+        # rewritten, exactly as rule 3's are, when exactly ONE stored label has the same
+        # padding-free key (case kept). If two stored labels share that key, nothing is
+        # guessed: the label is accepted but left as written, as before.
         stored_by_case_key = {}
+        stored_by_pad_key = {}
         for v in valid_citations:
             stored_by_case_key.setdefault(normalize_id_for_cmp(v).upper(), []).append(v)
+            stored_by_pad_key.setdefault(normalize_id_for_cmp(v), []).append(v)
+        # cited spelling -> stored spelling, for rules 2 and 3 alike
         case_rewrites = {}
 
         for cit in citations_list:
@@ -1387,8 +1397,11 @@ class GroundedGillBot(dspy.Module):
             if clean_cit in valid_citations:
                 continue
             
-            # 2. Normalized Match (Zero-padding tolerance)
+            # 2. Normalized Match (Zero-padding tolerance), rewritten to the one stored label
             if normalize_id_for_cmp(clean_cit) in valid_norm:
+                pad_matches = stored_by_pad_key.get(normalize_id_for_cmp(clean_cit), [])
+                if len(pad_matches) == 1:
+                    case_rewrites[clean_cit] = pad_matches[0]
                 continue
                 
             # 3. Case-insensitive match to exactly one stored label
