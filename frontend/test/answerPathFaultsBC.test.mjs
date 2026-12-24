@@ -15,7 +15,7 @@
 // made in the component's split code instead is not seen (cold review BF-6).
 // F16 judges a COPY of the component's split, not a render: what Markdown then shows for an unpaired `*` is
 // not run here (no npm packages offline). The component's whole render region (from `export const
-// TextWithVerses` to the end of `parts.map`) is pinned by its sha256, so ANY change there, a fix included,
+// TextWithVerses` to the end of the `if (renderMarkdown)` block) is pinned by its sha256, so ANY change there, a fix included,
 // turns the first F16 precondition red ("cannot judge"). F16 therefore never turns green on its own: whoever
 // fixes F16 updates the copy and the pinned digest in the same commit, and the reviewer judges the copy
 // (cold review BI-2). F16 assumes renderMarkdown={true}; every call site passes it today (BI-6, not tested).
@@ -106,38 +106,47 @@ const footLine = src.match(/^const FOOTNOTE_REF_REGEX = \/(.+)\/g;/m);
 const footRe = footLine ? new RegExp(footLine[1], 'g') : null;
 const combined = re && footRe ? new RegExp(`(${re.source})|(${footRe.source})`, 'g') : null;
 
-// sha256 of TextWithVerses.tsx lines 144-293 (LF, no final newline) at the commit the copy below was made from.
-const RENDER_REGION_SHA256 = '565f10ab3eb0119163d2d960c783602d0507c65ec40ed29de83b0cbd73b66820';
+// sha256 of TextWithVerses.tsx, from the `export const TextWithVerses` line to the `    }` that closes the
+// `if (renderMarkdown) {` block (the first line that is exactly four spaces and `}` after that `if`), lines 240-302
+// at the merge of #83 (LF, no final newline); the test below prints the line numbers it finds.
+const RENDER_REGION_SHA256 = '0d43891a618f3bd9a192f570bec523ae6756efbbce304984989408536f480da1';
 
-// COPY of TextWithVerses.tsx markdown path (lines 156-158, 207-258), after the F16 fix: split by
-// COMBINED, drop undefined and ''; each reference and footnote mark becomes a placeholder link whose mark the text
-// does not hold; the space a reference begins with stays in the text; a `!` just before a placeholder, unless
-// escaped by an odd number of backslashes, is written `&#33;`, and a lone backslash there `&#92;`; the whole
-// text is ONE ReactMarkdown source, trimmed. Returns that source as the one piece (none if it is empty): what ReactMarkdown gets. The `code`
-// renderer (reference put back inside code) is not copied here; the render diff in the F16 PR covers it.
+// COPY of TextWithVerses.tsx markdown path (the `if (renderMarkdown)` block, lines 254-302), as merged: the text is
+// trimmed; each match of COMBINED (reference or footnote mark) becomes a link in ONE Markdown source `marked`:
+// `[<ref>](#gill-verse:<encodeURIComponent(match)>)`, or `[\[N\]](#gill-footnote:N)`. The space a reference begins
+// with (`lead`) stays outside the link. When there is no such space, the text just before the link is read from its
+// end: a `!` (with an even number of backslashes before it) is written `&#33;`, and with no `!` an odd number of
+// backslashes makes the last one `&#92;`. Returns [marked] (none if the trimmed text is empty), what ReactMarkdown
+// gets. The `code` renderer (restoreInCode: a reference put back inside code) is not copied here.
+const ENTITY_BANG = '&#33;';
+const ENTITY_SLASH = '&#92;';
 function markdownPieces(text) {
     if (!combined) return [];
-    const parts = text.split(combined).filter((part) => part !== undefined && part !== '');
-    let mark = 'twv-token-';
-    while (text.includes(mark)) mark = 'x' + mark;
-    let source = '';
-    let n = 0;
-    for (const part of parts) {
-        const token = new RegExp(`^${re.source}$`).test(part) || /^\[\^\d+\]$/.test(part);
-        if (!token) {
-            source += part;
-            continue;
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+    let marked = '';
+    let last = 0;
+    for (const m of trimmed.matchAll(combined)) {
+        const match = m[0];
+        const lead = match.match(/^\s*/)?.[0] || '';
+        const start = m.index ?? 0;
+        let gap = trimmed.slice(last, start);
+        last = start + match.length;
+        if (!lead) {
+            const bang = gap.endsWith('!');
+            let slashes = 0;
+            for (let i = gap.length - (bang ? 2 : 1); i >= 0 && gap[i] === '\\'; i--) slashes++;
+            if (bang && slashes % 2 === 0) gap = gap.slice(0, -1) + ENTITY_BANG;
+            else if (!bang && slashes % 2 === 1) gap = gap.slice(0, -1) + ENTITY_SLASH;
         }
-        const lead = part.match(/^\s*/)?.[0] || '';
-        source += lead;
-        const bang = source.match(/(\\*)!$/);
-        const slashes = source.match(/\\+$/);
-        if (bang && bang[1].length % 2 === 0) source = source.slice(0, -1) + '&#33;';
-        else if (slashes && slashes[0].length % 2 === 1) source = source.slice(0, -1) + '&#92;';
-        source += `[ref](#${mark}${n++})`;
+        marked += gap + lead;
+        const fn = match.match(/^\[\^(\d+)\]$/);
+        marked += fn
+            ? `[\\[${fn[1]}\\]](#gill-footnote:${fn[1]})`
+            : `[${match.slice(lead.length)}](#gill-verse:${encodeURIComponent(match)})`;
     }
-    const trimmed = source.trim();
-    return trimmed ? [trimmed] : [];
+    marked += trimmed.slice(last);
+    return [marked];
 }
 
 test('PRECONDITION the component still splits with the COMBINED regex this file copies', () => {
@@ -145,15 +154,25 @@ test('PRECONDITION the component still splits with the COMBINED regex this file 
     assert.ok(combined instanceof RegExp);
     const a = "const COMBINED_REGEX = new RegExp(`(${GILL_REF_REGEX.source})|(${FOOTNOTE_REF_REGEX.source})`, 'g');";
     const b = "text.split(COMBINED_REGEX).filter(part => part !== undefined && part !== '')";
+    // The markdown path no longer splits: it walks the matches. This line is the one the copy follows.
+    const c = 'for (const m of trimmed.matchAll(COMBINED_REGEX)) {';
     assert.ok(src.includes(a), 'COMBINED_REGEX line changed: this file cannot judge');
     assert.ok(src.includes(b), 'split/filter line changed: this file cannot judge');
+    assert.ok(src.includes(c), 'matchAll(COMBINED_REGEX) line changed: this file cannot judge');
+    // The copy hardcodes these four values; the component defines them OUTSIDE the pinned region, so pin each line.
+    const srcLines = src.split('\n').map((l) => l.replace(/\r$/, '').trim());
+    for (const def of ["const ENTITY_BANG = '&#33;';", "const ENTITY_SLASH = '&#92;';", "const VERSE_HREF = '#gill-verse:';", "const FOOTNOTE_HREF = '#gill-footnote:';"]) {
+        assert.ok(srcLines.includes(def), def + ' changed or moved: the copy hardcodes it; this file cannot judge');
+    }
     // The render region, byte for byte as copied: a render-time fix (cold review BI-2, mutant M2) changes it.
     const lines = src.split('\n').map((l) => l.replace(/\r$/, ''));
     const start = lines.findIndex((l) => l.startsWith('export const TextWithVerses: React.FC<TextWithVersesProps> = '));
     assert.ok(start >= 0, 'TextWithVerses declaration line not found: this file cannot judge');
+    const ifLine = lines.findIndex((l, i) => i > start && l === '    if (renderMarkdown) {');
+    assert.ok(ifLine > start, 'if (renderMarkdown) line not found: this file cannot judge');
     let end = -1;
-    for (let i = start + 1; i < lines.length; i++) if (lines[i] === '            })}') { end = i; break; }
-    assert.ok(end > start, 'end of parts.map not found: this file cannot judge');
+    for (let i = ifLine + 1; i < lines.length; i++) if (lines[i] === '    }') { end = i; break; }
+    assert.ok(end > ifLine, 'end of the renderMarkdown block not found: this file cannot judge');
     const digest = createHash('sha256').update(lines.slice(start, end + 1).join('\n')).digest('hex');
     assert.equal(
         digest,
@@ -167,27 +186,30 @@ test('PRECONDITION control: text with no reference is one piece, pairing kept', 
     assert.deepEqual(markdownPieces('*as in the text*'), ['*as in the text*']);
 });
 
-test('PRECONDITION control: a reference inside text really becomes a placeholder, not Markdown text', () => {
-    const pieces = markdownPieces('*as in Matt. v. 3 and elsewhere*');
-    assert.deepEqual(pieces, ['*as in [ref](#twv-token-0) and elsewhere*']);
-    assert.deepEqual(markdownPieces('- Matt. v. 3 first'), ['- [ref](#twv-token-0) first']);
-    assert.deepEqual(markdownPieces('floor!Isa. xxi. 10. This'), ['floor&#33;[ref](#twv-token-0) This']);
-    assert.deepEqual(markdownPieces('floor![^2] This'), ['floor&#33;[ref](#twv-token-0) This']);
-    assert.deepEqual(markdownPieces('floor\\![^2] This'), ['floor\\![ref](#twv-token-0) This']);
-    assert.deepEqual(markdownPieces('floor\\\\![^2] This'), ['floor\\\\&#33;[ref](#twv-token-0) This']);
-    assert.deepEqual(markdownPieces('[x](#twv-token-0) [^2]'), ['[x](#twv-token-0) [ref](#xtwv-token-0)']);
-    assert.deepEqual(markdownPieces('back\\[^2] end'), ['back&#92;[ref](#twv-token-0) end']);
-    assert.deepEqual(markdownPieces('two\\\\[^2] end'), ['two\\\\[ref](#twv-token-0) end']);
+test('PRECONDITION control: a reference inside text really becomes a link, not Markdown text', () => {
+    const V = '[Matt. v. 3](#gill-verse:%20Matt.%20v.%203)'; // the space before the reference is in the address, not the words
+    const V0 = '[Matt. v. 3](#gill-verse:Matt.%20v.%203)'; // no space before it
+    const F = '[\\[2\\]](#gill-footnote:2)';
+    assert.deepEqual(markdownPieces('*as in Matt. v. 3 and elsewhere*'), [`*as in ${V} and elsewhere*`]);
+    assert.deepEqual(markdownPieces('- Matt. v. 3 first'), [`- ${V} first`]);
+    assert.deepEqual(markdownPieces('floor!Matt. v. 3 This'), [`floor&#33;${V0} This`]);
+    assert.deepEqual(markdownPieces('floor![^2] This'), [`floor&#33;${F} This`]);
+    assert.deepEqual(markdownPieces('floor\\![^2] This'), [`floor\\!${F} This`]);
+    assert.deepEqual(markdownPieces('floor\\\\![^2] This'), [`floor\\\\&#33;${F} This`]);
+    assert.deepEqual(markdownPieces('back\\[^2] end'), [`back&#92;${F} end`]);
+    assert.deepEqual(markdownPieces('two\\\\[^2] end'), [`two\\\\${F} end`]);
 });
 
-// F16. An italic run that holds a reference or a footnote mark is cut into plain parts, each with one
-// unpaired `*`, and each part goes to its own ReactMarkdown after trim().
-// Visitor sees: bare asterisks around the reference, and the words no longer in italics.
+// F16. An italic run that holds a reference or a footnote mark was cut into plain parts, each with one
+// unpaired `*`, and each part went to its own ReactMarkdown after trim(). The merged component writes the whole
+// text as ONE Markdown source with each reference or footnote mark as a link, so the `*` stay paired.
+// Visitor sees (while open): bare asterisks around the reference, and the words no longer in italics.
 test('F16 an italic run holding a reference or a footnote mark keeps its asterisks paired', () => {
     const inputs = [
         '*as in Matt. v. 3 and elsewhere*',
         'see *Isa. liii. 5* there',
         '*his words[^3] here*',
+        '**bold as in Matt. v. 3 there**',
     ];
     const problems = [];
     for (const input of inputs) {
@@ -257,10 +279,26 @@ test('PRECONDITION getOriginalDims was found and built, and answers for volumes 
 });
 
 test('PRECONDITION both viewers still prefer the fixed size', () => {
-    const line = 'const sourceW = (originalDims ? originalDims.w : img.naturalWidth) || 2500;';
-    const msg = "the viewers' source-size line changed: this file cannot judge F17; judge it by hand";
-    assert.ok(viewerSrc.includes(line), 'ScanViewer.tsx: ' + msg);
-    assert.ok(gallerySrc.includes(line), 'ScanGallery.tsx: ' + msg);
+    // What changed (merge of #77, "highlight boxes are scaled by each page's own width"): ScanViewer.tsx still has the
+    // fixed-size line below. ScanGallery.tsx no longer does: it takes sourceH from originalDims.h (or the image's
+    // height) and sourceW from the image's own aspect ratio, falling back to originalDims.w only if the image has no
+    // size. F17's verdict logic (getOriginalDims against the measured page sizes) is unchanged; this precondition
+    // pins each viewer's actual lines so a further change turns it red ("cannot judge") instead of passing unseen.
+    const viewerLine = 'const sourceW = (originalDims ? originalDims.w : img.naturalWidth) || 2500;';
+    const galleryLines = [
+        'const sourceH = (originalDims ? originalDims.h : img.naturalHeight) || 3800;',
+        'const sourceW = (img.naturalWidth && img.naturalHeight)',
+        '? img.naturalWidth * sourceH / img.naturalHeight',
+        ': ((originalDims ? originalDims.w : 0) || 2500);',
+    ];
+    const msg = "the viewers' source-size lines changed: this file cannot judge F17; judge it by hand";
+    assert.ok(viewerSrc.includes(viewerLine), 'ScanViewer.tsx: ' + msg);
+    const galleryTrimmed = gallerySrc.split('\n').map((l) => l.trim());
+    const at = galleryTrimmed.indexOf(galleryLines[0]);
+    assert.ok(
+        at >= 0 && galleryLines.every((l, i) => galleryTrimmed[at + i] === l),
+        'ScanGallery.tsx: ' + msg,
+    );
 });
 
 // F17. App.tsx getOriginalDims gives a fixed scan size and the viewers scale the highlight box by it in
@@ -297,7 +335,9 @@ test("F17 highlight boxes are scaled by each volume's real page size", () => {
 // Visitor sees: the viewer stays at the top of the leaves; the cited lines are never scrolled into view.
 // F18 expects ONE shape of fix (cold review BK): an `onError={...}` attribute on the leaf <img> whose expression is
 // `handleLoad` or calls `handleLoad(` or `onLoaded(`; a precondition pins that handleLoad calls onLoaded. A handler that
-// calls them only on some path still passes: judge a green F18 with a reading of the handler. A fix made in
+// calls them only on some path still passes: judge a green F18 with a reading of the handler. A named handler
+// (`onError={handleError}`) is followed one level: its `const handleError = (...) => {` body in the ScanPage span is
+// what settles() judges; a name with no definition there does not settle. A fix made in
 // pagesBlockingScroll or in the scroll effect instead turns precondition 14 red ("cannot judge"), and a handler passed
 // through a spread (`{...props}`) leaves F18 red: both are judged by hand (BK-2).
 let pagesBlockingScroll = null;
@@ -340,7 +380,23 @@ function onErrorExpr(el) {
     const end = braceEnd(el, from);
     return end < 0 ? null : el.slice(from, end).trim();
 }
-const settles = (expr) => expr === 'handleLoad' || /\b(handleLoad|onLoaded)\s*(\?\.)?\s*\(/.test(expr);
+const stripComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+const settlesText = (expr) => expr === "handleLoad" || /\b(handleLoad|onLoaded)\s*(\?\.)?\s*\(/.test(stripComments(expr));
+// The body of `const <name> = (...) => {` inside the ScanPage span, or null if there is no such definition.
+function handlerBody(name) {
+    const m = scanPageSpan.match(new RegExp(`\\bconst ${name} = \\([^)]*\\) => \\{`));
+    if (!m) return null;
+    const from = m.index + m[0].length;
+    const end = braceEnd(scanPageSpan, from);
+    return end < 0 ? null : stripComments(scanPageSpan.slice(from, end));
+}
+const settles = (expr) => {
+    if (/^[A-Za-z_$][\w$]*$/.test(expr) && expr !== 'handleLoad') {
+        const body = handlerBody(expr);
+        return body !== null && settlesText(body);
+    }
+    return settlesText(expr);
+};
 
 test('PRECONDITION F18: pagesBlockingScroll is the real gate and waits on an unloaded leaf before the cited page', () => {
     assert.ok(!f18ImportError, 'viewerFocus.ts could not be imported: this file cannot judge F18: ' + f18ImportError);
@@ -357,7 +413,8 @@ test('PRECONDITION F18: ScanPage has exactly one <img> and it has onLoad', () =>
     assert.equal(scanPageImgs.length, 1, `ScanPage span holds ${scanPageImgs.length} <img> elements, expected 1: this file cannot judge F18`);
     assert.ok(scanPageImgText, 'the end of the ScanPage <img> element was not found: this file cannot judge F18');
     assert.ok(/\sonLoad=\{handleLoad\}/.test(scanPageImgText), 'the ScanPage <img> no longer has onLoad={handleLoad}: this file cannot judge F18');
-    assert.ok(scanPageSpan.includes('if (onLoaded) onLoaded();'), 'handleLoad no longer calls onLoaded: this file cannot judge F18');
+    const loadBody = handlerBody('handleLoad');
+    assert.ok(loadBody !== null && loadBody.includes('if (onLoaded) onLoaded();'), 'handleLoad no longer calls onLoaded in its own body: this file cannot judge F18');
 });
 
 test('F18 a leaf whose scan fails to load does not stop the scroll to the citation', () => {
