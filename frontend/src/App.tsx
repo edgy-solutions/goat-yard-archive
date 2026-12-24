@@ -32,6 +32,7 @@ import { pageLabel, viewerBadgeLabel, type PageMappings } from './printedPages';
 import { captionTarget } from './viewerFocus';
 import { columnWideBoxes } from './highlightBoxes';
 import { expandSentenceIdRange } from './citationRange';
+import { shownCitation } from './sentenceCitation';
 
 interface Rect { x: number; y: number; w: number; h: number; }
 
@@ -59,7 +60,16 @@ interface EvidenceItem {
     score: number;
     footnotes?: string[];
     entities?: string[];
-    sentence_data?: { sentence_id: string; text: string }[];
+    // page, citation, printed_page and printed_page_basis (F45) are the sentence's
+    // own, present only on data ingested after F45; see sentenceCitation.ts.
+    sentence_data?: {
+        sentence_id: string;
+        text: string;
+        page?: number;
+        citation?: string;
+        printed_page?: number | null;
+        printed_page_basis?: string | null;
+    }[];
     lemma?: string;
 }
 
@@ -635,6 +645,12 @@ function App() {
         () => galleryPages.filter(p => p.boxes.length > 0).map(p => p.page),
         [galleryPages]);
 
+    // F45: the page and citation the visitor sees for the active evidence -- the focused
+    // sentence's own when the gallery holds its page, else the chunk's.
+    const shown = activeEvidence
+        ? shownCitation(activeEvidence, focusedSentenceId, galleryPages.map(p => p.page))
+        : null;
+
     // Stable handler for visibility changes
     // useCallback ensures this function reference doesn't change unless dependencies do
     const handleVisiblePageChange = useCallback((p: number) => {
@@ -903,8 +919,8 @@ function App() {
                                                                                         onClick={(e) => handleCitationClick(match, id, e)}
                                                                                         className={`font-bold cursor-pointer px-2 py-1 rounded-md text-[10px] transition-all font-ui tracking-wide no-underline ${pillClass}`}
                                                                                         title={isUnverified
-                                                                                            ? `Unverified — Gill quote could not be confirmed against ${citationLabel(match.verse_ref, match.citation)}`
-                                                                                            : `View Source: ${citationLabel(match.verse_ref, match.citation)}`
+                                                                                            ? `Unverified — Gill quote could not be confirmed against ${citationLabel(match.verse_ref, shownCitation(match, id).citation)}`
+                                                                                            : `View Source: ${citationLabel(match.verse_ref, shownCitation(match, id).citation)}`
                                                                                         }
                                                                                     >
                                                                                         {isUnverified && <span className="mr-1" aria-hidden="true">⚠️</span>}
@@ -1024,9 +1040,9 @@ function App() {
                                 <h3 className="text-xs font-bold uppercase text-[#81645A] tracking-widest font-ui flex items-center gap-2">
                                     <span className="w-1.5 h-1.5 bg-[#8D6E63] rounded-full"></span>
                                     Primary Source Evidence
-                                    {activeEvidence.citation && (
+                                    {shown?.citation && (
                                         <span className="text-[#866C63] font-normal normal-case tracking-normal ml-1 hidden sm:inline">
-                                            {activeEvidence.citation}
+                                            {shown.citation}
                                         </span>
                                     )}
                                 </h3>
@@ -1146,7 +1162,7 @@ function App() {
                         defaultImage={defaultImage}
                         originalDims={originalDims}
                         onVisiblePageChange={handleVisiblePageChange}
-                        citedPage={activeEvidence ? activeEvidence.page : null}
+                        citedPage={shown ? shown.page : null}
                     />
 
                     {/* Minimalist Overlay Label (Splash Only) */}
@@ -1167,7 +1183,7 @@ function App() {
                             <div className="text-sm font-ui tracking-wide uppercase bg-[#1A1410]/80 px-3 py-1 rounded-full backdrop-blur-sm border border-[#8D6E63]/30 shadow-sm text-white/90">
                                 {viewerBadgeLabel(
                                     activeEvidence.vol,
-                                    captionTarget(activeEvidence.page, highlightPages, visiblePage),
+                                    captionTarget(shown ? shown.page : activeEvidence.page, highlightPages, visiblePage),
                                     response?.page_mappings)}
                             </div>
                         </div>

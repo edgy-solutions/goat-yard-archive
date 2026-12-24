@@ -29,6 +29,7 @@ EMBED_CONNECT_TIMEOUT_S = float(os.getenv("LITELLM_EMBED_CONNECT_TIMEOUT_S", "3"
 EMBED_READ_TIMEOUT_S = float(os.getenv("LITELLM_EMBED_READ_TIMEOUT_S", "40"))
 from .collection_names import (
     CHUNK_ENV, ENTITY_ENV, CollectionSettingError, collection_names)
+from .sentence_citation import add_sentence_citations
 
 class GillSearchEngine:
     def __init__(self):
@@ -392,6 +393,7 @@ class GillSearchEngine:
                     s_data = json.loads(obj.properties["sentence_data"])
                 except:
                     pass
+            s_data = add_sentence_citations(s_data, vol_val)  # F45
 
             results.append({
                 "chunk_id": str(obj.uuid),
