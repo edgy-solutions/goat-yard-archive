@@ -160,7 +160,7 @@ def normalize_reference(ref: str) -> list[str]:
     
     # 5. Normalize whitespace
     clean = re.sub(r'\s+', ' ', clean).strip()
-    
+
     parts = clean.split()
     if len(parts) < 2: return [ref]
     
@@ -173,7 +173,16 @@ def normalize_reference(ref: str) -> list[str]:
     
     # Reassemble book key
     book_key = " ".join(book_parts).lower()
-    
+
+    # A number glued to the book ("2Sam") gives the key "2sam", but BOOK_MAP
+    # has only spaced keys ("2 sam"). Use the spaced key only when the glued
+    # one is unknown and the spaced one is known, so codes such as "1SA" and
+    # "1co" give what they gave before.
+    if book_key not in BOOK_MAP:
+        glued = re.fullmatch(r'([1-3])([a-z].*)', book_key)
+        if glued and glued.group(1) + " " + glued.group(2) in BOOK_MAP:
+            book_key = glued.group(1) + " " + glued.group(2)
+
     # Normalize Book
     book_norm = BOOK_MAP.get(book_key, book_key.upper())
     
