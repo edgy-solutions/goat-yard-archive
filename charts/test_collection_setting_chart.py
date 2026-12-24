@@ -11,6 +11,10 @@ full render holds a Secret and is never written anywhere. The HEAD comparison
 copies the chart folder to a temp directory and puts HEAD's configmap.yaml in
 the copy. If helm is absent, or the chart's dependencies have not been fetched,
 this exits UNRUN (status 2): a check that cannot run has not passed.
+
+HEAD is read from the checkout this file sits in. A run on a copy with no .git
+(git archive) names the checkout in GYA_CHART_HEAD_GIT; the copy must then be
+that checkout's HEAD, or the comparison is against the wrong tree.
 """
 from __future__ import annotations
 
@@ -31,9 +35,17 @@ ENTITY = "GYA_ENTITY_COLLECTION"
 
 _head_chart = []  # one temp copy of the chart carrying HEAD's template
 
+# The install line names the stored credential Secrets: from #7 on, the chart
+# refuses to render without them. Stand-in names, as in
+# test_weaviate_copies_chart.py; a chart before #7 never reads them. Every
+# render here carries them, so a refused render is refused for the value under
+# test and not for a missing Secret name.
+STORED_SECRET_ARGS = ["--set", "minio.existingSecret=test-only-minio-root",
+                      "--set", "postgres.auth.existingSecret=test-only-postgres"]
+
 
 def _helm(chart, values, sets):
-    cmd = ["helm", "template", "rel", chart]
+    cmd = ["helm", "template", "rel", chart] + STORED_SECRET_ARGS
     for v in values:
         cmd += ["-f", os.path.join(chart, v)]
     for s in sets:
@@ -56,7 +68,8 @@ def _head_copy():
         tmp = tempfile.mkdtemp(prefix="gya_chart_head_")
         copy = os.path.join(tmp, "goat-yard-archive")
         shutil.copytree(_CHART, copy)
-        head = subprocess.run(["git", "show", "HEAD:" + _CM_REL], cwd=_HERE,
+        repo = os.environ.get("GYA_CHART_HEAD_GIT") or _HERE
+        head = subprocess.run(["git", "show", "HEAD:" + _CM_REL], cwd=repo,
                               capture_output=True)
         assert head.returncode == 0 and head.stdout, head.stderr
         with open(os.path.join(copy, "templates", "configmap.yaml"), "wb") as f:
@@ -111,7 +124,7 @@ def test_setting_the_keys_changes_nothing_else_in_the_configmap():
 
 def _render_fails(sets):
     cmd = ["helm", "template", "rel", _CHART, "-f",
-           os.path.join(_CHART, "values-frontend.yaml")]
+           os.path.join(_CHART, "values-frontend.yaml")] + STORED_SECRET_ARGS
     for s in sets:
         cmd += ["--set-string", s]
     p = subprocess.run(cmd, capture_output=True, text=True)
@@ -131,9 +144,11 @@ def test_non_string_value_fails_the_render():
     for key in (CHUNK, ENTITY):
         cmd = ["helm", "template", "rel", _CHART, "-f",
                os.path.join(_CHART, "values-frontend.yaml"),
-               "--set", "api.env.%s=5" % key]
+               "--set", "api.env.%s=5" % key] + STORED_SECRET_ARGS
         p = subprocess.run(cmd, capture_output=True, text=True)
         assert p.returncode != 0, "numeric value accepted for %s" % key
+        # The refusal must be this value's, not some other render failure.
+        assert "api.env.%s" % key in p.stderr, p.stderr
 
 
 if __name__ == "__main__":
