@@ -126,16 +126,55 @@ def main(workdir):
     pre("F9 valid token reaches the probe as user_probe", st == 200 and got == ["user_probe"], (st, got))
     st, got = call(None)
     pre("F9 no header reaches the probe as anonymous", st == 200 and got == [None], (st, got))
-    # F9 passes only when both failing tokens are refused with a 4xx before the route runs. Served as anonymous
-    # (today) fails; served as the signed-in user fails too (an expired or forged token honoured is not a fix,
-    # cold review BF-1); a crash raises in the test client and exits 2.
-    refused = []
-    for label, tok in (("expired", token(-3600)), ("bad signature", token(300, other_pem))):
+    # F9 (decision F9 option A, 20261224, taken without Chris under ruling 24c; refusal still accepted).
+    # F9 passes when, for EACH failing token (expired, bad signature), EITHER it is refused with a 4xx before
+    # the route runs (kept: a later decision may choose refusal), OR it is served as anonymous (got == [None])
+    # AND one WARNING on "gya.sign_in" names the reason AND backend.sign_in_status's count for that reason
+    # rose by exactly 1: served as anonymous is no longer silent. Served as the signed-in user always fails
+    # (an expired or forged token honoured is not a fix, cold review BF-1); a crash raises in the test client
+    # and exits 2. If backend.sign_in_status cannot be imported, that is a FAIL with the reason, never a crash.
+    import logging
+
+    class _Warn(logging.Handler):
+        def __init__(self):
+            super().__init__(level=logging.WARNING)
+            self.msgs = []
+
+        def emit(self, record):
+            self.msgs.append(record.getMessage())
+
+    def _counts():
+        try:
+            from backend import sign_in_status
+            return dict(sign_in_status.status.body()["not_honoured"]), None
+        except Exception as exc:
+            return None, "%s: %s" % (type(exc).__name__, exc)
+
+    sign_in_log = logging.getLogger("gya.sign_in")
+    warn_h = _Warn()
+    sign_in_log.addHandler(warn_h)
+    problems = []
+    for label, word, tok in (("expired", "expired", token(-3600)),
+                             ("bad signature", "invalid", token(300, other_pem))):
+        del warn_h.msgs[:]
+        before, err = _counts()
         st, got = call(tok)
-        if not (got == [] and 400 <= st < 500):
-            refused.append("%s: status %s, recorded user_id %s" % (label, st, got))
-    check("F9 a token that fails verification is refused, not served as anonymous", not refused,
-          "; ".join(refused))
+        after, err2 = _counts()
+        if 400 <= st < 500 and got == []:
+            continue  # refused before the route ran
+        if got != [None]:
+            problems.append("%s: status %s, recorded user_id %s (neither refused nor anonymous)" % (label, st, got))
+        elif before is None or after is None:
+            problems.append("%s: served as anonymous, and backend.sign_in_status cannot be used (%s)" % (label, err or err2))
+        else:
+            named = [m for m in warn_h.msgs if "(%s)" % word in m or "(%s:" % word in m]
+            if len(named) != 1:
+                problems.append("%s: served as anonymous with %d WARNING(s) on gya.sign_in naming (%s)" % (label, len(named), word))
+            elif after[word] - before[word] != 1:
+                problems.append("%s: served as anonymous; count %s rose by %d, not 1" % (label, word, after[word] - before[word]))
+    sign_in_log.removeHandler(warn_h)
+    check("F9 a token that fails verification is refused, or served as anonymous and never silently",
+          not problems, "; ".join(problems))
 
     # F10 (sign-in speed). main.py builds a new PyJWKClient per request, so its key cache is discarded.
     # Visitor sees: every signed-in search waits on a fetch to the sign-in provider, and the call blocks the

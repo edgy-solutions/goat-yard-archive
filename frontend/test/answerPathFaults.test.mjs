@@ -441,3 +441,23 @@ test('F3: a failed answer, or a reference the page does not serve, does not wear
     }
     if (BADGE_SHAPE === 'F3') t.diagnostic('fixed on this tree by F3 (#98, 34c5d5b): the badge reads answer_unavailable and unsupported_query');
 });
+
+// F8 (page half)
+// VISITOR SEES: a visitor who IS signed in and reaches the signed-in daily limit reads the anonymous sentence:
+//   "...exhausted your daily allowance of ten inquiries per day ... join our number by signing in ...".
+//   The number is not theirs and they are already signed in.
+// Source: App.tsx shows SEARCH_ERROR_SENTENCE.rate_limit (visibleText.ts) for every 429; main.py's
+// custom_rate_limit_handler returns one text for both limits (RATE_LIMIT with anon_limit_key, AUTH_RATE_LIMIT).
+// Written to pass on ANY honest fix: it needs only that visibleText.ts exports rateLimitSentence and that
+// rateLimitSentence('signed_in') carries neither the anonymous number nor the sign-in ask.
+// Backend half: backend/test_answer_path_faults.py F8 (it runs the registered handler).
+test('F8: the page has one rate-limit sentence for signed-in and anonymous visitors', async () => {
+    const VT = await import('../src/visibleText.ts');
+    assert.equal(typeof VT.rateLimitSentence, 'function',
+        'F8: the page has one rate-limit sentence for signed-in and anonymous visitors');
+    const s = VT.rateLimitSentence('signed_in');
+    assert.equal(typeof s, 'string');
+    assert.ok(s.length > 20, `the signed-in sentence is empty or too short: ${JSON.stringify(s)}`);
+    assert.ok(!/ten inquiries/i.test(s), `a signed-in visitor reads the anonymous number: ${JSON.stringify(s)}`);
+    assert.ok(!/sign(ing)? in/i.test(s), `a signed-in visitor is asked to sign in: ${JSON.stringify(s)}`);
+});
