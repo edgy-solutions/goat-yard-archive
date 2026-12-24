@@ -139,11 +139,12 @@ def _battery():
 # the closed set itself
 # --------------------------------------------------------------------------
 
-def test_user_texts_is_a_closed_set_of_two():
+def test_user_texts_is_a_closed_set_of_three():
     assert isinstance(af.USER_TEXTS, frozenset), type(af.USER_TEXTS)
-    assert len(af.USER_TEXTS) == 2, af.USER_TEXTS
+    assert len(af.USER_TEXTS) == 3, af.USER_TEXTS
     assert af.TEXT_ASSERTION in af.USER_TEXTS
     assert af.TEXT_GENERATION in af.USER_TEXTS
+    assert af.TEXT_TIMEOUT in af.USER_TEXTS
 
 
 def test_user_texts_have_no_interpolation_site():
@@ -330,7 +331,11 @@ def test_eval_harness_signatures_still_catch_both_sentences():
     assert m, "D006_SIGNATURES not found in evals/accept_0_3_3.py"
     sigs = re.findall(r'"([^"]+)"', m.group(1))
     assert sigs, m.group(1)
-    for t in af.USER_TEXTS:
+    # TEXT_TIMEOUT (F5, read-through 18) is left out: it is not a D-006 sentence,
+    # no deployment before this fix emitted it as an answer-failure string that
+    # the denylist must catch, and the harness reads answer_unavailable first
+    # (test_eval_harness_prefers_the_declared_field), which a timeout now sets.
+    for t in af.USER_TEXTS - {af.TEXT_TIMEOUT}:
         assert any(s in t for s in sigs), (
             "no signature in evals/accept_0_3_3.py matches %r -- the harness "
             "would score this sentence as an answer" % t)

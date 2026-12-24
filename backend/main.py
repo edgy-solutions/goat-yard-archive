@@ -1232,7 +1232,8 @@ async def search(request: Request, req: SearchRequest):
                 except asyncio.TimeoutError:
                     if generation:
                         generation.update(level="ERROR", status_message="LLM generation stopped at the answer deadline (answer_deadline)")
-                    answer = "The learned Doctor's quill moves slowly, and the ink has dried before a response could be penned. Please try again."
+                    _answer_failure_kind = answer_failure.KIND_TIMEOUT
+                    answer = answer_failure.user_text(answer_failure.KIND_TIMEOUT)
                     verified = False
                 except Exception as e:
                     if generation:
