@@ -8,8 +8,11 @@ footnotes_across_pages) lives in module-level functions and is tested here.
 
 Plain script (no pytest). Does NOT import ingest.py. It parses the source with ast
 and execs only the module-level F27 functions and the methods find_phrase_index,
-slice_verse_text and extract_footnotes into one namespace. process_page is only
-parsed, never run.
+slice_verse_text and extract_footnotes into one namespace, together with every
+top-level function or re.compile constant those refer to (followed by name, so a
+helper another fix adds, such as F25's page_footnote_blocks, comes along). Any
+other top-level name they refer to stops the test. process_page is only parsed,
+never run.
 
 Run:  <venv python> -B -I test_ingest_verse_across_pages_f27.py [path-to-ingest.py]
 """
@@ -56,6 +59,82 @@ MODULE_ITEMS = ("MAX_CONTINUATION_PAGES", "plan_continuation", "split_text_by_pa
 METHODS = ("find_phrase_index", "slice_verse_text", "extract_footnotes")
 
 
+def _names_used(node):
+    """Names the node reads from outside itself: loads, less its own parameters,
+    locals and nested function names (a name declared global stays a read)."""
+    loads, local, declared_global = set(), set(), set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Name):
+            (loads if isinstance(n.ctx, ast.Load) else local).add(n.id)
+        elif isinstance(n, ast.arg):
+            local.add(n.arg)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not node:
+            local.add(n.name)
+        elif isinstance(n, ast.Global):
+            declared_global.update(n.names)
+    return loads - (local - declared_global)
+
+
+def _safe_assign(node):
+    """A top-level assignment the loader may run: a literal or re.compile(...)."""
+    v = node.value
+    if isinstance(v, ast.Constant):
+        return True
+    return (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute)
+            and isinstance(v.func.value, ast.Name) and v.func.value.id == "re"
+            and v.func.attr == "compile")
+
+
+def helper_nodes(tree, start_nodes, ns, skip):
+    """Top-level definitions the start nodes need, followed by name, in source order.
+
+    Functions and safe assignments are returned. An imported or otherwise
+    defined top-level name that is used but not already in ns stops the test,
+    so a missing helper fails here by name and not later as a NameError."""
+    top = {}
+    imported = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            top.setdefault(node.name, []).append(node)
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            top.setdefault(node.targets[0].id, []).append(node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                imported.add((a.asname or a.name).split(".")[0])
+        elif isinstance(node, ast.ClassDef):
+            imported.add(node.name)
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.With)) and not (
+                isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
+            for n in ast.walk(node):
+                if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+                    imported.add(n.id)
+    wanted = set()
+    for node in start_nodes:
+        wanted |= _names_used(node)
+    out = {}
+    seen = set()
+    while wanted:
+        name = wanted.pop()
+        if name in seen or name in skip or name in ns:
+            continue
+        seen.add(name)
+        if name in top:
+            nodes = top[name]
+            if len(nodes) != 1:
+                print(f"FAIL: helper {name} defined {len(nodes)} times, want exactly once")
+                sys.exit(1)
+            node = nodes[0]
+            if isinstance(node, ast.Assign) and not _safe_assign(node):
+                print(f"FAIL: helper {name} is a top-level assignment the test will not run")
+                sys.exit(1)
+            out[name] = node
+            wanted |= _names_used(node)
+        elif name in imported:
+            print(f"FAIL: {name} is imported or bound at module level in a form the test will not run, and the loaded code uses it; add it to the test namespace")
+            sys.exit(1)
+    return sorted(out.items(), key=lambda kv: kv[1].lineno)
+
+
 def load(path):
     with open(path, encoding="utf-8") as fh:
         src = fh.read()
@@ -79,6 +158,11 @@ def load(path):
         if count != 1:
             print(f"FAIL: {name} found {count} times in {path}, want exactly once")
             sys.exit(1)
+    starts = [found[name][0] for name in MODULE_ITEMS + METHODS]
+    helpers = helper_nodes(tree, starts, ns, set(MODULE_ITEMS) | set(METHODS) | {"self"})
+    ns["__helpers_loaded__"] = [name for name, _ in helpers]
+    for name, node in helpers:
+        exec(compile(ast.get_source_segment(src, node), f"<{name}>", "exec"), ns)
     for name in MODULE_ITEMS:
         seg = ast.get_source_segment(src, found[name][0])
         exec(compile(seg, f"<{name}>", "exec"), ns)
@@ -92,6 +176,7 @@ def load(path):
 
 
 ns, SRC, process_node = load(SRC_PATH)
+print("loader: helpers pulled in by name:", ", ".join(ns["__helpers_loaded__"]) or "none")
 plan_continuation = ns["plan_continuation"]
 split_text_by_pages = ns["split_text_by_pages"]
 continuation_scan_entries = ns["continuation_scan_entries"]
