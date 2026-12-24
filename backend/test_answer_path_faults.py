@@ -329,10 +329,46 @@ try:
 finally:
     bot.KJV_DATA = _kjv_saved
 
+def module_pattern(src, name):
+    """Compile the module-level `name = ...` in src by ast, after the module-level assignments its
+    value names (main.py builds _SID_IN_ANSWER_RE from _SID_LABEL since F22). Returns (value, count);
+    value is None unless name is assigned exactly once at module level. A comment or docstring that
+    quotes a pattern is not an assignment, so it is never read."""
+    assigns, counts = {}, {}
+    for nd in ast.parse(src).body:
+        if isinstance(nd, ast.Assign) and len(nd.targets) == 1 and isinstance(nd.targets[0], ast.Name):
+            counts[nd.targets[0].id] = counts.get(nd.targets[0].id, 0) + 1
+            assigns[nd.targets[0].id] = nd
+    if counts.get(name) != 1:
+        return None, counts.get(name, 0)
+    ns, done = {"re": re}, set()
+
+    def run(n):
+        if n in done:
+            return
+        done.add(n)
+        for sub in ast.walk(assigns[n].value):
+            if isinstance(sub, ast.Name) and sub.id in assigns and sub.id != n:
+                if counts[sub.id] != 1:
+                    raise ValueError("%s is assigned %d times at module level" % (sub.id, counts[sub.id]))
+                run(sub.id)
+        exec(compile(ast.Module(body=[assigns[n]], type_ignores=[]), "<%s>" % n, "exec"), ns)
+
+    run(name)
+    return ns[name], 1
+
+
 # --- PRECONDITIONS ---------------------------------------------------------------------------
 print("PRECONDITIONS")
-sid_line = [l for l in MAIN_SRC.splitlines() if l.startswith("_SID_IN_ANSWER_RE")]
-pre("main.py has the _SID_IN_ANSWER_RE line", len(sid_line) == 1, sid_line)
+# module_pattern raises when a name it needs is missing, imported, or assigned more than once. That
+# is a failed precondition (exit 2), never a traceback before the preconditions are reported.
+try:
+    SID_RE_MAIN, n_sid = module_pattern(MAIN_SRC, "_SID_IN_ANSWER_RE")
+except Exception as e:  # noqa: BLE001 - any error here means the pattern could not be read
+    SID_RE_MAIN, n_sid = None, "module_pattern raised %s: %s" % (type(e).__name__, e)
+pre("main.py assigns _SID_IN_ANSWER_RE once at module level", n_sid == 1, n_sid)
+pre("main.py _SID_IN_ANSWER_RE is a compiled pattern", isinstance(SID_RE_MAIN, re.Pattern),
+    type(SID_RE_MAIN).__name__)
 pre("main.py has `refused = len(answer_sids) == 0`", "refused = len(answer_sids) == 0" in MAIN_SRC)
 # App.tsx's reasoning-panel regex is read by the page half (page F5), not here: requiring today's literal
 # here made a correct fix on both sides exit 2 (cold review of d587196, I3).
@@ -1047,14 +1083,18 @@ for cited, p in p_f4.items():
 # F5
 # VISITOR SEES: a verified answer citing only a chapter-end label is marked refused. The "What the
 # system reviewed" panel can appear under a good answer, and the trace records retrieval_success=0.
-# Source: main.py:15 _SID_IN_ANSWER_RE (upper-case only), main.py ~1081-1082 (refused), ~1097
-# (partial_match_sids from the reasoning); the same regex is on the page at App.tsx ~838.
+# Source: main.py _SID_IN_ANSWER_RE, near the top of the file (upper case only when this fault was
+# found; mixed case since the F5 fix; groups and ranges since F22), and in main.py the
+# `refused = len(answer_sids) == 0` line and the partial_match_sids read from the reasoning. The
+# same regex is on the page in App.tsx. Line numbers are left out: they differ before and after F22.
+# Since F22, findall returns the text of each bracket ("A_S01, A_S02"), which main.py expands with
+# _labels_in_brackets. The checks below use only one label per bracket, where the bracket text is
+# the label, so findall serves as the label list here. It would not with a group or a range.
 # COPY: main.py cannot be imported here (fastapi is not in this venv), so the regex is read from
-# the source line and exec'd; `refused = len(answer_sids) == 0` is mirrored from main.py ~1082.
+# main.py by ast (module_pattern) and exec'd; `refused = len(answer_sids) == 0` is mirrored from
+# main.py.
 # ==============================================================================================
-_ns = {"re": re}
-exec(sid_line[0], _ns)
-SID_RE = _ns["_SID_IN_ANSWER_RE"]
+SID_RE = SID_RE_MAIN
 answer_sids = SID_RE.findall(p_f5.answer or "")
 refused = len(answer_sids) == 0
 check("F5: answer_sids found in the real chapter-end answer is non-empty (not flagged refused)",
