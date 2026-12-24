@@ -16,6 +16,7 @@ Env:  ALIGN_SRC=<path> tests another copy of align_verses.py (mutant proofs).
 import ast
 import logging
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -42,13 +43,82 @@ def check(cond, label):
         print(f"FAIL: {label}")
 
 
+def _free_names(node):
+    """Names a def or an assigned value reads from outside itself: Load names minus every name it binds
+    itself (parameters, assignment/for/with/except targets, nested defs, imports, comprehension targets).
+    Attributes (x.y) are not names; only x counts."""
+    loads, bound = set(), set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name):
+            (loads if isinstance(sub.ctx, ast.Load) else bound).add(sub.id)
+        elif isinstance(sub, ast.arg):
+            bound.add(sub.arg)
+        elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(sub.name)
+        elif isinstance(sub, ast.ExceptHandler) and sub.name:
+            bound.add(sub.name)
+        elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+            for al in sub.names:
+                bound.add((al.asname or al.name).split(".")[0])
+    return loads - bound
+
+
+def _top_level_bindings(tree):
+    """name -> list of (kind, node) for what binds it at module level. kind is "def" (FunctionDef),
+    "assign" (a single-Name Assign) or "other" (import, class, tuple/aug/ann assign, for, with, ...)."""
+    out = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            out.setdefault(node.name, []).append(("def", node))
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            out.setdefault(node.targets[0].id, []).append(("assign", node))
+        else:
+            stack = [node]
+            while stack:
+                sub = stack.pop()
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                    out.setdefault(sub.id, []).append(("other", node))
+                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    out.setdefault(sub.name, []).append(("other", node))
+                    continue  # a body binds only its own locals
+                elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                    for al in sub.names:
+                        out.setdefault((al.asname or al.name).split(".")[0], []).append(("other", node))
+                stack.extend(ast.iter_child_nodes(sub))
+    return out
+
+
+def pull_module_names(tree, method_nodes, ns):
+    """Exec into ns the top-level defs and single-Name assigns the methods use, transitively, in source
+    order. Asserts when a needed name is bound at top level any other way, or twice. Returns the names."""
+    bindings = _top_level_bindings(tree)
+    needed, todo = set(), list(method_nodes)
+    while todo:
+        for name in sorted(_free_names(todo.pop())):
+            if name in ns or name in needed or name not in bindings:
+                continue  # provided, already taken, or a builtin / unknown (a NameError at run time says so)
+            kinds = bindings[name]
+            assert len(kinds) == 1 and kinds[0][0] in ("def", "assign"), (
+                f"loader: the methods use the module-level name {name!r}, which is bound at top level "
+                f"{len(kinds)} time(s) as {sorted(set(k for k, _ in kinds))}; only a single def or a single "
+                f"Name assignment can be pulled in. Provide it in ns or extend the loader.")
+            needed.add(name)
+            todo.append(kinds[0][1])
+    order = [n for n in tree.body if any(n is b[1] for nm in needed for b in bindings[nm])]
+    for n in order:
+        exec(compile(ast.Module(body=[n], type_ignores=[]), "<module name>", "exec"), ns)
+    return sorted(needed)
+
+
 def load_stub(src):
     """Build a stand-in object from VerseAligner's methods in `src`."""
     tree = ast.parse(src)
     cls = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "VerseAligner"]
     assert len(cls) == 1, "VerseAligner not found exactly once"
     ns = {"re": re, "logging": logging, "Dict": typing.Dict, "List": typing.List,
-          "Optional": typing.Optional, "Any": typing.Any}
+          "Optional": typing.Optional, "Any": typing.Any, "Tuple": typing.Tuple, "os": os,
+          "Path": pathlib.Path, "__file__": NEW_PATH}
+    method_nodes = [n for n in cls[0].body if isinstance(n, ast.FunctionDef) and n.name in METHODS]
     found = []
     for node in cls[0].body:
         if isinstance(node, ast.FunctionDef) and node.name in METHODS:
@@ -58,6 +128,8 @@ def load_stub(src):
             exec(compile(code, f"<{node.name}>", "exec"), ns)
             found.append(node.name)
     assert sorted(found) == sorted(METHODS), found
+    pulled = pull_module_names(tree, method_nodes, ns)
+    print("loader: module names pulled in: " + (", ".join(pulled) if pulled else "none"))
     pats = [l for l in src.splitlines() if l.strip().startswith("self.verse_pattern = re.compile(")]
     assert len(pats) == 1, f"verse_pattern line found {len(pats)} times"
     stub = type("Stub", (), {})()
