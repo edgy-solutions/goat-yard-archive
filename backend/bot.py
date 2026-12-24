@@ -391,7 +391,8 @@ def _try_repair_quote_llm(quote_raw: str, source_text: str) -> Optional[str]:
 
 
 def _repair_quotes_in_answer(
-    answer: str, chunks_by_sid: Dict[str, Dict[str, str]]
+    answer: str, chunks_by_sid: Dict[str, Dict[str, str]],
+    scripture_quote_sids: "frozenset[str]" = frozenset(),
 ) -> Tuple[str, List[dict], List[dict]]:
     """Hybrid quote repair + provenance-aware verification.
 
@@ -415,11 +416,19 @@ def _repair_quotes_in_answer(
     whose every cited SID is Scripture has quoted no Gill at all, and emits
     scripture_only_answer.
 
+    `scripture_quote_sids` (structured path only) are the SIDs the renderer
+    printed beside a typed scripture_quote phrase. Such a phrase never claims
+    a Gill citation, so its SID carries no Gill-quote obligation, provided
+    every quote attached to it verified verbatim with no repair; a repaired or
+    failed quote earns no exemption. Default empty: other callers unchanged.
+
     Returns (repaired_answer, repairs, failures).
     """
     repairs: List[dict] = []
     failures: List[dict] = []
     sids_with_gill_quote: set[str] = set()
+    sids_with_quote: set[str] = set()
+    sids_quote_tainted: set[str] = set()  # a quote on it was repaired or failed
 
     unreadable_seen: set[str] = set()
 
@@ -445,6 +454,7 @@ def _repair_quotes_in_answer(
             return match.group(0)
         in_context: List[str] = []
         for sid in dict.fromkeys(f"[{label}]" for label in labels):
+            sids_with_quote.add(sid)
             if chunks_by_sid.get(sid) is None:
                 failures.append({
                     "quote": quote_raw[:120],
@@ -468,6 +478,9 @@ def _repair_quotes_in_answer(
             kjv_norm = _normalize_for_quote_match(chunks_by_sid[sid].get("kjv", ""))
             if kjv_norm and _quote_in_source(quote_raw, kjv_norm):
                 return match.group(0)
+
+        # F7: the quote is repaired or fails from here on, so no label it cites earns the scripture_quote waiver.
+        sids_quote_tainted.update(in_context)
 
         # 3) Repair against the combined source, label by label in order. Track which half the
         # repaired span actually came from so we know whether to credit it
@@ -534,7 +547,15 @@ def _repair_quotes_in_answer(
             continue
         cited_sids.update(f"[{label}]" for label in labels)
     in_context = [s for s in sorted(cited_sids) if s in chunks_by_sid]
-    if in_context and all(chunks_by_sid[s].get("scripture") for s in in_context):
+    # Note: the scripture_only_answer test below counts a listed SID as Scripture even
+    # when its quote is tainted (repaired or failed). That can only add a failure
+    # (scripture_only_answer), never remove one: the per-SID loop still judges taint.
+    def _scripture_quote_only(s: str) -> bool:
+        return s in scripture_quote_sids and s not in sids_with_gill_quote
+
+    if in_context and all(
+        chunks_by_sid[s].get("scripture") or _scripture_quote_only(s) for s in in_context
+    ):
         failures.append({
             "quote": "",
             "sentence_id": "",
@@ -550,6 +571,10 @@ def _repair_quotes_in_answer(
             continue
         if chunks_by_sid[sid].get("scripture"):
             # The verse, cited for the reader's navigation: no Gill obligation.
+            continue
+        if (_scripture_quote_only(sid) and sid in sids_with_quote
+                and sid not in sids_quote_tainted):
+            # A verbatim scripture_quote phrase: not a Gill citation (see docstring).
             continue
         failures.append({
             "quote": "",
@@ -1555,7 +1580,13 @@ class GroundedGillBot(dspy.Module):
         for verify_label, stored in label_write_back.items():
             if stored in chunks_by_sid:
                 chunks_by_sid[verify_label] = chunks_by_sid[stored]
-        repaired_answer, quote_repairs, quote_failures = _repair_quotes_in_answer(checked_answer, chunks_by_sid)
+        repaired_answer, quote_repairs, quote_failures = _repair_quotes_in_answer(
+            checked_answer, chunks_by_sid,
+            # Only the structured path knows which phrases were typed scripture_quote.
+            scripture_quote_sids=frozenset(
+                (structured_meta or {}).get("scripture_quote_sids") or ()
+            ),
+        )
 
         if quote_repairs:
             n_difflib = sum(1 for r in quote_repairs if r["source"] == "difflib")

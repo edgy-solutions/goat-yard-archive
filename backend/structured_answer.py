@@ -227,11 +227,20 @@ def render(
     parts: List[str] = []
     citations: List[str] = []
     marked = set(scripture_sids or ())
+    # SIDs printed beside a quoted phrase that never enter `citations`: the SIDs of
+    # scripture_quote phrases, and of gill_quote phrases on a marked SID.
+    quote_only_sids: set = set()
 
     def emit(phrases: List[Zone2Phrase]) -> None:
         for p in phrases:
             parts.append(_render_phrase(p))
             sid = _norm_sid(p.sentence_id)
+            rendered_quote = (p.gill_quote or p.scripture_quote or "").strip()
+            if len(rendered_quote) >= 2 and rendered_quote[0] in '"“”' and rendered_quote[-1] in '"“”':
+                rendered_quote = rendered_quote[1:-1].strip()
+            shows_sid = bool(sid and rendered_quote)  # _render_phrase prints a SID only with a quote
+            if shows_sid and not ((p.gill_quote or "").strip() and sid not in marked):
+                quote_only_sids.add(sid)
             # Only Gill quotes claim a Gill citation. A Scripture quote is rendered with
             # its SID for the reader's navigation but does not enter the citation list,
             # so it can never stand in for having quoted Gill. That substitution is the
@@ -253,6 +262,7 @@ def render(
             "model_gap_statement": (r.gap_statement or "").strip(),
             "zone3_notes": ans.zone3_notes or "",
             "zone1_interpretation": ans.zone1_interpretation or "",
+            "scripture_quote_sids": [],
         }
 
     if (ans.zone1_interpretation or "").strip():
@@ -272,6 +282,9 @@ def render(
         "model_gap_statement": (r.gap_statement or "").strip() if r else "",
         "zone3_notes": ans.zone3_notes or "",
         "zone1_interpretation": ans.zone1_interpretation or "",
+        # Quoted-phrase SIDs that claim no Gill citation (see emit). bot uses them so a
+        # verbatim KJV phrase beside a Gill sentence's SID is not read as an unquoted citation.
+        "scripture_quote_sids": sorted(quote_only_sids - set(citations)),
     }
 
 
