@@ -16,7 +16,7 @@ import HighlightedContent from './components/HighlightedContent';
 import { TextWithVerses } from './components/TextWithVerses';
 import { STATUS_PAGE_URL } from './content/statusPage.ts';
 import { sendSearch, SEARCH_TIMEOUT_MS } from './searchRequest.ts';
-import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport } from './visibleText.ts';
+import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport, rangeGapNote } from './visibleText.ts';
 import { citedAfter, footnotesForProse } from './answerFootnotes.ts';
 
 // Palette removed as requested (reverting to single yellow highlight on selection)
@@ -88,6 +88,12 @@ interface SearchResponse {
     // clickable amber pills inside the reasoning panel.
     partial_match_sids?: string[];
     trace_id?: string;
+    // backend SearchResponse.answer_unavailable: generation failed; `answer` holds a fixed sentence.
+    answer_unavailable?: boolean;
+    // backend SearchResponse.unsupported_query: a scripture reference this release does not serve.
+    unsupported_query?: string | null;
+    // backend SearchResponse.range_verses_without_commentary: verses in the requested range Gill does not comment on.
+    range_verses_without_commentary?: string[];
 }
 
 // The model occasionally produces range-style sentence citations like
@@ -700,9 +706,9 @@ function App() {
                                         not floating above — trims the gap above the answer. */}
                                     <div className="flex justify-between items-center mb-2">
                                         <span className="text-4xl leading-none text-[#E5E0D8] font-serif pointer-events-none select-none">“</span>
-                                        {(response.evidence?.length ?? 0) === 0 ? (
-                                            // No passage came back (empty search, or a refused
-                                            // query): neither verified nor a failed check.
+                                        {response.answer_unavailable || response.unsupported_query || (response.evidence?.length ?? 0) === 0 ? (
+                                            // No passage was quoted: nothing came back, the reference is
+                                            // not served, or the answer failed. Not a failed check.
                                             <span className="text-[10px] text-stone-600 bg-stone-50 px-2 py-1 rounded-full border border-stone-200 font-ui uppercase tracking-wider">
                                                 No Passage Quoted
                                             </span>
@@ -819,6 +825,15 @@ function App() {
                                         });
                                         })()}
                                     </div>
+
+                                    {/* A requested range with a verse Gill does not comment on; shown only when
+                                        passages came back (the no-passage answer already says it). Same classes
+                                        as the reasoning panel's small note below. */}
+                                    {(response.evidence?.length ?? 0) > 0 && rangeGapNote(response.range_verses_without_commentary) !== null && (
+                                        <p className="text-xs text-[#5D4037] leading-relaxed font-ui mt-2">
+                                            {rangeGapNote(response.range_verses_without_commentary)}
+                                        </p>
+                                    )}
 
                                     {/*
                                      * Reasoning panel — shown when the bot refused to produce a

@@ -104,8 +104,14 @@ assert MAIN.count(OLD_EXIT) == 1, "the empty exit is not uniquely locatable in m
 mut = MAIN.replace(OLD_EXIT, "            verified=True,\n            range_verses_without_commentary")
 check("MUT-EXIT: with verified=True put back, both main.py checks fail",
       literal_true_verified(mut) and quoteless_calls_claiming_verified(mut))
-OLD_APP = "{(response.evidence?.length ?? 0) === 0 ? ("
-assert APP.count(OLD_APP) == 1, "the badge guard is not uniquely locatable in App.tsx"
+# The badge guard as each base writes it: the evidence-only guard, or F3's guard, which also names
+# answer_unavailable and unsupported_query. Exactly one of them must be in App.tsx, once.
+GUARDS = ["{(response.evidence?.length ?? 0) === 0 ? (",
+          "{response.answer_unavailable || response.unsupported_query || (response.evidence?.length ?? 0) === 0 ? ("]
+_found = [g for g in GUARDS if APP.count(g) == 1]
+assert len(_found) == 1 and sum(APP.count(g) for g in GUARDS) == 1, \
+    "the badge guard is not uniquely locatable in App.tsx"
+OLD_APP = _found[0]
 mut_app = APP.replace(OLD_APP, "{false ? (")
 check("MUT-BADGE: with the evidence guard removed, the page check fails",
       not badge_turns_on_evidence_first(mut_app))
