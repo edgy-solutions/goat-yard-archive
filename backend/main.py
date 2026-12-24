@@ -777,7 +777,7 @@ async def search(request: Request, req: SearchRequest):
             limit=12,
             volume_filter=req.volume_limit,
             original_query=req.query,
-            _debug_capture=retrieval_debug if stages_capture is not None else None,
+            _debug_capture=retrieval_debug,
             ref_order_out=_ref_order,
         )
     except VerseQueryRefused as refusal:
@@ -840,6 +840,9 @@ async def search(request: Request, req: SearchRequest):
     # not inferred from a gap in the output.
     _returned_refs = set((c.get("verse_ref") or "") for c in raw_results)
     _missing_range_refs = [r for r in _ref_order if r not in _returned_refs]
+    if retrieval_debug.get("direct_lookup_complete", True) is False:
+        _missing_range_refs = []
+        print("[J1] lookup incomplete: not claiming Gill is silent on any requested verse")
     if _missing_range_refs:
         print("[D-010] no Gill commentary for %d of %d requested verses: %s"
               % (len(_missing_range_refs), len(_ref_order),
