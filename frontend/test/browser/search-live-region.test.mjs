@@ -16,6 +16,16 @@ const SENTENCE = { // the banner text per reply (see src/visibleText.ts SEARCH_E
 };
 
 const regionText = (s) => s.ev(`(()=>{const e=document.querySelector(${JSON.stringify(REGION)}); return e ? e.textContent : null})()`);
+// Can the region reach the accessibility tree?  Walk from the region to the document: no aria-hidden="true", no hidden
+// attribute, no display:none, no visibility:hidden (visually hidden by clipping to 1px is fine; that is still spoken).
+const reachableJs = `(()=>{const e=document.querySelector(${JSON.stringify(REGION)}); if(!e) return 'no region';
+    for(let n=e;n&&n.nodeType===1;n=n.parentElement){const c=getComputedStyle(n), d=n===e?'region':'ancestor <'+n.tagName.toLowerCase()+'>';
+        if(n.getAttribute('aria-hidden')==='true') return d+' has aria-hidden=true';
+        if(n.hasAttribute('hidden')) return d+' has the hidden attribute';
+        if(c.display==='none') return d+' is display:none';
+        if(c.visibility==='hidden'||c.visibility==='collapse') return d+' is visibility:'+c.visibility;}
+    return 'ok'})()`;
+const assertReachable = async (s, when) => assert.equal(await s.ev(reachableJs), 'ok', `the status region must reach the accessibility tree (${when})`);
 const until = async (s, expr, what, ms = 20000) => {
     for (let t = 0; t < ms; t += 100) { if (await s.ev(expr)) return; await s.sleep(100); }
     throw new Error(`timed out (${ms} ms) waiting for ${what}`);
@@ -42,23 +52,28 @@ for (const [name, size] of [['desktop', DESKTOP], ['phone', PHONE]]) {
             assert.equal(r.n, 1, 'exactly one status region');
             assert.equal(r.text, '');
             assert.ok(r.w <= 1 && r.h <= 1, `region is visually hidden, got ${r.w} x ${r.h}`);
+            await assertReachable(s, 'on load');
         } finally { await s.close(); }
     });
 }
 
-test('desktop: the region says it is consulting while the reply is held, then that the answer is ready', async () => {
-    const { held, release } = holdable();
-    const s = await openSite({ size: DESKTOP, api: { ...BOOKS, '/api/search': () => held } });
-    try {
-        await s.ev('(window.__liveRegion = document.querySelector("[role=status][aria-live=polite]"), !!window.__liveRegion)');
-        await ask(s, 'What is grace?');
-        await untilRegion(s, '/Consulting the Expositor/', 'the loading announcement');
-        release([200, cannedAnswer()]);
-        await until(s, '!!document.querySelector(".answer-pane-responsive")', 'the answer');
-        await untilRegion(s, '/^Answer ready\\.$/', 'the answer announcement');
-        assert.equal(await s.ev('document.querySelector("[role=status][aria-live=polite]") === window.__liveRegion'), true, 'same element throughout');
-    } finally { await s.close(); }
-});
+for (const [name, size] of [['desktop', DESKTOP], ['phone', PHONE]]) {
+    test(`${name}: the region says it is consulting while the reply is held, then that the answer is ready`, async () => {
+        const { held, release } = holdable();
+        const s = await openSite({ size, api: { ...BOOKS, '/api/search': () => held } });
+        try {
+            await s.ev('(window.__liveRegion = document.querySelector("[role=status][aria-live=polite]"), !!window.__liveRegion)');
+            await ask(s, 'What is grace?');
+            await untilRegion(s, '/Consulting the Expositor/', 'the loading announcement');
+            await assertReachable(s, 'while consulting');
+            release([200, cannedAnswer()]);
+            await until(s, '!!document.querySelector(".answer-pane-responsive")', 'the answer');
+            await untilRegion(s, '/^Answer ready\\.$/', 'the answer announcement');
+            await assertReachable(s, 'answer ready');
+            assert.equal(await s.ev('document.querySelector("[role=status][aria-live=polite]") === window.__liveRegion'), true, 'same element throughout');
+        } finally { await s.close(); }
+    });
+}
 
 for (const status of [429, 503, 400]) {
     test(`desktop: a ${status} reply shows a role=alert banner and leaves the status region empty`, async () => {
@@ -80,6 +95,7 @@ test('desktop: a second search goes back through consulting to answer ready', as
         await untilRegion(s, '/^Answer ready\\.$/', 'the first answer announcement');
         await ask(s, ' And mercy?');
         await untilRegion(s, '/Consulting the Expositor/', 'the second loading announcement');
+        await assertReachable(s, 'second search, consulting');
         second.release([200, cannedAnswer()]);
         await untilRegion(s, '/^Answer ready\\.$/', 'the second answer announcement');
         assert.equal(calls, 2);
