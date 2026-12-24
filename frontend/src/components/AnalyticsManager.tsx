@@ -135,6 +135,15 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
         }
     };
 
+    // While the box shows, Escape must not close the page behind it (App's listener skips a key already handled);
+    // capture phase so this runs first.
+    useEffect(() => {
+        if (!showConsentModal || paused) return;
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') e.preventDefault(); };
+        window.addEventListener('keydown', onKey, true);
+        return () => window.removeEventListener('keydown', onKey, true);
+    }, [showConsentModal, paused]);
+
     // Paused: nothing drawn, but showConsentModal and the effect above are untouched, so the box returns when paused ends.
     if (!showConsentModal || paused) return null;
 
