@@ -7,11 +7,14 @@ import { Toaster, toast } from 'sonner';
 import ReportModal, { type ReportContextKind, type ReportResult } from './components/ReportModal';
 import ResponseActions from './components/ResponseActions';
 import About from './pages/About';
-import Contact from './pages/Contact';
+import WhoWeAre from './pages/WhoWeAre';
+import Declaration from './pages/Declaration';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
 import Footer from './components/Footer';
 import AnalyticsManager from './components/AnalyticsManager';
+import Welcome from './components/Welcome';
+import { canonicalFor, routeFor, viewFromLocation, type View } from './siteRoutes.ts';
 import HighlightedContent from './components/HighlightedContent';
 import { TextWithVerses } from './components/TextWithVerses';
 import { STATUS_PAGE_URL } from './content/statusPage.ts';
@@ -139,15 +142,6 @@ function App() {
     const [focusedSentenceId, setFocusedSentenceId] = useState<string | null>(null);
     const [visiblePage, setVisiblePage] = useState<number | null>(null);
 
-    // Handle Deep Linking (e.g. ?view=privacy)
-    useEffect(() => {
-        const params = new URLSearchParams(window.location.search);
-        const viewParam = params.get('view');
-        if (viewParam === 'privacy') setView('privacy');
-        if (viewParam === 'terms') setView('terms');
-        if (viewParam === 'contact') setView('contact');
-    }, []);
-
     // User Feedback State
     const [reportModalOpen, setReportModalOpen] = useState(false);
     const [reportContext, setReportContext] = useState<{
@@ -226,7 +220,7 @@ function App() {
 
     // Default Image Rotation
     const [defaultImage] = useState(() => {
-        const images = ['/scans/gill1.png', '/scans/gill2.png', '/scans/gill3.png'];
+        const images = ['/portraits/gill1.webp', '/portraits/gill2.webp', '/portraits/gill3.webp'];
         return images[Math.floor(Math.random() * images.length)];
     });
 
@@ -442,7 +436,37 @@ function App() {
     const [showMobileGallery, setShowMobileGallery] = useState(false);
 
     // Navigation State
-    const [view, setView] = useState<'chat' | 'about' | 'contact' | 'privacy' | 'terms'>('chat');
+    const [view, setView] = useState<View>(
+        () => viewFromLocation(window.location.pathname, window.location.search));
+
+    // Opening and closing a page changes the address without reloading, so an answer on screen stays.
+    const navigate = (next: View) => {
+        const { path } = routeFor(next);
+        if (window.location.pathname !== path) window.history.pushState(null, '', path);
+        setView(next);
+    };
+
+    // An old ?view= address becomes the page's own path.  Only `view` is dropped: every other parameter
+    // and the fragment are kept byte for byte, because Clerk uses them for sign-in.
+    useEffect(() => {
+        const { pathname, search, hash } = window.location;
+        if (!new URLSearchParams(search).has('view')) return;
+        const kept = search.slice(1).split('&').filter(part => !new URLSearchParams(part).has('view')).join('&');
+        const { path } = routeFor(viewFromLocation(pathname, search));
+        window.history.replaceState(window.history.state, '', path + (kept ? `?${kept}` : '') + hash);
+    }, []);
+
+    // Back and Forward
+    useEffect(() => {
+        const handlePopState = () => setView(viewFromLocation(window.location.pathname, window.location.search));
+        window.addEventListener('popstate', handlePopState);
+        return () => window.removeEventListener('popstate', handlePopState);
+    }, []);
+
+    useEffect(() => {
+        document.title = routeFor(view).title;
+        document.querySelector('link[rel="canonical"]')?.setAttribute('href', canonicalFor(view));
+    }, [view]);
 
     // Dynamic Book Availability
     const [availableBooks, setAvailableBooks] = useState<string[]>([]);
@@ -492,7 +516,7 @@ function App() {
     };
 
     // Close overlays
-    const closeOverlay = () => setView('chat');
+    const closeOverlay = () => navigate('chat');
 
     // Memoize the pages so we don't re-trigger ScanGallery's auto-scroll on every render (like when visiblePage updates)
     const galleryPages = useMemo(() => getGalleryPages(activeEvidence), [activeEvidence]);
@@ -519,13 +543,20 @@ function App() {
             />
 
             {/* Modal Backdrop & Container */}
-            {(view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms') && (
+            {view !== 'chat' && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#2C241B]/40 backdrop-blur-sm p-4 animate-in fade-in duration-200">
                     <div className="w-full max-w-4xl max-h-[85vh] overflow-hidden rounded-xl shadow-2xl border border-[#D7CCC8] bg-[#FDFBF7] animate-in zoom-in-95 duration-200 flex flex-col">
                         <div className="flex-1 overflow-y-auto custom-scrollbar">
                             {view === 'about' && <About onClose={closeOverlay} />}
-                            {view === 'contact' && <Contact onClose={closeOverlay} onReport={() => handleReportOpen()} />}
-                            {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => setView('contact')} />}
+                            {view === 'who' && (
+                                <WhoWeAre
+                                    onClose={closeOverlay}
+                                    onOpenDeclaration={() => navigate('declaration')}
+                                    onTellUs={() => { closeOverlay(); handleReportOpen(); }}
+                                />
+                            )}
+                            {view === 'declaration' && <Declaration onClose={closeOverlay} onBack={() => navigate('who')} />}
+                            {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => navigate('who')} />}
                             {view === 'terms' && <Terms onClose={closeOverlay} />}
                         </div>
                     </div>
@@ -539,8 +570,8 @@ function App() {
 
                 {/* Header - Minimalist */}
                 <Header
-                    onOpenAbout={() => setView('about')}
-                    onOpenContact={() => setView('contact')}
+                    onOpenAbout={() => navigate('about')}
+                    onOpenWhoWeAre={() => navigate('who')}
                 />
 
                 {/* Main Content Area - 50/50 split, with padding for search bar */}
@@ -548,35 +579,7 @@ function App() {
 
                     {/* Empty State */}
                     {!response && !loading && !error && (
-                        <div className="flex-1 flex flex-col items-center justify-center text-center opacity-60 mt-10">
-                            <div className="text-4xl text-[#D7CCC8] mb-4">❦</div>
-                            <h2 className="text-xl font-bold text-[#5D4037] mb-2 font-display italic">The Library is Open</h2>
-                            <p className="text-sm text-[#8D6E63] max-w-xs mx-auto mb-8 font-ui">
-                                Ask Dr. Gill a question about scripture, theology, or the history of redemption.
-                            </p>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 w-full max-w-4xl px-4">
-                                {[
-                                    { q: "What does Gill say about the Word of God?", label: "Theology" },
-                                    { q: "What does Gill say about baptism?", label: "Ecclesiology" },
-                                    { q: "What does Gill say about the Garden?", label: "Genesis" }
-                                ].map((item) => (
-                                    <button
-                                        key={item.q}
-                                        onClick={() => handleSearch(item.q)}
-                                        className="bg-white border border-[#E5E0D8] p-6 rounded-xl text-[#5D4037] hover:bg-[#FAF9F5] hover:border-[#D7CCC8] hover:shadow-md transition-all text-left group h-full flex flex-col justify-between shadow-[0_2px_8px_-2px_rgba(0,0,0,0.05)]"
-                                    >
-                                        <div>
-                                            <span className="text-[10px] uppercase tracking-widest font-ui text-[#A1887F] mb-2 block">{item.label}</span>
-                                            <span className="font-serif font-medium text-lg leading-snug block">{item.q}</span>
-                                        </div>
-                                        <div className="mt-4 flex justify-end">
-                                            <span className="text-[#D7CCC8] group-hover:text-[#8D6E63] transition-colors">→</span>
-                                        </div>
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
+                        <Welcome onAsk={handleSearch} />
                     )}
 
                     {/* Error Banner */}
@@ -653,7 +656,8 @@ function App() {
                                     <div className="text-[10px] uppercase tracking-wider text-[#8D6E63] font-ui mb-0.5 font-bold">
                                         You asked
                                     </div>
-                                    <div className="text-base text-[#5D4037] font-serif italic leading-snug">
+                                    {/* ph-mask: the question shown back is typed input, so it is hidden in replays too (ruling 16b1a0111da5adfe) */}
+                                    <div className="ph-mask text-base text-[#5D4037] font-serif italic leading-snug">
                                         {lastSearchedQuery}
                                     </div>
                                 </div>
@@ -956,7 +960,7 @@ function App() {
 
                         {/* Mobile-only: Copyright, Privacy, Terms footer */}
                         <div className="md:hidden mt-2">
-                            <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
+                            <Footer variant="main" onOpenPrivacy={() => navigate('privacy')} onOpenTerms={() => navigate('terms')} onReport={() => handleReportOpen()} />
                         </div>
                     </div>
                 </div>
@@ -1017,7 +1021,7 @@ function App() {
                         </div>
                         {/* Desktop: Full footer with copyright, privacy, terms, powered by, text via */}
                         <div className="hidden md:block">
-                            <Footer variant="full" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
+                            <Footer variant="full" onOpenPrivacy={() => navigate('privacy')} onOpenTerms={() => navigate('terms')} onReport={() => handleReportOpen()} />
                         </div>
                     </div>
                 </div>

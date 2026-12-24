@@ -1,26 +1,21 @@
 import { SignedIn, SignedOut, SignInButton, UserButton } from "@clerk/clerk-react";
+import Brand from "./Brand";
+import SiteLink from "./SiteLink";
 
 interface HeaderProps {
     onOpenAbout: () => void;
-    onOpenContact: () => void;
+    onOpenWhoWeAre: () => void;
 }
 
-export default function Header({ onOpenAbout, onOpenContact }: HeaderProps) {
+export default function Header({ onOpenAbout, onOpenWhoWeAre }: HeaderProps) {
     return (
         <div className="header-container p-4 lg:p-6 border-b border-[#D7CCC8] bg-[#FDFBF7]/90 backdrop-blur-md flex justify-between items-center sticky top-0 z-50 shadow-[0_4px_12px_-4px_rgba(44,36,27,0.1)] transition-all">
-            <div className="header-left flex flex-col items-start gap-0.5">
-                <h1 className="header-title font-serif text-2xl font-bold text-[#4A3B32] tracking-tight leading-none">
-                    Dr. Voluminous
-                </h1>
-                <span className="font-sans text-[0.65rem] font-bold uppercase tracking-[0.2em] text-[#B45309]">
-                    Grounded Theological AI
-                </span>
-            </div>
+            <Brand />
 
             <div className="header-right flex items-center">
                 <nav className="header-nav flex text-xs font-bold font-sans uppercase tracking-wider text-[#8D6E63]">
-                    <button onClick={onOpenAbout} className="hover:text-[#4A3B32] transition-colors">About</button>
-                    <button onClick={onOpenContact} className="hover:text-[#4A3B32] transition-colors">Contact</button>
+                    <SiteLink view="about" onNavigate={onOpenAbout} className="hover:text-[#4A3B32] transition-colors">About</SiteLink>
+                    <SiteLink view="who" onNavigate={onOpenWhoWeAre} className="hover:text-[#4A3B32] transition-colors">Who We Are</SiteLink>
                     {/* Future: Donate/Store Link */}
                 </nav>
 

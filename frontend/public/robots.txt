@@ -1,0 +1,6 @@
+# /api/health/search runs a real search, so crawlers are kept out of /api/.
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://goatyardarchive.org/sitemap.xml

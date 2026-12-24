@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useUser } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
+import { RECORDING_SENTENCE } from '../recordingTerms';
 
 export default function AnalyticsManager() {
     const { user, isSignedIn, isLoaded } = useUser();
@@ -23,7 +24,8 @@ export default function AnalyticsManager() {
             if (nativeConsent || backfillConsent) {
                 // ✅ They signed the contract -> Turn on Tracking
                 if (!posthog.has_opted_in_capturing()) {
-                    posthog.opt_in_capturing();
+                    // Every visit starts opted out (main.tsx), so this runs once per visit: no $opt_in event each time.
+                    posthog.opt_in_capturing({ captureEventName: false });
 
                     // Identify them now that it is safe
                     posthog.identify(user.id, {
@@ -48,9 +50,11 @@ export default function AnalyticsManager() {
         // 3. ANONYMOUS STRATEGY (The "Visitor")
         else if (!isSignedIn) {
             // Ensure we are NOT tracking anonymous users (as per your compromise)
-            if (posthog.has_opted_in_capturing()) {
+            // Every visit starts opted out (main.tsx), so the saved opt-in is gone by now; clear the identity
+            // left from an earlier signed-in visit, too.
+            if (posthog.has_opted_in_capturing() || posthog.get_property('$user_state') === 'identified') {
                 posthog.opt_out_capturing();
-                posthog.reset(); // Clear any old data
+                posthog.reset(true); // Clear any old data, the device id included
             }
         }
     }, [isLoaded, isSignedIn, user, posthog]);
@@ -89,11 +93,12 @@ export default function AnalyticsManager() {
                     <br /><br />
                     To continue using Dr. Voluminous, you must acknowledge these updates.
                 </p>
+                <p className="text-[#3E2723] font-bold mb-6 leading-relaxed">{RECORDING_SENTENCE}</p>
 
                 <div className="flex justify-center gap-4 text-sm mb-8">
-                    <a href="/?view=terms" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Terms</a>
+                    <a href="/terms" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Terms</a>
                     <span className="text-[#D7CCC8]">|</span>
-                    <a href="/?view=privacy" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Privacy Policy</a>
+                    <a href="/privacy" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Privacy Policy</a>
                 </div>
 
                 <button

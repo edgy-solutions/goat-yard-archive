@@ -3,7 +3,8 @@
 //     home cluster is down
 //   - /api/*   → forwarded to the home cluster via the cloudflared tunnel
 //   - /scans/* → same (Gill scan PNGs come from MinIO behind the tunnel)
-//   - anything else → served from the static SPA bundle in frontend/dist
+//   - anything else → served from the static bundle in frontend/dist (the app and its prerendered
+//     pages); an unknown address gets 404.html with status 404
 //
 // TUNNEL_HOST is set in wrangler.jsonc and points at the public hostname
 // the cloudflared tunnel exposes for the home cluster's ingress.

@@ -6,7 +6,8 @@
   "assets": {
     "directory": "frontend/dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    // Each page is prerendered to its own file; unknown addresses get 404.html with status 404.
+    "not_found_handling": "404-page"
   },
   "vars": {
     "TUNNEL_HOST": "origin.goatyardarchive.org"

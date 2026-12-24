@@ -18,6 +18,7 @@ batch_logs/
 frontend/node_modules/
 frontend/public/scans/
 frontend/dist/
+frontend/dist-ssr/
 
 # Dagster temporary directories
 .tmp_dagster_home*/
