@@ -13,8 +13,10 @@ A chunk COLLIDES if any of its sentence ids is also owned by another owner.
 Every colliding chunk (all of them, so the rule does not depend on order) has
 each id rewritten from <prefix>_S<nn> to <prefix>_V<vol>P<page>_S<nn>, the page
 padded to four digits so a string sort orders by page; two colliding chunks on
-the same vol and page get a letter after the page (A, B, ... in sorted chunk_id
-order). The new segment is upper-case letters and digits only.
+the same vol and page get a letter after the page (A, B, ... in page order:
+sorted by the stored position_on_page, ties by chunk_id, when every chunk in
+the group has an int position_on_page (J2); otherwise in sorted chunk_id order
+and one "[J2] order unknown" line is printed). The new segment is upper-case letters and digits only.
 
 It never raises in the answer path. If an id is still shared by two owners
 afterwards (a legacy id not shaped <prefix>_S<digits>, say) it prints one
@@ -120,6 +122,24 @@ def disambiguate_sentence_ids(results: List[dict]) -> List[dict]:
         segment: Dict[Tuple[int, Any], str] = {}
         for (v, p), keys in groups.items():
             keys.sort()
+            if len(keys) > 1:
+                positions = [results[colliding[k][0]].get("position_on_page")
+                             for k in keys]
+                known = [isinstance(x, int) and not isinstance(x, bool)
+                         for x in positions]
+                if all(known):
+                    if len(set(positions)) < len(positions):
+                        dup = sorted(x for x in set(positions)
+                                     if positions.count(x) > 1)[0]
+                        print("[J2] ERROR two chunks claim position %s on "
+                              "vol %s page %s" % (dup, v, p))
+                    pos_of = dict(zip(keys, positions))
+                    keys.sort(key=lambda k: (pos_of[k], k))
+                else:
+                    print("[J2] order unknown on vol %s page %s: "
+                          "position_on_page missing for %d of %d chunks; "
+                          "letters follow chunk_id"
+                          % (v, p, known.count(False), len(keys)))
             for rank, key in enumerate(keys):
                 letter = _letters(rank) if len(keys) > 1 else ""
                 segment[key] = f"V{v}P{p}{letter}"

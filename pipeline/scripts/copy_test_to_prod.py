@@ -160,6 +160,12 @@ def _create_schema(prod: weaviate.WeaviateClient) -> None:
             Property(name="volume", data_type=DataType.INT, skip_vectorization=True),
             Property(name="page_number", data_type=DataType.INT, skip_vectorization=True),
             Property(
+                name="position_on_page",
+                data_type=DataType.INT,
+                skip_vectorization=True,
+                description="0-based position of this chunk in its page's alignment list (reading order)",
+            ),
+            Property(
                 name="original_text_snippet",
                 data_type=DataType.TEXT,
                 skip_vectorization=True,
