@@ -87,6 +87,114 @@ def close_line_end_hyphens(text: str) -> Tuple[str, List[str]]:
     return _LINE_END_HYPHEN_RE.sub(_close, text), places
 
 
+def _footnote_def_match(line: str):
+    """Match a footnote definition line: group 1 is the number, group 2 the first text."""
+    return re.match(r'^[ \t]*\[\^(\d+)\]:[ \t]*(.*)', line)
+
+
+def _footnote_block_stops(line: str) -> bool:
+    """True when `line` ends a footnote block and stays in the body: an HTML
+    comment, a bracketed marker with a colon (such as a star marker), a verse
+    heading, or a Markdown heading. (A definition line is checked separately.)
+
+    Stated limit, not solved here: a printer's signature or running head under a
+    definition (a short line of one or two letters) still joins the note.
+    """
+    return bool(
+        re.match(r'^\s*<!--', line)
+        or re.match(r'^\s*\[[^\]]*\]:', line)
+        or re.match(r'^\s*(\*\*)?ver(se)?\.?\s*\d', line, flags=re.IGNORECASE)
+        or re.match(r'^\s*#', line)
+    )
+
+
+def _strip_footnote_comments(text: str) -> str:
+    """Remove HTML comments from note text and tidy the spaces left behind."""
+    if "<!--" not in text:
+        return text
+    text = re.sub(r'<!--.*?-->', ' ', text, flags=re.DOTALL)
+    return re.sub(r' {2,}', ' ', text).strip()
+
+
+def _join_footnote_pieces(pieces: List[str]) -> str:
+    """Join stripped pieces with one space; a letter + '-' at the end of a piece
+    followed by a letter at the start of the next joins with no space."""
+    out = ""
+    for piece in pieces:
+        if not piece:
+            continue
+        if not out:
+            out = piece
+        elif len(out) >= 2 and out[-1] == "-" and out[-2].isalpha() and piece[0].isalpha():
+            out += piece
+        else:
+            out += " " + piece
+    return out
+
+
+def page_footnote_blocks(page_md: str) -> List[Tuple[str, str, List[str]]]:
+    """Footnote definitions of ONE page: (number, definition text, continuation lines).
+
+    A continuation line is a line directly after the definition line, up to the
+    first line that is blank (spaces, tabs, carriage returns only), is another
+    definition line, is a stop line (see _footnote_block_stops; it stays in the
+    body), or the end of the page. HTML comments inside the note text are removed.
+    """
+    lines = page_md.split("\n")
+    blocks: List[Tuple[str, str, List[str]]] = []
+    i = 0
+    while i < len(lines):
+        m = _footnote_def_match(lines[i])
+        if not m:
+            i += 1
+            continue
+        cont: List[str] = []
+        j = i + 1
+        while j < len(lines):
+            if (lines[j].strip(" \t\r") == "" or _footnote_def_match(lines[j])
+                    or _footnote_block_stops(lines[j])):
+                break
+            cont.append(lines[j])
+            j += 1
+        pieces = [m.group(2).strip(" \t\r")] + [c.strip(" \t\r") for c in cont]
+        blocks.append((m.group(1), _strip_footnote_comments(_join_footnote_pieces(pieces)), cont))
+        i = j
+    return blocks
+
+
+def strip_footnote_continuations(text: str, pages: Tuple[str, ...]) -> str:
+    """Remove continuation lines of footnote definitions from `text`.
+
+    After a definition line for number N, following lines are removed while each
+    one equals, in order, the continuation lines of a block for N on one of
+    `pages` (the block whose first continuation matches). Nothing else is removed.
+    """
+    candidates: Dict[str, List[List[str]]] = {}
+    for page in pages:
+        for num, _defn, cont in page_footnote_blocks(page):
+            if cont:
+                candidates.setdefault(num, []).append([c.strip() for c in cont])
+    if not candidates:
+        return text
+    lines = text.split("\n")
+    out: List[str] = []
+    i = 0
+    while i < len(lines):
+        out.append(lines[i])
+        m = _footnote_def_match(lines[i])
+        i += 1
+        if not m or m.group(1) not in candidates or i >= len(lines):
+            continue
+        for expected in candidates[m.group(1)]:
+            if lines[i].strip() == expected[0]:
+                k = 0
+                while k < len(expected) and i < len(lines) and lines[i].strip() == expected[k]:
+                    i += 1
+                    k += 1
+                break
+    return "\n".join(out)
+
+
 class GillIngestionEngine:
     """Orchestrates the ingestion of Gill Commentary into Weaviate."""
     
@@ -304,57 +412,66 @@ class GillIngestionEngine:
         4. If ref appears in portion from next_md -> search next_md for definition
         """
         # Find refs like [^1], [^12] but NOT followed by a colon (which would indicate a definition)
-        refs = re.findall(r'\[\^(\d+)\](?!:)', text)
-        footnotes = []
-        unique_refs = sorted(list(set(refs)), key=lambda x: int(x))
-        
+        # Note numbers restart on each page, so one note is kept per (page, number).
         # Determine page boundary in the merged text
         # We search `text` against both pages to determine affinity
         current_boundary = len(current_md)
         merged_context = current_md + "\n" + next_md
-        
-        for ref in unique_refs:
-            ref_pattern = re.compile(rf'\[\^{ref}\](?!:)')
-            
-            # Find where this ref appears in the sliced text
-            # Then map that to the merged context to determine page affinity
-            ref_match_in_text = ref_pattern.search(text)
-            if not ref_match_in_text:
+
+        # Find this reference's position in the merged context
+        # Use fuzzy matching since text was sliced from merged context
+        ref_pos_in_merged = merged_context.find(text[:50])  # Use start of text as anchor
+        if ref_pos_in_merged == -1:
+            ref_pos_in_merged = 0
+
+        seen = set()
+        current_refs = []
+        next_refs = []
+        for ref_match in re.finditer(r'\[\^(\d+)\](?!:)', text):
+            ref = ref_match.group(1)
+            on_next = (ref_pos_in_merged + ref_match.start()) >= current_boundary
+            if (on_next, ref) in seen:
                 continue
-                
-            # Find this reference's position in the merged context
-            # Use fuzzy matching since text was sliced from merged context
-            ref_pos_in_merged = merged_context.find(text[:50])  # Use start of text as anchor
-            if ref_pos_in_merged == -1:
-                ref_pos_in_merged = 0
-            
-            actual_ref_pos = ref_pos_in_merged + ref_match_in_text.start()
-            
-            # Determine which page to search for definition
-            if actual_ref_pos < current_boundary:
-                # Reference is on current page, search current_md for definition
-                search_context = current_md
-                logging.debug(f"Footnote [{ref}] on current page")
-            else:
-                # Reference is on next page, search next_md for definition
-                search_context = next_md if next_md else current_md
-                logging.debug(f"Footnote [{ref}] on next page")
-            
-            # Search for definition [^ref]: ... at start of line
-            def_pattern = re.compile(rf"^\[\^{ref}\]:\s*(.*)", re.MULTILINE)
-            match = def_pattern.search(search_context)
-            if match:
-                defn = match.group(1).strip()
-                footnotes.append(f"[{ref}] {defn}")
-            else:
-                # Fallback: try the other page if not found
-                fallback_context = next_md if search_context == current_md else current_md
-                match = def_pattern.search(fallback_context)
-                if match:
-                    defn = match.group(1).strip()
+            seen.add((on_next, ref))
+            (next_refs if on_next else current_refs).append(ref)
+
+        blocks_cache: Dict[str, List[Tuple[str, str, List[str]]]] = {}
+
+        def find_definition(page_md: str, ref: str) -> Optional[str]:
+            if page_md not in blocks_cache:
+                blocks_cache[page_md] = page_footnote_blocks(page_md)
+            for num, defn, _cont in blocks_cache[page_md]:
+                if num == ref:
+                    return defn
+            return None
+
+        footnotes = []
+        for on_next, refs in ((False, current_refs), (True, next_refs)):
+            for ref in sorted(refs, key=lambda x: int(x)):
+                if on_next:
+                    # Reference is on next page, search next_md for definition
+                    search_context = next_md if next_md else current_md
+                else:
+                    # Reference is on current page, search current_md for definition
+                    search_context = current_md
+                defn = find_definition(search_context, ref)
+                if defn is None:
+                    # Numbers restart on each page: fall back to the other page's
+                    # note of this number only when the text has no reference of
+                    # that number on the other page itself.
+                    other_refs = current_refs if on_next else next_refs
+                    if ref in other_refs:
+                        logging.warning(
+                            f"Footnote [{ref}] has no definition on the "
+                            f"{'next' if on_next else 'current'} page; no fallback")
+                    else:
+                        fallback_context = next_md if search_context == current_md else current_md
+                        defn = find_definition(fallback_context, ref)
+                        if defn is not None:
+                            logging.debug(f"Footnote [{ref}] found in fallback context")
+                if defn:
                     footnotes.append(f"[{ref}] {defn}")
-                    logging.debug(f"Footnote [{ref}] found in fallback context")
-        
+
         return footnotes
 
     def process_sentences(self, verse_ref: str, full_text: str) -> Tuple[List[Dict[str, Any]], str]:
@@ -894,8 +1011,8 @@ class GillIngestionEngine:
             footnotes = self.extract_footnotes(commentary_text, current_md, next_md)
             
             # Clean text (remove footnotes and next-verse headers)
-            commentary_text = self.clean_text(commentary_text)
-            
+            commentary_text = self.clean_text(commentary_text, pages=(current_md, next_md))
+
             # Blob Strategy: Append footnotes to the content so they are vector-searchable, 
             # while keeping the 'footnotes' array separate for UI display.
             vector_content = commentary_text
@@ -1124,13 +1241,16 @@ class GillIngestionEngine:
         logging.info(f"✅ Ingestion complete: {processed_pages} pages, {total_chunks} chunks")
         return total_chunks
 
-    def clean_text(self, text: str) -> str:
+    def clean_text(self, text: str, pages: Tuple[str, ...] = ()) -> str:
         """
         Clean the commentary text:
-        1. Remove footnote definitions (e.g. [^1]: ...)
+        1. Remove footnote definitions (e.g. [^1]: ...) and, when `pages` are
+           given, their continuation lines
         2. Remove trailing 'Ver. N.' or 'Verse N.' headers that belong to the next section.
         """
         # 1. Remove footnote definitions
+        if pages:
+            text = strip_footnote_continuations(text, pages)
         cleaned = re.sub(r'^\s*\[\^\d+\]:.*$', '', text, flags=re.MULTILINE)
         
         # 2. Collapse excessive newlines (often left by footnote removal)
