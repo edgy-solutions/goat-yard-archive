@@ -48,7 +48,7 @@ import dspy  # noqa: E402
 import bot  # noqa: E402
 import structured_answer as sa  # noqa: E402
 
-EXPECTED_CHECKS = 29
+EXPECTED_CHECKS = 31
 checks, failures = 0, []
 
 
@@ -170,19 +170,29 @@ m_old = mutant("MUT-NO-CASE-RULE", "            if len(stored) == 1:\n", "      
 p = run(quoted(UPPER), [UPPER], [END_CHUNK], m_old)
 check("MUT-NO-CASE-RULE: without rule 3 the END label fails, as on 0.3.3 and rc1", failed(p), p.answer)
 
-# Rules 1 and 2 behave exactly as before: identical answer, citations and quote records.
+# Rule 1 behaves exactly as before: identical answer, citations and quote records.
+# (Rule 2 changed with F4; arm ZERO-PAD below compares it with the checker before F4.)
 for label, ans_text, cited, chunks in [
     ("EXACT-STORED", quoted(STORED), [STORED], [END_CHUNK]),
     ("ORDINARY", quoted("[NUMBERS_10_5_S01]", "The camps on the east side went forward."),
      ["[NUMBERS_10_5_S01]"], [VERSE_CHUNK]),
-    ("ZERO-PAD", quoted("[NUMBERS_10_05_S1]", "The camps on the east side went forward."),
-     ["[NUMBERS_10_05_S1]"], [VERSE_CHUNK]),
 ]:
     new, old = run(ans_text, cited, chunks), run(ans_text, cited, chunks, m_old)
     check("%s: unchanged from the pre-rc2 checker" % label,
           (new.answer, sorted(new.citations), new.quote_failures, new.quote_repairs)
           == (old.answer, sorted(old.citations), old.quote_failures, old.quote_repairs),
           (new.answer, old.answer))
+
+# ZERO-PAD: F4 (test_padded_labels_f4.py). Rule 2 now writes a padded label back as stored,
+# so its quote is checked. Against the checker before F4, only the label and the quote record differ.
+m_pre_f4 = mutant("MUT-PRE-F4", "                if len(pad_matches) == 1:\n", "                if False:\n")
+zp = quoted("[NUMBERS_10_05_S1]", "The camps on the east side went forward.")
+new, old = run(zp, ["[NUMBERS_10_05_S1]"], [VERSE_CHUNK]), run(zp, ["[NUMBERS_10_05_S1]"], [VERSE_CHUNK], m_pre_f4)
+check("ZERO-PAD: before F4 the padded label's quote was not found (cited_sid_not_in_context)",
+      [f.get("reason") for f in old.quote_failures] == ["cited_sid_not_in_context"], old.quote_failures)
+check("ZERO-PAD: now only the label's spelling differs from before F4, and the quote verifies",
+      new.answer == old.answer.replace("[NUMBERS_10_05_S1]", "[NUMBERS_10_5_S01]") and new.quote_failures == []
+      and new.citations == ["[NUMBERS_10_5_S01]"], (new.answer, new.quote_failures, new.citations))
 
 m = mutant("MUT-NO-WRITE-BACK", "        if label_write_back:\n            # Back to the stored spelling",
            "        if False:\n            # Back to the stored spelling")
