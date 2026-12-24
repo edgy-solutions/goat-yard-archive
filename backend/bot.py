@@ -742,6 +742,15 @@ def _suppress_zone3(answer: str) -> Tuple[str, List[dict]]:
     paragraphs = re.split(r"(\n\s*\n)", answer)
     excised: List[dict] = []
     out: List[str] = []
+    # Read-through 20, review KP S4: spans are computed ONCE over the whole
+    # answer, with each part's start offset, so the overlap rule and the final
+    # guard cannot disagree.
+    answer_spans = _quoted_spans(answer)
+    para_starts: List[int] = []
+    _pos = 0
+    for _part in paragraphs:
+        para_starts.append(_pos)
+        _pos += len(_part)
 
     for i, para in enumerate(paragraphs):
         if i % 2 == 1:
@@ -789,9 +798,12 @@ def _suppress_zone3(answer: str) -> Tuple[str, List[dict]]:
             # sentence can be half a quote) is kept whole. The sweep runs after
             # the quote check; cutting here would alter quoted words under a
             # badge the unaltered quote earned.
-            sent_start = sentence_end - len(sentence)
-            if any(sent_start < q_end and sentence_end > q_start
-                   for q_start, q_end in _quoted_spans(text)):
+            # Read-through 20, review KP S4: offsets are in the WHOLE answer
+            # and the spans are the same ones the final guard uses.
+            sent_start = para_starts[i] + sentence_end - len(sentence)
+            sent_stop = para_starts[i] + sentence_end
+            if any(sent_start < q_end and sent_stop > q_start
+                   for q_start, q_end in answer_spans):
                 excised.append({
                     "paragraph_index": i,
                     "pattern": trip["pattern"],
@@ -836,16 +848,17 @@ def _suppress_zone3(answer: str) -> Tuple[str, List[dict]]:
     # verbatim in the output; if any does not, the sweep changed a quote after
     # the quote check, so give the input back unchanged (with the records so
     # far and one record saying why).
-    for q_start, q_end in _quoted_spans(answer):
+    for q_start, q_end in answer_spans:
         if answer[q_start:q_end] not in result:
-            excised.append({
+            # Read-through 20, review KP S5: after a revert no cut happened,
+            # so the earlier records are dropped and only this one is returned.
+            return answer, [{
                 "paragraph_index": None,
                 "pattern": "quote_guard",
                 "matched": answer[q_start:q_end][:80],
                 "sentence": "",
                 "action": "sweep_reverted_quote_changed",
-            })
-            return answer, excised
+            }]
     return result, excised
 
 
@@ -901,7 +914,14 @@ def _iter_sentences(paragraph: str):
     into whatever follows."""
     if not paragraph:
         return
-    boundary_re = re.compile(r"(?<=[.!?:])\s+")
+    # Read-through 20, review KP S2: also split after a closing quote mark that
+    # follows . ! or ? (a), and after "]" before an upper-case letter (b), so
+    # a Zone-3 sentence glued to a quote or label is its own sentence.
+    boundary_re = re.compile(
+        r"(?<=[.!?:])\s+"
+        r"|(?<=[.!?][" + '"' + chr(0x201D) + r"])\s+"
+        r"|(?<=\])\s+(?=[A-Z])"
+    )
     prev = 0
     for m in boundary_re.finditer(paragraph):
         end = m.end()

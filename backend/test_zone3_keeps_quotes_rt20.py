@@ -42,7 +42,7 @@ os.environ.pop("GILL_STRUCTURED_ANSWER", None)
 
 import bot  # noqa: E402
 
-EXPECTED_CHECKS = 60
+EXPECTED_CHECKS = 75
 checks, failures = 0, []
 
 PQ = '"'
@@ -199,6 +199,58 @@ check("Z7 changed quote: input comes back unchanged", out == Z7, out)
 check("Z7 changed quote: record is sweep_reverted_quote_changed",
       "sweep_reverted_quote_changed" in acts, acts)
 check("Z7 patch restored", bot._apply_tail_edit is real_apply)
+
+# --- Z8: review KP S2, a Zone-3 sentence glued to a closing quote and label ---
+# Read-through 20, review KP: the splitter now also splits after a closing mark
+# that follows . ! ? and after "]" before an upper-case letter.
+print("Z8")
+GILL8 = "Gill argues this is the real point"
+PAD8 = ("The long filler words go on and on for a good while here, and they carry "
+        "no claim of any kind, only to push the next quote far out of the window "
+        "that the exemption reads after a match. ")
+for mname, op, cl in MARKS:
+    q1 = op + "Quote one." + cl
+    q2 = op + "Quote two." + cl
+    Z8 = q1 + " " + L + " " + GILL8 + ". " + PAD8 + q2 + " " + L
+    assert len(PAD8) > 120
+    out, acts = sweep(Z8)
+    check("Z8 " + mname + " quote one kept verbatim", q1 + " " + L in out, out)
+    check("Z8 " + mname + " quote two and label kept", q2 + " " + L in out, out)
+    check("Z8 " + mname + " Gill sentence cut", GILL8 not in out, out)
+
+# --- Z9: review KP S4, a quote across a paragraph break ----------------------
+print("Z9")
+Z9 = ("Intro words here.\n\n" + LQ + "Para one of it.\n\nGill holds the thing. Para two of it."
+      + RQ + " " + L + "\n\nGill argues the outside point. " + L)
+res9, recs9 = bot._suppress_zone3(Z9)
+out9, acts9 = sweep(Z9)
+quote9 = LQ + "Para one of it.\n\nGill holds the thing. Para two of it." + RQ
+check("Z9 quote across the paragraph break is unchanged", quote9 in out9, out9)
+check("Z9 the outside Zone-3 sentence is cut", "outside point" not in out9, out9)
+check("Z9 no sweep_reverted_quote_changed record",
+      "sweep_reverted_quote_changed" not in [r["action"] for r in recs9], recs9)
+
+# --- Z10: review KP S5, a revert returns only the revert record --------------
+print("Z10")
+try:
+    bot._apply_tail_edit = lambda assembled, tail_edit: assembled.replace("Quote words", "Altered words")
+    res10, recs10 = bot._suppress_zone3(Z7)
+finally:
+    bot._apply_tail_edit = real_apply
+check("Z10 revert returns the input", res10 == Z7, res10)
+check("Z10 records are exactly one sweep_reverted_quote_changed",
+      [r["action"] for r in recs10] == ["sweep_reverted_quote_changed"], recs10)
+
+# --- Z11: review KP S2, the splitter ------------------------------------------
+print("Z11")
+s11a = [s for s, _ in bot._iter_sentences("[ABC_1_1_S01] and then more")]
+check("Z11 no split after ] before a lower-case word", len(s11a) == 1, s11a)
+s11b = [s for s, _ in bot._iter_sentences("He said " + PQ + "Go." + PQ + " Then he went.")]
+check("Z11 splits after the closing plain mark", len(s11b) == 2 and s11b[0].endswith(PQ + " "), s11b)
+s11c = [s for s, _ in bot._iter_sentences("He said " + LQ + "Go." + RQ + " Then he went.")]
+check("Z11 splits after the closing curly mark", len(s11c) == 2, s11c)
+s11d = [s for s, _ in bot._iter_sentences("It stands. [ABC_1_1_S01] Then more.")]
+check("Z11 splits after ] before an upper-case letter", len(s11d) == 3, s11d)
 
 print("")
 print("checks run: %d, failed: %d" % (checks, len(failures)))
