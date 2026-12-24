@@ -68,6 +68,26 @@ except LookupError:
     nltk.download('punkt', quiet=True)
 
 
+def split_lemma(full_text: str) -> Tuple[str, str]:
+    """Split the verse heading (lemma) from the text after it.
+
+    The lemma runs from the start of the first line up to the first "]" that is
+    not the closing bracket of a footnote mark [^N]. A whole mark is passed over
+    as a unit. Returns (lemma_text, rest).
+
+    If the first line has no such "]", the old rule is kept unchanged: the lemma
+    ends at the first "]" on the first line, even a mark's, and with none there is
+    no lemma. Only the proven fault (a mark before the heading's own "]") changes.
+    """
+    # A "[" that opens a whole mark [^N] can only be consumed as that mark.
+    match = re.match(r'^((?:\[\^\d+\]|(?!\[\^\d+\])[^\]\n])*?\])\s*', full_text)
+    if not match:
+        match = re.match(r'^(.*?\])\s*', full_text)
+    if not match:
+        return "", full_text
+    return match.group(1), full_text[match.end():]
+
+
 class GillIngestionEngine:
     """Orchestrates the ingestion of Gill Commentary into Weaviate."""
     
@@ -345,10 +365,8 @@ class GillIngestionEngine:
         # 1. Detect and Strip Lemma (Header Phrase ending in ']')
         # Regex: Start of string, non-greedy match until first ']', followed by optional whitespace
         # Example: "[Mat 5:1] And he said... ] Then he..." -> Lemma: "And he said... ]", Text: "Then he..."
-        match = re.match(r'^(.*?\])\s*', full_text)
-        if "]" in full_text and match:
-             lemma_text = match.group(1) # Capture the lemma
-             full_text = full_text[match.end():] # Slice after the match
+        if "]" in full_text:
+            lemma_text, full_text = split_lemma(full_text)
         
         # Configure Tokenizer with Custom Abbreviations
         # We load the default English tokenizer
