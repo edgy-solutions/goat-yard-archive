@@ -14,6 +14,11 @@ export default function AnalyticsManager() {
     // Which sign-out attempt is current.  Clerk reporting the visitor signed out ends every attempt so far, so a
     // signOut() that rejects after that (even after the visitor has signed in again) is not shown as a failure.
     const signOutAttempt = useRef(0);
+    // Which save attempt is current.  The same rule for user.update(): a save that settles after the session ended (or
+    // the account changed) is not shown as a failure to whoever is signed in now.
+    const saveAttempt = useRef(0);
+    // The account the box was last asked about, to notice Clerk swapping accounts while still signed in.
+    const lastUserId = useRef<string | null>(null);
 
     useEffect(() => {
         // 1. Wait for Clerk to load
@@ -21,6 +26,17 @@ export default function AnalyticsManager() {
 
         // 2. LOGGED IN STRATEGY (The "Partner")
         if (isSignedIn && user) {
+            // A different account than the box last asked: whatever the old account was doing no longer applies.
+            if (lastUserId.current !== null && lastUserId.current !== user.id) {
+                setSaveFailed(false);
+                setSignOutFailed(false);
+                setSigningOut(false);
+                setSubmitting(false);
+                signOutAttempt.current += 1;
+                saveAttempt.current += 1;
+            }
+            lastUserId.current = user.id;
+
             // Check if they actually agreed (Clerk's Native Field or our Backfill)
             // Note: casting user to any because legalAcceptedAt might not be in the strict type yet
             const nativeConsent = (user as any).legalAcceptedAt;
@@ -54,12 +70,17 @@ export default function AnalyticsManager() {
 
         // 3. ANONYMOUS STRATEGY (The "Visitor")
         else if (!isSignedIn) {
-            // Signed out (for instance from the consent box): the box has no one to ask.  Reset the sign-out state
-            // too, so a visitor who signs in again without consent gets a box whose buttons work.
+            // Signed out (for instance from the consent box): the box has no one to ask.  Reset the sign-out state and
+            // both alerts ("could not be saved", "Could not sign out"), so a visitor who signs in again without consent
+            // gets a box whose buttons work and no old alert.
             setShowConsentModal(false);
             setSigningOut(false);
             setSignOutFailed(false);
+            setSaveFailed(false);
             signOutAttempt.current += 1;
+            saveAttempt.current += 1;
+            setSubmitting(false);
+            lastUserId.current = null;
             // Ensure we are NOT tracking anonymous users (as per your compromise)
             if (posthog.has_opted_in_capturing()) {
                 posthog.opt_out_capturing();
@@ -71,7 +92,9 @@ export default function AnalyticsManager() {
     const handleAccept = async () => {
         if (!user) return;
         setSubmitting(true);
+        setSignOutFailed(false);
         setSaveFailed(false);
+        const attempt = ++saveAttempt.current;
         try {
             // Update unsafeMetadata to record consent
             await user.update({
@@ -80,19 +103,22 @@ export default function AnalyticsManager() {
                     legalConsentDate: new Date().toISOString()
                 }
             });
+            if (saveAttempt.current !== attempt) return;   // the session ended or changed while saving
             // The useEffect will react to the user update and enable PostHog
             setShowConsentModal(false);
         } catch (err) {
             console.error("Failed to save consent:", err);
+            if (saveAttempt.current !== attempt) return;   // the session ended or changed while saving
             setSaveFailed(true);
         } finally {
-            setSubmitting(false);
+            if (saveAttempt.current === attempt) setSubmitting(false);
         }
     };
 
     const handleSignOut = async () => {
         const attempt = ++signOutAttempt.current;
         setSigningOut(true);
+        setSaveFailed(false);
         setSignOutFailed(false);
         try {
             await signOut();
