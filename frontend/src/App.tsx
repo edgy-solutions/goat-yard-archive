@@ -18,7 +18,7 @@ import HighlightedContent from './components/HighlightedContent';
 import { TextWithVerses } from './components/TextWithVerses';
 import { STATUS_PAGE_URL } from './content/statusPage.ts';
 import { sendSearch, SEARCH_TIMEOUT_MS } from './searchRequest.ts';
-import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport, rangeGapNote } from './visibleText.ts';
+import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport, rangeGapNote, rateLimitSentence } from './visibleText.ts';
 import { citedAfter, footnotesForProse } from './answerFootnotes.ts';
 
 // Palette removed as requested (reverting to single yellow highlight on selection)
@@ -268,6 +268,9 @@ function App() {
     const [errorKind, setErrorKind] = useState<
         null | 'rate_limit' | 'backend_unavailable' | 'bad_request' | 'other'
     >(null);
+    // Which limit a 429 reached: the body's "limit" word ('signed_in' or 'anonymous'), read once from the
+    // body already parsed in handleSearch. Only the word is kept; the page never shows the server's text.
+    const [rateLimitKind, setRateLimitKind] = useState<unknown>(null);
 
     // The question is passed in: Retry and the example questions used to set the box and then search
     // with the old (empty) value, so they did nothing.  A second search is not started while one runs.
@@ -277,6 +280,7 @@ function App() {
         setLoading(true);
         setError(null);
         setErrorKind(null);
+        setRateLimitKind(null);
         setResponse(null);
         setActiveEvidence(null);
         setFocusedSentenceId(null);
@@ -308,9 +312,11 @@ function App() {
                 // (Chris, 2026-12-20).  The body is read once: a second read of a used body throws, and
                 // that used to turn a non-JSON 429 into "unable to reach".
                 let errorMsg = `Server Error: ${res.status}`;
+                let limitWord: unknown = null;
                 const errText = await res.text().catch(() => '');
                 try {
                     const errorJson = JSON.parse(errText);
+                    limitWord = errorJson?.limit;
                     if (errorJson?.detail) {
                         errorMsg = typeof errorJson.detail === 'string' ? errorJson.detail : JSON.stringify(errorJson.detail);
                     }
@@ -322,6 +328,7 @@ function App() {
                 // tone (rate-limit explanation vs unavailable banner vs generic).
                 if (res.status === 429) {
                     setErrorKind('rate_limit');
+                    setRateLimitKind(limitWord);
                     throw new Error(errorMsg);
                 }
                 if (res.status >= 500) {
@@ -722,7 +729,7 @@ function App() {
                     {/* Error Banner */}
                     {error && errorKind === 'rate_limit' && (
                         <div role="alert" className="bg-amber-50/50 border-l-4 border-amber-700/50 text-amber-900 p-4 rounded-r shadow-sm text-sm backdrop-blur-sm">
-                            <span className="italic font-serif text-[#5D4037]">{SEARCH_ERROR_SENTENCE.rate_limit}</span>
+                            <span className="italic font-serif text-[#5D4037]">{rateLimitSentence(rateLimitKind)}</span>
                         </div>
                     )}
 

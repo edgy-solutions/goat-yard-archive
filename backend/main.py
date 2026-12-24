@@ -126,15 +126,27 @@ def anon_limit_key(request: Request):
 # Use the proxy-aware function for the global limiter
 limiter = Limiter(key_func=get_real_remote_address)
 # Custom Rate Limit Handler (Dr. Gill's Tone)
+# Two limits, two sentences (F8): a visitor who is already signed in is not asked to sign in and is
+# not given the anonymous number. The page holds the same two texts in frontend/src/visibleText.ts
+# and frontend/test/visibleText.test.mjs checks each against the constant of the same name here.
+RATE_LIMIT_SENTENCE_ANONYMOUS = (
+    "My dear friend, it appears you have exhausted your daily allowance of ten inquiries per day. "
+    "To continue our study of the Scriptures together, I pray you would join our number by signing in, "
+    "that we may search the deep things of God without constraint."
+)
+RATE_LIMIT_SENTENCE_SIGNED_IN = (
+    "My dear friend, you have reached today's allowance of inquiries. "
+    "I pray you would return tomorrow, that we may continue our study of the Scriptures together."
+)
+
+
 async def custom_rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    signed_in = bool(getattr(request.state, "user_id", None))
     return JSONResponse(
         status_code=429,
         content={
-            "detail": (
-                "My dear friend, it appears you have exhausted your daily allowance of ten inquiries per day. "
-                "To continue our study of the Scriptures together, I pray you would join our number by signing in, "
-                "that we may search the deep things of God without constraint."
-            )
+            "detail": RATE_LIMIT_SENTENCE_SIGNED_IN if signed_in else RATE_LIMIT_SENTENCE_ANONYMOUS,
+            "limit": "signed_in" if signed_in else "anonymous",
         }
     )
 
