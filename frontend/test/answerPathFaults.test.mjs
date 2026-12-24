@@ -54,7 +54,14 @@ const MATCH_RE = matchLit && regexFromLiteral(matchLit);
 // which, read from APP_CODE (comments removed), so a tree without that line still fails F1. Other parts go through
 // the REAL stripSentenceIds. If a fix moves this render into a module, this test should import that module
 // instead of mirroring.
-const UNDERSCORE_RULE_LINE = "if (ids.some(id => id.includes('_'))) return null;";
+// Cold review GC: the source is read with every comment and all white space removed (APP_FLAT below). The copy's ids
+// and hasMatch are valid only while BRANCH_HEAD is there exactly once (a PRECONDITION), and the rule counts only as
+// RULE_SEQ: straight after the pill block closes and straight before the prose return, so a rule wrapped in another
+// test is not taken as the rule. Stated: the copy omits flatMap(expandSentenceIdRange), which BRANCH_HEAD still pins.
+const BRANCH_HEAD = "constrawContent=part.replace(/^\\[+|\\]+$/g,'');constids=rawContent.split(',').map(s=>s.trim())"
+    + ".filter(Boolean).flatMap(expandSentenceIdRange);consthasMatch=ids.some(id=>response.evidence.find(ev=>"
+    + "ev.sentence_data?.some(s=>s.sentence_id===id)));if(hasMatch){";
+const RULE_SEQ = "})}</span>);}if(ids.some(id=>id.includes('_')))returnnull;}return(<spankey={partIdx}><TextWithVerses";
 let UNDERSCORE_RULE = null;          // set once APP_CODE is built below; visibleText() runs only inside tests
 function visibleText(answer, evidence) {
     assert.ok(UNDERSCORE_RULE !== null, 'visibleText() ran before APP_CODE was read');
@@ -101,10 +108,11 @@ const stripSlashComments = (s) => s.split('\n').map((l) => {
     return l;
 }).join('\n');
 const APP_CODE = stripSlashComments(APP.replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, '').replace(/\/\*[\s\S]*?\*\//g, ''));
-// Exactly one copy of the line, after the hasMatch branch, or the rule is taken as absent.
-UNDERSCORE_RULE = APP_CODE.split(UNDERSCORE_RULE_LINE).length === 2
-    && APP_CODE.indexOf(UNDERSCORE_RULE_LINE) > APP_CODE.indexOf('if (hasMatch) {')
-    && APP_CODE.indexOf('if (hasMatch) {') > 0;
+const APP_FLAT = APP_CODE.replace(/\s+/g, '');
+const BRANCH_HEAD_COUNT = APP_FLAT.split(BRANCH_HEAD).length - 1;
+// Exactly one RULE_SEQ, after the one BRANCH_HEAD, or the rule is taken as absent.
+UNDERSCORE_RULE = BRANCH_HEAD_COUNT === 1 && APP_FLAT.split(RULE_SEQ).length === 2
+    && APP_FLAT.indexOf(RULE_SEQ) > APP_FLAT.indexOf(BRANCH_HEAD);
 function orderFound(order) {
     let at = APP_CODE.indexOf(order[0]);
     if (at < 0) return false;
@@ -127,6 +135,9 @@ test('PRECONDITION: App.tsx has the answer split and match regexes', () => {
     assert.ok(SPLIT_RE, 'split regex not found in App.tsx');
     assert.ok(MATCH_RE, 'match regex not found in App.tsx');
     assert.ok(APP.includes('hasMatch'), 'the hasMatch branch is gone');
+    // Cold review GC: the copy's ids and hasMatch are the source's (white space and comments aside). Any change there
+    // fails here, and visibleText() must be updated with it.
+    assert.equal(BRANCH_HEAD_COUNT, 1, 'App.tsx no longer has the ids/hasMatch lines the copy mirrors; update the copy');
     // Cold review of 94a4783, I-4: readable() removes the same invisible characters as the backend half's _visible. The
     // backend's range list (`_INVISIBLE_RANGES`) is read from its file; one character at each range's start and end is
     // put between the letters of a phrase, and readable() must give the phrase back (it also checks an Mn and an Me mark).
@@ -183,6 +194,9 @@ test('F1: bracketed words in a quoted Gill passage stay visible', () => {
     const line = 'Gill writes: "a man is justified by faith, without the deeds of [the law]; for the [work] is done" [ROMANS_3_28_S01]';
     const out = visibleText(line, evidence);
     for (const w of ['[the law]', '[work]']) assert.ok(out.includes(w), `${w} vanished; visitor reads: ${JSON.stringify(out)}`);
+    // The other direction (cold review GC): an id the model wrote that resolves to nothing is not shown as prose.
+    const debris = visibleText('Gill writes: "a quote" [GENESIS_1_End_S00] and [MATTHEW_5_s02, in spirit].', evidence);
+    for (const id of ['GENESIS_1_End_S00', 'MATTHEW_5_s02', 'in spirit']) assert.ok(!debris.includes(id), `${id} shown; visitor reads: ${JSON.stringify(debris)}`);
 });
 
 // F2 (page half)
