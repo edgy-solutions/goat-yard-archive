@@ -11,6 +11,7 @@
 # it shows the machinery can see the fault, so an F check cannot pass or fail on nothing.
 #
 # Visitor-facing notes sit above each check. Ruling 20261222b: no fixes outside the 0.4.0 drafts.
+import json
 import os
 import sys
 import tempfile
@@ -69,11 +70,26 @@ def main(workdir):
     jwk.update({"kid": "k1", "use": "sig", "alg": "RS256"})
     fetches = [0]
 
-    def fake_fetch(self):
-        fetches[0] += 1
-        return {"keys": [jwk]}
+    # Fake the network call, not PyJWKClient.fetch_data: fetch_data's own finally puts the key set into
+    # PyJWT's cache, so faking it would hide a fix that relies on that cache (R17).
+    class _Resp:
+        def __init__(self, body):
+            self._body = body
 
-    jwt.jwks_client.PyJWKClient.fetch_data = fake_fetch
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(req, timeout=None, context=None):
+        fetches[0] += 1
+        return _Resp(json.dumps({"keys": [jwk]}).encode())
+
+    jwt.jwks_client.urllib.request.urlopen = fake_urlopen
 
     def token(exp_offset, signer=None):
         now = int(time.time())
@@ -130,7 +146,7 @@ def main(workdir):
     served = [call(tok) for _ in range(3)]
     all_signed_in = all(s == (200, ["user_probe"]) for s in served)
     check("F10 three signed-in requests fetch the key set at most once, and each is served as the user",
-          fetches[0] <= 1 and all_signed_in, "fetch_data called %d times; served %r" % (fetches[0], served))
+          fetches[0] <= 1 and all_signed_in, "key set fetched %d times; served %r" % (fetches[0], served))
 
     # F11 (Hebrew quotes). bot._NON_WORD_RE = [^\w\s] turns Hebrew points (combining marks) into spaces, so a
     # quote whose points differ from Gill's is "verified" with no repair and no failure. Visitor sees: a Hebrew
