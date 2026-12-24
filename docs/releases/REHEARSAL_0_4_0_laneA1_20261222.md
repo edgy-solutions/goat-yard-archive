@@ -523,6 +523,28 @@ The merge was clean.
 
 **What still clashes, as of 25166d0:** as at 3bd91dc. #126 must merge after #123.
 
+## F37-F41, 2026-12-24 (every suite after each merge, offline)
+
+| Fault | PR | Merge | Kind |
+|---|---|---|---|
+| F37 book change mid-page, with the F36 empty-read log; F38 chapter introduction after a mid-page heading; F39 heading numbers from the raw read; F40 column order after a mid-page heading | #127, #128, #129, #130 (80744dd, stacked on #126) | 626301b | a merge |
+| F41, a chapter carried over from the page before when the metadata is one chapter ahead | #131 (4c0de8c, base #130) | 9498833 | a merge |
+
+Both merges were clean. 626301b changes align_verses.py, adds the F37-F40 tests, and changes 10 lines of the F29 test. 9498833 changes align_verses.py and adds the F41 test.
+
+**Every suite on 626301b (run 16):** 154 lines, 138 at rc 0. F37 70/0, F38 34/0, F39 47/0, F40 45/0, F30-F32 52/0, F29 204/0, F6 434/0. This is the first every-suite run with a browser section: 41 browser files at the time, run one at a time. The 12 non-zero lines are the four renders without Secret names (correct refusals), the three machine-only failures (test_audit_record 11/12, test_sitting_export, test_endpoint_guard 32/33), and the five browser files Lane B found failing: highlight-page-width 0/5, scan-load-fail 0/2, scan-load-stale 1/4, scan-old-boxes 0/4, scan-stale-boxes 1/1.
+
+**Every suite on 9498833 (run 17):** 155 lines, 139 at rc 0. The one new line is F41, 62/0. The 12 non-zero lines are the same as run 16, file for file and count for count.
+
+**The browser failures:** diagnosed on a separate branch from af8e6aa (laneA1/fix-browser-suite-040-20261224). One is a visitor fault: coming back to a passage whose scans must load again, the gallery scrolled before a leaf at or above the cited page had its picture, and the highlight was pushed out of view. The rest are tests written before D-008 (pictures served at an eighth of their size, below the 1024 floor) and D-009 (no page_mappings). The fix and its tests are in review. **Until it is merged here and every suite passes, this branch is not "all suites passing".**
+
+**What still clashes, as of 9498833:**
+- #127-#131 are one stack on #126, which is on #123, which is on #101 (F6). They must merge in that order; each was merged here as its stack top, so no other order has been tried.
+- 626301b edits fixture lines of the F29 test (#123), so the F37-F40 stack merges after #123.
+- The browser fix is based on af8e6aa and touches only frontend/; it has not met F37-F41, which touch only pipeline/scripts/.
+- Everything else is as at 25166d0 (the list at 4490863, plus 748e740 for whichever of #121 and the F25 PR merges second).
+- The three machine-only failures stay: they fail on this machine alone, as recorded at 4490863, the same on every run since.
+
 ## Does NOT show
 
 - That pipeline/reextract, pipeline/common and the F6 test passed on any tree before
