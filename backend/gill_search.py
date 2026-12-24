@@ -11,6 +11,8 @@ from langfuse import observe
 from .bible_mapping import BIBLE_BOOK_MAP
 from .verse_ref_query import parse_verse_query, verse_sort_key
 from . import printed_pages
+from .collection_names import (
+    CHUNK_ENV, ENTITY_ENV, CollectionSettingError, collection_names)
 
 class GillSearchEngine:
     def __init__(self):
@@ -63,9 +65,22 @@ class GillSearchEngine:
         self.entities = None
         
     async def connect(self):
+        # Names first: a refused setting stops start-up before any connection.
+        chunk_name, entity_name = collection_names(os.environ)
+        print(f"Weaviate collections: chunks={chunk_name} entities={entity_name}")
         await self.client.connect()
-        self.chunks = self.client.collections.get("CommentaryChunk")
-        self.entities = self.client.collections.get("TheologicalEntity")
+        # Weaviate's collections.get is lazy, so a typo would start fine and
+        # fail on every search. Check existence, only when a name was set.
+        if CHUNK_ENV in os.environ or ENTITY_ENV in os.environ:
+            for var, name in ((CHUNK_ENV, chunk_name), (ENTITY_ENV, entity_name)):
+                if not await self.client.collections.exists(name):
+                    how = "set by %s" % var if var in os.environ else (
+                        "the default, as %s is unset" % var)
+                    raise CollectionSettingError(
+                        "collection %r (%s) does not exist in Weaviate"
+                        % (name, how))
+        self.chunks = self.client.collections.get(chunk_name)
+        self.entities = self.client.collections.get(entity_name)
         
     async def close(self):
         await self.client.close()
