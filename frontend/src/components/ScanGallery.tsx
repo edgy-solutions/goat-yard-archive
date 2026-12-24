@@ -145,7 +145,9 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
             )}
             {/* No highlight canvas over a scan that failed: nothing is under it to highlight. */}
             {!failed && (
+                // A new scan gets a new, empty canvas, so the old scan's boxes have no pixels to show.
                 <canvas
+                    key={page.url}
                     ref={canvasRef}
                     className={`absolute top-0 left-0 pointer-events-none z-10 transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
                 />
@@ -157,11 +159,12 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
 
 const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultImage, onVisiblePageChange }) => {
     const containerRef = useRef<HTMLDivElement>(null);
-    const [imagesLoaded, setImagesLoaded] = useState<Record<number, boolean>>({});
+    // Keyed by the scan's URL, not its page number: another volume's page with the same number is a different scan.
+    const [imagesLoaded, setImagesLoaded] = useState<Record<string, boolean>>({});
 
     // Track image loading state to trigger scroll calculation only when ready
-    const handleImageLoad = (pageNum: number) => {
-        setImagesLoaded(prev => ({ ...prev, [pageNum]: true }));
+    const handleImageLoad = (url: string) => {
+        setImagesLoaded(prev => ({ ...prev, [url]: true }));
     };
 
     // Track current visible page to prevent flip-flopping
@@ -270,7 +273,7 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
         if (pagesWithHighlights.length === 0) return;
 
         // Check if relevant pages are loaded
-        const allRelevantLoaded = pagesWithHighlights.every(p => imagesLoaded[p.page]);
+        const allRelevantLoaded = pagesWithHighlights.every(p => imagesLoaded[p.url]);
         if (!allRelevantLoaded) return;
 
         // Delay slightly for layout paint
@@ -360,7 +363,7 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
                                     page={page}
                                     originalDims={originalDims}
                                     shouldFocus={false}
-                                    onLoaded={() => handleImageLoad(page.page)}
+                                    onLoaded={() => handleImageLoad(page.url)}
                                 />
                             </div>
                         </div>

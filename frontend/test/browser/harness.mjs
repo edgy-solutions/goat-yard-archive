@@ -10,6 +10,8 @@
 //
 // Optional `scans` (openSite option): maps a /scans/... path to [status, bytes, contentType], e.g.
 // { '/scans/vol7_page41_image7.png': [200, pngBytes, 'image/png'] }.  A /scans/ path not listed gets 404.
+// A value may also be a function returning a Promise of that triple; it is awaited before the response is fulfilled,
+// so a test can hold a scan back and release it.
 // Without `scans` nothing changes (a /scans/ request falls through to the site's own files, as before).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -83,8 +85,9 @@ export async function openSite({ size = DESKTOP, api = {}, scans = null, cpuThro
         if (scans && u.pathname.startsWith('/scans/')) {
             const hit = scans[u.pathname];
             if (!hit) return reply(404, 'Not Found', 'text/plain');
-            return send('Fetch.fulfillRequest', { requestId, responseCode: hit[0], body: Buffer.from(hit[1]).toString('base64'),
-                responseHeaders: [{ name: 'Content-Type', value: hit[2] }, { name: 'Cache-Control', value: 'no-store' }] });
+            const triple = typeof hit === 'function' ? await hit() : hit;
+            return send('Fetch.fulfillRequest', { requestId, responseCode: triple[0], body: Buffer.from(triple[1]).toString('base64'),
+                responseHeaders: [{ name: 'Content-Type', value: triple[2] }, { name: 'Cache-Control', value: 'no-store' }] });
         }
         let file = path.join(DIST, decodeURIComponent(u.pathname));
         if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, 'index.html');
