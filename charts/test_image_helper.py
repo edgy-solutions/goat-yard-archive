@@ -56,9 +56,18 @@ VALUES_FILES = ["values.yaml", "values-test.yaml",
 NO_DIGEST = ["api.image.digest=", "ui.image.digest="]
 
 
-def _render(values="values-test.yaml", sets=(), expect_ok=True):
-    """Run `helm template` and return (rc, stdout, stderr)."""
+def _render(values="values-test.yaml", sets=(), expect_ok=True, extra_values=None,
+            show_only=None):
+    """Run `helm template` and return (rc, stdout, stderr).
+
+    extra_values, if given, is an absolute path added as a second -f after the
+    base file, so it overrides it. show_only, if given, is a template path
+    (e.g. templates/litellm-configmap.yaml) rendered alone."""
     cmd = ["helm", "template", "rel", _CHART, "-f", os.path.join(_CHART, values)]
+    if extra_values:
+        cmd += ["-f", extra_values]
+    if show_only:
+        cmd += ["--show-only", show_only]
     for s in sets:
         cmd += ["--set", s]
     p = subprocess.run(cmd, capture_output=True, text=True)
@@ -389,6 +398,66 @@ def test_values_frontend_renders_the_expected_object_set():
         % (sorted(set(got) - set(expected)), sorted(set(expected) - set(got))))
 
 
+# --- LiteLLM image pin and master-key permit (ruling 20261220a) ---------------
+#
+# 18-20 Dec 2026: on restart the floating `main-latest` tag pulled a LiteLLM
+# build that refuses to start without a master key, and search was down. Live
+# and gya-test were fixed by hand to the digest below plus the permit variable.
+# A `helm upgrade` from a chart without both would bring the crash loop back,
+# so both are checked in every values file that renders LiteLLM.
+
+LITELLM_REPO = "ghcr.io/berriai/litellm"
+LITELLM_DIGEST = "sha256:1a9625b107f09f80f312ffaa3c7f7f3c0b2bf59a49ed0d5b8c3e90edcc30bb90"
+LITELLM_PERMIT = "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY"
+# The population, stated: which shipped values files render LiteLLM.
+# values-backend.yaml sets litellm.enabled: false.
+LITELLM_VALUES = ["values.yaml", "values-test.yaml", "values-frontend.yaml"]
+LITELLM_ABSENT = ["values-backend.yaml"]
+
+
+def _litellm_container(docs):
+    dep = _by_name(docs, "Deployment/litellm")
+    cs = [c for c in dep["spec"]["template"]["spec"]["containers"]
+          if c.get("name") == "litellm"]
+    assert len(cs) == 1, "expected one litellm container, found %d" % len(cs)
+    return cs[0]
+
+
+def test_litellm_is_pinned_by_digest_wherever_it_renders():
+    """Live (values-frontend), test (values-frontend + values-test), and the
+    base file all render LiteLLM as repository@digest, never on a tag. The
+    backend file must not render it at all: if it ever did, this check would
+    not cover it, so it fails instead."""
+    scored = 0
+    for v in LITELLM_VALUES:
+        _, out, _ = _render(values=v)
+        img = _litellm_container(_docs(out))["image"]
+        assert img == "%s@%s" % (LITELLM_REPO, LITELLM_DIGEST), (v, img)
+        scored += 1
+    for v in LITELLM_ABSENT:
+        _, out, _ = _render(values=v)
+        assert "Deployment/litellm" not in _kinds(_docs(out)), (
+            "%s now renders LiteLLM; add it to LITELLM_VALUES" % v)
+    assert scored == len(LITELLM_VALUES) == 3, scored
+
+
+def test_litellm_permit_variable_is_set_and_can_be_removed():
+    """The permit variable renders as "true" wherever LiteLLM renders, and
+    switching the value off removes it. The off branch is rendered here so that
+    this check can see a template that ignores the value."""
+    for v in LITELLM_VALUES:
+        _, out, _ = _render(values=v)
+        env = {e["name"]: e.get("value")
+               for e in _litellm_container(_docs(out)).get("env", [])}
+        assert env.get(LITELLM_PERMIT) == "true", (v, env.get(LITELLM_PERMIT))
+    _, out, _ = _render(values="values-frontend.yaml",
+                        sets=["litellm.permitWeakOrUnsetMasterKey=false"])
+    names = [e["name"] for e in _litellm_container(_docs(out)).get("env", [])]
+    assert LITELLM_PERMIT not in names, names
+    assert "LANGFUSE_HOST" in names, (
+        "the off render lost the rest of the env block too: %s" % names)
+
+
 # --- D-007: a config-only upgrade must restart the pods that read the config --
 #
 # `envFrom` is resolved once, at container start. Before this fix the api and
@@ -660,6 +729,93 @@ def test_every_overlay_renders_both_checksums_on_every_consumer():
         "breadth claim is over a set that moved" % scored)
 
 
+# --- litellm.ollamaNodes: round robin (strings) vs priority (map entries) ---
+# Base file: values.yaml itself, which renders LiteLLM and carries the default
+# list. (values-test.yaml also renders it but is an environment file; the
+# default list is a property of values.yaml.)
+NODE_E = "http://192.168.1.179:11434"
+NODE_F = "http://192.168.1.188:11434"
+NODE_B4 = "http://192.168.1.198:11434"
+B4_FIRST_NODES = [{"url": NODE_B4, "order": 1},
+                  {"url": NODE_E, "order": 2},
+                  {"url": NODE_F, "order": 2}]
+LITELLM_CONFIGMAP = "templates/litellm-configmap.yaml"
+NO_URL_REQUIRED = 'required "litellm.ollamaNodes: a map entry needs url"'
+
+
+def _litellm_config(out):
+    cms = [d for d in _docs(out) if d.get("kind") == "ConfigMap"
+           and d.get("metadata", {}).get("name") == "litellm-config"]
+    assert len(cms) == 1, "expected one litellm-config ConfigMap, got %d" % len(cms)
+    return yaml.safe_load(cms[0]["data"]["config.yaml"])
+
+
+def _entries(cfg, model_name):
+    return [m["litellm_params"] for m in cfg["model_list"]
+            if m["model_name"] == model_name]
+
+
+def _expected_timeouts():
+    with open(os.path.join(_CHART, "values.yaml")) as f:
+        r = yaml.safe_load(f)["litellm"]["router"]
+    return {"qwen3-embedding": r["embedTimeoutS"], "local-router": r["routerTimeoutS"]}
+
+
+def test_ollama_nodes_default_is_round_robin_over_e_and_f():
+    _, out, _ = _render(values="values.yaml")
+    cfg = _litellm_config(out)
+    for name in ("qwen3-embedding", "local-router"):
+        es = _entries(cfg, name)
+        assert [e["api_base"] for e in es] == [NODE_E, NODE_F], (name, es)
+        assert not any("order" in e for e in es), (name, es)
+    assert len(cfg["model_list"]) == 4, len(cfg["model_list"])
+
+
+def test_ollama_nodes_b4_first_orders_b4_and_adds_nothing_else():
+    import tempfile
+    _, base, _ = _render(values="values.yaml")
+    default = _litellm_config(base)
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "b4.yaml")
+        with open(p, "w") as f:
+            yaml.safe_dump({"litellm": {"ollamaNodes": B4_FIRST_NODES}}, f)
+        _, out, _ = _render(values="values.yaml", extra_values=p)
+    cfg = _litellm_config(out)
+    timeouts = _expected_timeouts()
+    for name in ("qwen3-embedding", "local-router"):
+        es = _entries(cfg, name)
+        assert len(es) == 3, (name, es)
+        for e in es:
+            want = 1 if e["api_base"] == NODE_B4 else 2
+            assert e.get("order") == want, (name, e)
+            assert e.get("timeout") == timeouts[name], (name, e, timeouts[name])
+        assert sorted(e["api_base"] for e in es) == sorted([NODE_B4, NODE_E, NODE_F])
+    assert cfg["router_settings"] == default["router_settings"]
+    # Strip what the B4 list adds; the rest must equal the default render.
+    stripped = []
+    for m in cfg["model_list"]:
+        if m["litellm_params"]["api_base"] == NODE_B4:
+            continue
+        lp = {k: v for k, v in m["litellm_params"].items() if k != "order"}
+        stripped.append({**m, "litellm_params": lp})
+    assert stripped == default["model_list"], "B4 list changed more than order and B4"
+
+
+def test_ollama_nodes_map_entry_without_url_fails_loud():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "nourl.yaml")
+        with open(p, "w") as f:
+            yaml.safe_dump({"litellm": {"ollamaNodes": [{"order": 1}]}}, f)
+        rc, _, err = _render(values="values.yaml", expect_ok=False, extra_values=p,
+                             show_only=LITELLM_CONFIGMAP)
+    assert rc != 0, "the LiteLLM ConfigMap rendered a map entry with no url"
+    assert "litellm.ollamaNodes: a map entry needs url" in err, err
+    with open(os.path.join(_CHART, LITELLM_CONFIGMAP)) as f:
+        n = f.read().count(NO_URL_REQUIRED)
+    assert n == 2, "expected the no-url check in both model blocks, found %d" % n
+
+
 if __name__ == "__main__":
     if shutil.which("helm") is None:
         print("UNRUN  helm is not on PATH -- these checks did not run")
@@ -672,7 +828,7 @@ if __name__ == "__main__":
         print("UNRUN  PyYAML absent -- the minio shape checks parse the render and did not run")
         sys.exit(2)
 
-    EXPECTED_TEST_COUNT = 31
+    EXPECTED_TEST_COUNT = 36
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"

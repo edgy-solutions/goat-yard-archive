@@ -11,6 +11,19 @@ from langfuse import observe
 from .bible_mapping import BIBLE_BOOK_MAP
 from .verse_ref_query import parse_verse_query, verse_sort_key
 from . import printed_pages
+import httpx
+
+# Per-attempt limits on the API's own call to LiteLLM (ruling 20f). Without
+# them a hung or unreachable LiteLLM holds a search for the client default
+# (600 s). The litellm SDK in uv.lock (1.82.0) makes 3 attempts per call
+# whatever max_retries says (measured on loopback, 20 Dec 2026), each on a new
+# connection, so the worst case is about 3 x these plus backoff. CONNECT is
+# what bounds a dead node (SYNs unanswered); READ must exceed the proxy's own
+# per-server timeout plus one normal embedding, so the proxy can fail over to
+# its backup server inside one attempt. PROVISIONAL until the load leg is
+# scored; the chart sets both explicitly.
+EMBED_CONNECT_TIMEOUT_S = float(os.getenv("LITELLM_EMBED_CONNECT_TIMEOUT_S", "3"))
+EMBED_READ_TIMEOUT_S = float(os.getenv("LITELLM_EMBED_READ_TIMEOUT_S", "40"))
 
 class GillSearchEngine:
     def __init__(self):
@@ -84,6 +97,7 @@ class GillSearchEngine:
                 api_key="anything",
                 input=[text],
                 api_base=api_base,
+                timeout=httpx.Timeout(EMBED_READ_TIMEOUT_S, connect=EMBED_CONNECT_TIMEOUT_S),
                 metadata={
                     "generation_name": "gill-search-query",
                     "environment": os.getenv("APP_ENV", "development")

@@ -38,7 +38,11 @@ from .verse_ref_query import VerseQueryRefused, verse_sort_key
 from . import printed_pages
 from . import stage_health
 from . import answer_failure
+from . import answer_deadline
 from . import debug_gate
+from . import search_check
+from . import answer_status
+from . import trace_identity
 
 # Rate Limiting
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -215,6 +219,7 @@ async def lifespan(app: FastAPI):
     try:
         if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
             print("Initializing Langfuse integration for TitleLLM/DSPy...")
+            print("Langfuse: anonymous visitors are traced as 'anon', with no address; they are not told apart until the 0.4.0 keyed hash.")
             # Disable auto-callbacks as they cause AttributeError with current versions
             litellm.success_callback = [] 
             litellm.failure_callback = []
@@ -249,6 +254,9 @@ async def lifespan(app: FastAPI):
     try:
         key_main = os.getenv("OPENROUTER_API_KEY")
         key_anon_check = os.getenv("OPENROUTER_API_KEY_ANON") or key_main # Fallback to main if no anon key
+        if answer_status.anonymous_falls_back():
+            # RULING_20261220aa: the fallback is kept, never silent (also in /api/health/search).
+            print("WARNING: " + answer_status.ANON_FALLBACK_WARNING)
 
         if key_main:
             # Initialize Auth LM with usage flag
@@ -447,6 +455,9 @@ class FeedbackRequest(BaseModel):
 async def search(request: Request, req: SearchRequest):
     import time
     t0 = time.perf_counter()
+    # The answer stage's deadline counts from here (answer_deadline, ruling
+    # 20261220r): the page gives up 90 s after it sent this request.
+    request_started = time.monotonic()
 
     if not search_engine:
         raise HTTPException(status_code=500, detail="Search Engine not initialized")
@@ -932,7 +943,9 @@ async def search(request: Request, req: SearchRequest):
             target_lm = lm_auth if (hasattr(request.state, "user_id") and request.state.user_id) else lm_anon
             
             with dspy.context(lm=target_lm):
-                user_id = request.state.user_id if request.state.user_id else f"anon-{get_real_remote_address(request)}"
+                # No visitor address goes to Langfuse (ruling 20261221h): an anonymous
+                # visitor is "anon" until the 0.4.0 keyed hash. See trace_identity.py.
+                user_id = trace_identity.langfuse_user_id(request.state.user_id)
                 
                 lf_client = None
                 if os.getenv("LANGFUSE_PUBLIC_KEY"):
@@ -1012,15 +1025,21 @@ async def search(request: Request, req: SearchRequest):
                     available_books_str = ", ".join(books) if books else "Unknown"
 
                     t7 = time.perf_counter()
-                    # 90s matches the frontend's per-request timeout. The bot's
-                    # LLM-generation step plus the optional LLM-repair fallback
-                    # (when difflib can't repair an unverified quote) can push
-                    # the total well past 60s on cold cache or with multiple
-                    # repairs needed.
-                    pred = await asyncio.wait_for(
-                        asyncio.to_thread(bot, question=req.query, context_chunks=raw_results, available_books=available_books_str),
-                        timeout=90.0
-                    )
+                    # Ruling 20261220r: every model call the bot makes ends by
+                    # the deadline (answer_deadline.run_bounded cancels it), so
+                    # none is left running after the page gives up. The deadline
+                    # is set BEFORE to_thread, which copies it into the worker
+                    # thread. This wait ends a little after the deadline, so the
+                    # bot's own AnswerDeadlineExceeded (a TimeoutError) is what
+                    # normally lands in the except below.
+                    _deadline_token = answer_deadline.start(request_started)
+                    try:
+                        pred = await asyncio.wait_for(
+                            asyncio.to_thread(bot, question=req.query, context_chunks=raw_results, available_books=available_books_str),
+                            timeout=answer_deadline.server_wait_s(request_started)
+                        )
+                    finally:
+                        answer_deadline.clear(_deadline_token)
                     t8 = time.perf_counter()
                     print(f"[TIMING] LLM generation (bot): {t8-t7:.3f}s")
 
@@ -1117,7 +1136,7 @@ async def search(request: Request, req: SearchRequest):
                         
                 except asyncio.TimeoutError:
                     if generation:
-                        generation.update(level="ERROR", status_message="LLM generation timed out after 60 seconds")
+                        generation.update(level="ERROR", status_message="LLM generation stopped at the answer deadline (answer_deadline)")
                     answer = "The learned Doctor's quill moves slowly, and the ink has dried before a response could be penned. Please try again."
                     verified = False
                 except Exception as e:
@@ -1231,6 +1250,9 @@ async def search(request: Request, req: SearchRequest):
             if stages_capture is not None:
                 stages_capture["answer_error"] = _answer_failure_detail
                 stages_capture["answer_failure_kind"] = _answer_failure_kind
+        # RULING_20261220x item 4: the passive answer status /api/health/search
+        # reports. Once per answer-stage attempt; a fixed kind or None.
+        _answer_status.record(_answer_failure_kind)
 
     tf = time.perf_counter()
     print(f"[TIMING] Total request: {tf-t0:.3f}s")
@@ -1309,7 +1331,26 @@ async def feedback(req: FeedbackRequest):
         return {"status": "ok"}
     except Exception as e:
         print(f"Failed to submit feedback score: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to record feedback: {e}")
+        raise HTTPException(status_code=500, detail="Failed to record feedback")
+
+# 20d item 11: a check address that runs a real search, for an outside monitor.
+# Under /api/ because worker.js forwards only /api/* to the cluster. One real
+# retrieval per SEARCH_CHECK_CACHE_S per process; no model call beyond the
+# query embedding; fixed strings only. See backend/search_check.py.
+_search_check = search_check.from_env(lambda: search_engine)
+# RULING_20261220x item 4: passive status of the answer half, which the check
+# above never calls: the last answer-stage outcome in this process, and each
+# OpenRouter key's used share of its limit (a no-model call, cached). The HTTP
+# status stays the search's alone. See backend/answer_status.py.
+_answer_status = answer_status.AnswerStatus()
+_key_usage = answer_status.key_usage_from_env()
+
+@app.get("/api/health/search")
+async def health_search():
+    (body, ok), usage = await asyncio.gather(_search_check.result(), _key_usage.body())
+    body = dict(body, answer=_answer_status.body(), openrouter=usage)
+    return JSONResponse(status_code=200 if ok else 503, content=body,
+                        headers={"Cache-Control": "no-store"})
 
 @app.get("/health")
 async def health_check():

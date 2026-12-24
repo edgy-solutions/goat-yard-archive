@@ -141,8 +141,11 @@ def test_the_BACKENDs_OWN_baml_functions_resolve_to_a_RETRYING_client():
     # defined policy. A function moved to a client with no policy fails here
     # even though nothing in main.baml changed.
     called = set()
+    # Population: the backend's own modules. Test files and mutation harnesses
+    # (mutate_*.py) are excluded: a harness holds mutant SOURCE as strings, and
+    # one such string (".b.GenerateGillAnswer(") was read here as a call.
     for fn in sorted(f for f in os.listdir(_HERE)
-                     if f.endswith(".py") and not f.startswith("test_")):
+                     if f.endswith(".py") and not f.startswith(("test_", "mutate_"))):
         text = io.open(os.path.join(_HERE, fn), encoding="utf-8").read()
         called.update(re.findall(r"\bb\.([A-Z][A-Za-z0-9_]*)\s*\(", text))
     assert called, "liveness: found no b.<Function>() calls in backend/"
