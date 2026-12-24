@@ -111,10 +111,10 @@ FLAG = "GILL_STRUCTURED_ANSWER"
 WITNESS_ID = "predestination_001"
 WITNESS_QUERY = "What does Gill teach about predestination?"
 
-# backend/main.py:15, copied rather than imported: this script runs against a
+# backend/main.py _SID_IN_ANSWER_RE (mixed case since F5), copied rather than imported: this script runs against a
 # cluster from an operator's shell and must not need the backend importable.
 # test_accept_0_3_3.py asserts the two patterns have not drifted apart.
-SID_RE = re.compile(r"\[([A-Z0-9_]+_S\d+)\]")
+SID_RE = re.compile(r"\[([A-Za-z0-9_]+_S\d+)\]")
 
 # D-006: a provider exception is interpolated into the `answer` field and
 # returned at HTTP 200. A 200 is therefore not evidence that an answer was

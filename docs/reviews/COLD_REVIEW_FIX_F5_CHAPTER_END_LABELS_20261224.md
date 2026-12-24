@@ -40,3 +40,26 @@ The change does what it says. No blocker, no should-fix.
   rehearsal, with every suite (ruling 22h).
 
 No check of fixes: the review found nothing to fix (ruling 20261223o, precedent R17).
+
+
+## Addendum 2026-12-24T05:27Z: follow-up R19 (cold review EL)
+
+evals/accept_0_3_3.py keeps its own copy of main.py's label pattern (`SID_RE`). Its test,
+evals/test_accept_0_3_3.py, asserts that the copy equals main.py's pattern. After this fix it did not (65/66 on the
+rehearsal). The copy is now main.py's mixed-case pattern.
+
+Cold review EL: no blocker. One minor should-fix: there was no witness_draw case with a chapter-end label. Two checks
+are added for it (66 -> 68 checks). An answer citing only [NUMBERS_10_End_S1] is a clean draw, and that label is
+recorded as cited. With the old upper-case pattern restored on a copy, the run gives 65/68: the pattern-equality check
+and both new checks fail.
+
+Behaviour change, as EL describes it, and intended: an answer citing only chapter-end labels no longer fails
+witness_draw with "cites no sentence id". It goes on to the orphan and verified checks. A fully lower-case label is now
+read too, and becomes an orphan, because context labels are stored verbatim.
+
+Every suite was run in place on this tree with the change: 21 of 21 passed, before the two checks were added. The
+eval test was re-run after: 68/68.
+
+Does NOT solve: evals/run_eval.py:93 `SID_FORMAT_RE` (and RANGE_RE, line 94) still admit upper case only, on purpose
+according to their comment. So run_eval drops chapter-end labels and undercounts their citations. This is listed
+as a register candidate, not fixed here.
