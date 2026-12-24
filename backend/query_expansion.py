@@ -54,6 +54,7 @@ touch the answer.
 """
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 from typing import Awaitable, Callable, Optional
@@ -254,6 +255,36 @@ def _extract_spans(text: str, lengths: tuple[int, ...] = SPAN_LENGTHS) -> list[s
     return spans
 
 
+async def _embed_span_outcome(
+    embed_fn: Callable[[str], Awaitable[list[float]]], span: str
+) -> tuple[str, object]:
+    """F19: embed one span and keep the outcome, so that every span can be
+    started at once and the outcomes still read one by one, in the old span
+    order, under the old rules.
+
+      ("ok", vector)  the call returned.
+      ("error", exc)  it raised an Exception, or embed_fn raised before
+                      returning an awaitable. The caller logs it and marks
+                      the vector tier degraded, as the old loop did.
+      ("base", exc)   it raised a BaseException other than cancellation
+                      (SystemExit, KeyboardInterrupt). The caller raises it
+                      again only if the old loop would have reached this
+                      span. Kept here, asyncio does not raise it out of the
+                      event loop from inside the task.
+
+    Cancellation is not kept: it cancels the task, and awaiting the task
+    raises CancelledError, as the old loop's await did.
+    """
+    try:
+        return "ok", await embed_fn(span)
+    except Exception as e:
+        return "error", e
+    except asyncio.CancelledError:
+        raise
+    except BaseException as e:
+        return "base", e
+
+
 async def expand_query(
     raw_query: str,
     embed_fn: Optional[Callable[[str], Awaitable[list[float]]]] = None,
@@ -360,29 +391,48 @@ async def expand_query(
             # questions ('exclusive psalmist' inside "was gill an
             # exclusive psalmist?") stay tight against the key even
             # when the whole query dilutes.
+            #
+            # F19: every span's embedding is started at once, instead of one
+            # call after another (a 24-word question made 46 calls in a row).
+            # The outcomes are read in the old span order under the old rules,
+            # so the matches, the degraded flag and the lines printed here are
+            # the same as before. When every key has matched, or a raise ends
+            # the loop, the spans not yet read are cancelled and not waited
+            # for: the old loop never asked for them.
             unmatched_terms = [t for t in THEOLOGICAL_THESAURUS if t not in matched_terms]
             if unmatched_terms:
-                for span in _extract_spans(raw_query):
-                    try:
-                        span_vec = await embed_fn(span)
-                    except Exception as e:
-                        print(f"[EXPANSION] span embed failed for {span!r}: {e}")
-                        vector_degraded = True
-                        continue
-                    for term in list(unmatched_terms):
-                        if term in matched_terms:
+                spans = _extract_spans(raw_query)
+                tasks = [
+                    asyncio.ensure_future(_embed_span_outcome(embed_fn, span))
+                    for span in spans
+                ]
+                try:
+                    for span, task in zip(spans, tasks):
+                        kind, span_vec = await task
+                        if kind == "base":
+                            raise span_vec
+                        if kind == "error":
+                            print(f"[EXPANSION] span embed failed for {span!r}: {span_vec}")
+                            vector_degraded = True
                             continue
-                        d = _cosine_distance(span_vec, _KEY_EMBEDDINGS[term])
-                        if d <= VECTOR_MATCH_THRESHOLD:
-                            matches.append({
-                                "term": term, "method": "vector",
-                                "distance": round(d, 4),
-                                "matched_span": span,
-                            })
-                            matched_terms.add(term)
-                            unmatched_terms.remove(term)
-                    if not unmatched_terms:
-                        break  # every key matched, stop scanning spans
+                        for term in list(unmatched_terms):
+                            if term in matched_terms:
+                                continue
+                            d = _cosine_distance(span_vec, _KEY_EMBEDDINGS[term])
+                            if d <= VECTOR_MATCH_THRESHOLD:
+                                matches.append({
+                                    "term": term, "method": "vector",
+                                    "distance": round(d, 4),
+                                    "matched_span": span,
+                                })
+                                matched_terms.add(term)
+                                unmatched_terms.remove(term)
+                        if not unmatched_terms:
+                            break  # every key matched, stop scanning spans
+                finally:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
 
     # Sort near-misses by distance ascending — closest suspect first.
     near_misses.sort(key=lambda x: x["distance"])
