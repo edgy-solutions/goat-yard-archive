@@ -46,8 +46,11 @@ def r1():
 
 
 def r2():
+    # Every bucket the base list creates is read-only or private: any other
+    # policy (public, upload, a custom name) fails.
     out = _helm(_CHART, [])
-    bad = re.findall(r'createBucket \S+ "public"', out)
+    pols = re.findall(r'^\s*createBucket \S+ "([^"]*)"', out, re.M)
+    bad = [p for p in pols if p not in ("download", "none")]
     assert not bad, "found %r" % bad
 
 
