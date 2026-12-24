@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Dr. Voluminous</title>
+  <!-- "DV" monogram in the header's colours (sign-in button pair, #4A3B32 and #E6D5B8; amber rule #B45309).
+       Letterforms drawn after the header's Playfair Display Bold, not traced from the font. -->
+  <rect width="64" height="64" rx="12" fill="#4A3B32"/>
+  <g fill="#E6D5B8" fill-rule="evenodd">
+    <path d="M6 16H19C28 16 33.5 22 33.5 30C33.5 38 28 44 19 44H6V42H9V18H6ZM15 18.5H18C24 18.5 27.5 23 27.5 30C27.5 37 24 41.5 18 41.5H15Z"/>
+    <path d="M34 16H45V18H42.5L47.5 36L54 18H52V16H60V18H57.5L49 44H45L37 18H34Z"/>
+  </g>
+  <rect x="12" y="50" width="40" height="2.5" fill="#B45309"/>
+</svg>
