@@ -42,6 +42,185 @@ sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from baml_client import b
 from baml_client.types import VerseChunk
 
+# F29: a chapter heading can stand in the middle of a page. The page metadata names one chapter,
+# so the verses on the other side of the heading were labelled with the wrong chapter.
+# Heading forms, at a line start only: "# Chapter N", "## Chapter N", "# Chapter N.",
+# "CHAP. N.", "## CHAP. N.", "**CHAP. N.**" (N a Roman numeral or digits).
+CHAPTER_HEAD_RE = re.compile(
+    r'^(?:#{1,2}[ \t]*Chapter[ \t]+|(?:#{1,2}[ \t]*)?(?:\*\*)?CHAP\.[ \t]*)([IVXLC]+|[0-9]+)(?![A-Za-z0-9])',
+    re.M)
+
+
+def chapter_number(token: str) -> int:
+    """Chapter number of a Roman (I V X L C) or digit token."""
+    token = token.strip().upper()
+    if token.isascii() and token.isdigit():
+        return int(token)
+    values = {'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100}
+    total = 0
+    for i, ch in enumerate(token):
+        v = values[ch]
+        if i + 1 < len(token) and values[token[i + 1]] > v:
+            total -= v
+        else:
+            total += v
+    return total
+
+
+def chapter_heads(text: str) -> List[Tuple[int, int]]:
+    """[(position, chapter number), ...] in order; a heading repeating the previous number is dropped."""
+    heads = []
+    for m in CHAPTER_HEAD_RE.finditer(text):
+        n = chapter_number(m.group(1))
+        if heads and heads[-1][1] == n:
+            continue
+        heads.append((m.start(), n))
+    return heads
+
+
+def page_start_chapter(meta_chapter: int, heads: List[Tuple[int, int]]) -> Optional[int]:
+    """The chapter in force at the top of the page, or None when this page cannot say."""
+    if not heads:
+        return meta_chapter
+    n0 = heads[0][1]
+    if n0 == 1:
+        # a new book starts on this page
+        return meta_chapter if meta_chapter != 1 else None
+    if meta_chapter == n0:
+        return n0 - 1
+    if meta_chapter == n0 - 1:
+        return meta_chapter
+    logging.warning(
+        f"  [F29] Page metadata chapter {meta_chapter} does not match the first chapter "
+        f"heading on the page ({n0}); using the metadata chapter {meta_chapter} for the top of the page"
+    )
+    return meta_chapter
+
+
+def chapter_at(pos: int, heads: List[Tuple[int, int]], start: Optional[int]) -> Optional[int]:
+    """The chapter in force at text position pos."""
+    chapter = start
+    for head_pos, n in heads:
+        if head_pos <= pos:
+            chapter = n
+        else:
+            break
+    return chapter
+
+
+# F29 round 2: KJV chapter lengths as an outside witness. A verse label that names a verse the KJV
+# chapter does not have is impossible; it shows a wrong heading number or an out-of-order marker.
+_KJV_CACHE = {}
+
+
+def kjv_usfm_directory():
+    """The eng-kjv2006_usfm directory, looked up as get_md.get_english_usfm_directory does
+    ($COMMENTARY_DATA_DIR/../bibles, then next to the script). When neither exists, the first
+    candidate is returned so that the error can name it."""
+    env_dir = os.getenv("COMMENTARY_DATA_DIR")
+    bibles_dir = Path(env_dir).parent / "bibles" if env_dir else Path(__file__).parent
+    first = bibles_dir / 'eng-kjv2006_usfm'
+    if first.exists():
+        return first
+    second = Path(__file__).parent / 'eng-kjv2006_usfm'
+    return second if second.exists() else first
+
+
+def kjv_chapter_lengths(usfm_dir) -> Dict[str, Dict[int, int]]:
+    """{BOOK_NAME_UPPER: {chapter: last verse}} from eng-kjv2006 USFM (\\h name, \\c, \\v)."""
+    lengths = {}
+    for fn in sorted(os.listdir(usfm_dir)):
+        if not fn.endswith(".usfm"):
+            continue
+        name = None
+        ch = None
+        with open(os.path.join(str(usfm_dir), fn), encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"\\h\s+(.+)", line)
+                if m and name is None:
+                    name = m.group(1).strip().upper()
+                    lengths[name] = {}
+                m = re.match(r"\\c\s+(\d+)", line)
+                if m and name is not None:
+                    ch = int(m.group(1))
+                    lengths[name][ch] = 0
+                # a verse range ("\v 2-3") counts its last number
+                for m in re.finditer(r"\\v\s+([0-9]+)(?:\s*[-\u2013]\s*([0-9]+))?", line):
+                    if name is not None and ch is not None:
+                        last = int(m.group(2) or m.group(1))
+                        lengths[name][ch] = max(lengths[name][ch], last)
+    return lengths
+
+
+def get_kjv_lengths():
+    """kjv_chapter_lengths, loaded once and cached. None (with one ERROR) when not found or unreadable."""
+    if "lengths" not in _KJV_CACHE:
+        usfm_dir = kjv_usfm_directory()
+        try:
+            lengths = kjv_chapter_lengths(usfm_dir)
+            if not lengths:
+                raise ValueError("no USFM books found")
+        except Exception as e:  # noqa: BLE001 - any failure means no guard
+            logging.error(f"  [F29] KJV chapter lengths not available from {usfm_dir} ({type(e).__name__}: {e}); "
+                          f"chapter labels use the headings alone")
+            lengths = None
+        _KJV_CACHE["lengths"] = lengths
+    return _KJV_CACHE["lengths"]
+
+
+def label_possible(lengths, book, chapter, verse):
+    """True/False: does the KJV have this chapter and verse. None: the book is not in lengths."""
+    book_lengths = lengths.get(str(book).upper()) if lengths else None
+    if book_lengths is None:
+        return None
+    return chapter in book_lengths and 1 <= verse <= book_lengths[chapter]
+
+
+def kjv_guard_book(lengths, book):
+    """lengths when the book is in the KJV table; otherwise None, with one WARNING per book name."""
+    if lengths is None:
+        return None
+    if label_possible(lengths, book, 1, 1) is None:
+        warned = _KJV_CACHE.setdefault("warned", set())
+        if str(book) not in warned:
+            warned.add(str(book))
+            logging.warning(f"  [F29] book name {book!r} matches no KJV USFM title; the KJV guard is off for this book")
+        return None
+    return lengths
+
+
+def trusted_heads(text, heads, meta, lengths, book, page_name):
+    """F29 round 3: keep only the headings whose number can be trusted. A heading counts when its chapter
+    is meta-1 .. meta+1 (a later heading may count on, one more for each heading kept before it), or is 1
+    (a new book). With KJV lengths (`lengths` already checked for the book): the chapter must exist in the
+    book, and a heading 1 is a new book only when the running chapter before it is the book's last chapter
+    (a page whose metadata chapter is 1 is a book start and is kept). Any other heading is ignored
+    with one WARNING naming page, heading text and number."""
+    book_len = lengths.get(str(book).upper()) if lengths else None
+    kept = []
+    base, running = meta, meta
+    for pos, n in heads:
+        reason = None
+        if n == 1:
+            # a running chapter the book does not have means the metadata is already on the new book
+            if book_len is not None and meta != 1 and running in book_len and running != max(book_len):
+                reason = f"a heading 1 where the running chapter {running} is not the last chapter of {book}"
+        elif not (base - 1 <= n <= base + 1 + len(kept)):
+            reason = f"chapter {n} is not near the page's chapter {meta}"
+        elif book_len is not None and n not in book_len:
+            reason = f"{book} has no chapter {n}"
+        if reason:
+            end = text.find("\n", pos)
+            line = text[pos:end if end != -1 else len(text)][:40]
+            logging.warning(f"  [F29] heading ignored on page {page_name}: {line!r} (number {n}); {reason}")
+            continue
+        kept.append((pos, n))
+        running = n
+        if n == 1:
+            base = 1
+    return kept
+
+
 class VerseAligner:
     """Aligns verse chunks to OCR bounding boxes."""
     
@@ -210,16 +389,18 @@ class VerseAligner:
         else:
             page_tok = None
 
-        def _unplaced_ref(with_verse=None):
-            """Ref for text whose chapter and/or verse the metadata cannot give."""
-            plain = f"{book} {chapter}" if chapter_known else f"{book}"
+        def _unplaced_ref(with_verse=None, chapter_unknown=False):
+            """Ref for text whose chapter and/or verse the metadata cannot give.
+            F29: chapter_unknown forces the unknown-chapter form on a page whose chapter is known."""
+            known = chapter_known and not chapter_unknown
+            plain = f"{book} {chapter}" if known else f"{book}"
             if page_tok is None:
                 logging.error(
                     f"  [F6] No usable page_name ({page_name!r}) for an unplaced ref "
                     f"(book {book}); using {plain!r}, which may collide with an intro"
                 )
                 return plain
-            if chapter_known:
+            if known:
                 return f"{book} {chapter} {page_tok}"
             if with_verse is not None:
                 return f"{book} {page_tok}:{with_verse}"
@@ -243,7 +424,54 @@ class VerseAligner:
             text = text[:footnote_match.start()]
             
         matches = list(self.verse_pattern.finditer(text))
-        
+
+        # F29: chapter headings inside the page. Only when the metadata chapter is known and the
+        # text has at least one heading; every other page is labelled exactly as before.
+        heads = chapter_heads(text) if chapter_known else []
+        lengths = None
+        if heads:
+            lengths = kjv_guard_book(get_kjv_lengths(), book)
+            heads = trusted_heads(text, heads, int(chapter_s), lengths, book, page_name)
+        use_heads = bool(heads)
+        c0 = None
+        new_book_pos = None  # a heading numbered 1 after the first verse marker: the book is not known
+        if use_heads:
+            c0 = page_start_chapter(int(chapter_s), heads)
+            if matches:
+                for head_pos, head_n in heads:
+                    if head_n == 1 and head_pos > matches[0].start():
+                        new_book_pos = head_pos
+                        break
+        # chapter of each heading; the heading number unless the KJV check below corrects it
+        head_chap = [n for _, n in heads]
+        if not (use_heads and matches and c0 is not None and new_book_pos is None and heads[0][1] != 1):
+            lengths = None  # steps 2 and 3 never touch these pages
+        if lengths is not None:
+            # F29 step 2: two readings of the page. A = (top meta, then meta+1), B = (top meta-1, then meta).
+            meta_i = int(chapter_s)
+            n0 = heads[0][1]
+            picked = "A" if (c0, n0) == (meta_i, meta_i + 1) else "B" if (c0, n0) == (meta_i - 1, meta_i) else None
+            if picked:
+                def _bad(top, hc):
+                    hs = [(hp, c) for (hp, _), c in zip(heads, hc)]
+                    return sum(
+                        1 for mt in matches
+                        if label_possible(lengths, book, chapter_at(mt.start(), hs, top), int(mt.group(1))) is False)
+                other_top = meta_i - 1 if picked == "A" else meta_i
+                other_hc = [other_top + 1 + i for i in range(len(heads))]
+                if _bad(c0, head_chap) > 0 and _bad(other_top, other_hc) == 0:
+                    logging.warning(
+                        f"  [F29] heading {n0} in the text conflicts with KJV chapter lengths; "
+                        f"page {page_name} ({book}) read as chapter {other_top} at the top and "
+                        f"chapter {other_hc[0]} after the first heading (metadata chapter {meta_i})")
+                    for (_, printed), counted in zip(heads[1:], other_hc[1:]):
+                        if printed != counted:
+                            logging.warning(
+                                f"  [F29] later heading {printed} counted on as chapter {counted} "
+                                f"(page {page_name}, {book})")
+                    c0 = other_top
+                    head_chap = other_hc
+
         # Handle spillover text (content before first "Ver.")
         if matches:
             first_match_start = matches[0].start()
@@ -254,7 +482,43 @@ class VerseAligner:
                     # It should be the verse BEFORE the first actual match
                     try:
                         first_verse_num = int(matches[0].group(1))
-                        if first_verse_num == 1:
+                        # the trusted headings that stand in the spillover; positions shifted by the strip
+                        lead = len(text[:first_match_start]) - len(text[:first_match_start].lstrip())
+                        sp_heads = [(hp - lead, hn) for hp, hn in heads if hp < first_match_start] if use_heads else []
+                        if use_heads and (first_verse_num == 1 or not sp_heads):
+                            # F29: the page has chapter headings; c0 is the chapter at the top of the page
+                            if sp_heads:
+                                split_idx, head_n = sp_heads[0]
+                                pre_content = spillover_content[:split_idx].strip()
+                                post_content = spillover_content[split_idx:].strip()
+                                if pre_content:
+                                    if c0 is not None:
+                                        pre_ref = f"{book} {c0} End"
+                                    else:
+                                        logging.warning(
+                                            f"  [F29] Chapter at the top of the page is not known ({book}); "
+                                            f"text before the heading gets the unplaced ref")
+                                        pre_ref = _unplaced_ref()
+                                    verses.append(self._create_verse_chunk(pre_content, pre_ref))
+                                # the header line itself is dropped; the rest is the chapter intro
+                                spillover_content = '\n'.join(post_content.split('\n')[1:]).strip()
+                                spillover_ref = f"{book} {head_chap[0]}"
+                            elif c0 is None:
+                                logging.warning(
+                                    f"  [F29] Chapter at the top of the page is not known ({book}); "
+                                    f"spillover gets the unplaced ref")
+                                spillover_ref = _unplaced_ref()
+                            elif first_verse_num == 1:
+                                spillover_ref = f"{book} {c0}"
+                            else:
+                                spillover_ref = f"{book} {c0}:{first_verse_num - 1}"
+                        elif use_heads:
+                            # a heading inside a spillover that ends in verse > 1: not specified, keep the old label
+                            logging.warning(
+                                f"  [F29] Chapter heading inside spillover before verse {first_verse_num} "
+                                f"({book}); keeping the metadata chapter {chapter}")
+                            spillover_ref = f"{book} {chapter}:{first_verse_num - 1}"
+                        elif first_verse_num == 1:
                             # Check for specific "Chapter" header in spillover to split Book Intro / Prev Chapter from Chapter Intro
                             # Matches "# Chapter I", "# Chapter 1", etc.
                             header_match = re.search(r'(?m)^#\s*Chapter\s+[IVXLC\d]+', spillover_content)
@@ -332,7 +596,40 @@ class VerseAligner:
                 continue
             
             found_verse_nums.add(int(verse_num))
-            if chapter_known:
+            if use_heads:
+                # F29: the chapter in force where this verse stands
+                if new_book_pos is not None and match.start() > new_book_pos:
+                    verse_ref = _unplaced_ref(verse_num, chapter_unknown=True)
+                    logging.error(
+                        f"  [F29] Verse marker {verse_num} follows a chapter heading numbered 1 in the "
+                        f"middle of the page; the book is not known from this page, verse kept as {verse_ref!r}"
+                    )
+                else:
+                    head_at = [(hp, c) for (hp, _), c in zip(heads, head_chap)]
+                    verse_chapter = chapter_at(match.start(), head_at, c0)
+                    if verse_chapter is None:
+                        logging.warning(
+                            f"  [F29] Chapter of verse marker {verse_num} not known from this page "
+                            f"(book {book}); using the metadata chapter {chapter}"
+                        )
+                        verse_chapter = chapter
+                    if lengths is not None and label_possible(lengths, book, verse_chapter, int(verse_num)) is False:
+                        # F29 step 3: a marker after a heading that belongs to the chapter before it
+                        before = [i for i, (hp, _) in enumerate(heads) if hp <= match.start()]
+                        if before:
+                            i = before[-1]
+                            earlier = c0 if i == 0 else head_chap[i - 1]
+                            if earlier is not None and label_possible(lengths, book, earlier, int(verse_num)):
+                                logging.warning(
+                                    f"  [F29] page {page_name}: verse {verse_num} after the heading for chapter "
+                                    f"{verse_chapter} is impossible there; labelled with chapter {earlier}")
+                                verse_chapter = earlier
+                        if label_possible(lengths, book, verse_chapter, int(verse_num)) is False:
+                            logging.error(
+                                f"  [F29] impossible label {book} {verse_chapter}:{verse_num} held "
+                                f"(page {page_name})")
+                    verse_ref = f"{book} {verse_chapter}:{verse_num}"
+            elif chapter_known:
                 verse_ref = f"{book} {chapter}:{verse_num}"
             else:
                 verse_ref = _unplaced_ref(verse_num)
