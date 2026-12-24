@@ -11,6 +11,14 @@ load_dotenv()
 # \c 1
 # \v 1 The book of the generation...
 
+# Footnotes "\f ... \f*" and cross-references "\x ... \x*", non-greedy, may span lines.
+_NOTE_BLOCK_RE = re.compile(r'\\(f|x)(?![A-Za-z0-9*]).*?\\\1\*', re.DOTALL)
+# A line whose first non-space token is a heading marker: the whole line goes.
+_HEADING_LINE_RE = re.compile(
+    r'^[ \t]*\\(?:s[1-4]?|ms[1-3]?|mr|r|d|sp|cl|mt[1-4]?)(?![A-Za-z0-9*]).*(?:\r?\n|\Z)',
+    re.MULTILINE,
+)
+
 def parse_usfm(directory):
     bible_map = {}
     
@@ -53,9 +61,17 @@ def parse_usfm(directory):
                     
                     # Clean the text (remove other USFM markers like \p, \q, footnotes)
                     # Clean the text (remove other USFM markers like \p, \q, footnotes)
+                    # 0. Remove non-verse text before any tag stripping (F34):
+                    #    footnote / cross-reference blocks (may span a line break;
+                    #    replaced by one space so two words are never joined) and
+                    #    whole heading lines (psalm section headings, epistle
+                    #    subscriptions).
+                    clean_text = _NOTE_BLOCK_RE.sub(' ', verse_text)
+                    clean_text = _HEADING_LINE_RE.sub('', clean_text)
+
                     # 1. Remove Strong's numbers: |strong="G1234"
                     # The pattern is |key="value" attached to words
-                    clean_text = re.sub(r'\|strong="[^"]*"', '', verse_text)
+                    clean_text = re.sub(r'\|strong="[^"]*"', '', clean_text)
                     
                     # 2. Aggressive strip of remaining backslash commands (USFM tags) and KJV formatting
                     clean_text = re.sub(r'\\[a-z0-9]+\*?', '', clean_text) # Standard USFM tags
