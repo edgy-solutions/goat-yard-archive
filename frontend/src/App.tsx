@@ -659,7 +659,7 @@ function App() {
                 />
 
                 {/* Main Content Area - 50/50 split, padded by the search bar's measured height */}
-                <div className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 flex flex-col" style={{ paddingBottom: searchBarHeight }}>
+                <main className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 flex flex-col" style={{ paddingBottom: searchBarHeight }}>
 
                     {/* Empty State */}
                     {!response && !loading && !error && (
@@ -1069,7 +1069,7 @@ function App() {
                         </div>
                     )}
 
-                </div>
+                </main>
 
                 {/* Floating Search Bar - with gradient fade backdrop */}
                 <div ref={searchBarRef} className="absolute bottom-0 left-0 right-0 pointer-events-none z-20">

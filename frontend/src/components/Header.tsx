@@ -7,7 +7,7 @@ interface HeaderProps {
 
 export default function Header({ onOpenAbout, onOpenContact }: HeaderProps) {
     return (
-        <div className="header-container p-4 lg:p-6 border-b border-[#D7CCC8] bg-[#FDFBF7]/90 backdrop-blur-md flex justify-between items-center sticky top-0 z-50 shadow-[0_4px_12px_-4px_rgba(44,36,27,0.1)] transition-all">
+        <header className="header-container p-4 lg:p-6 border-b border-[#D7CCC8] bg-[#FDFBF7]/90 backdrop-blur-md flex justify-between items-center sticky top-0 z-50 shadow-[0_4px_12px_-4px_rgba(44,36,27,0.1)] transition-all">
             <div className="header-left flex flex-col items-start gap-0.5">
                 <h1 className="header-title font-serif text-2xl font-bold text-[#4A3B32] tracking-tight leading-none">
                     Dr. Voluminous
@@ -45,6 +45,6 @@ export default function Header({ onOpenAbout, onOpenContact }: HeaderProps) {
                     </SignedIn>
                 </div>
             </div>
-        </div>
+        </header>
     );
 }
