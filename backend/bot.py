@@ -681,9 +681,14 @@ _ZONE3_NEGATION_RE = re.compile(
 # chr() so this file holds no non-ASCII. Known limit, unchanged: the label
 # part reads upper case only.
 _QUOTE_MARKS = '"' + chr(0x201C) + chr(0x201D)
+# The label is its own whole constant, so test_sid_collisions_f44 (which reads
+# id-shape regexes from this file's string constants) sees it whole. The
+# non-capturing group keeps its text distinct from _LAST_SID_RE's, so the
+# test's count still pins it; it matches exactly the same strings.
+_QUOTE_AFTER_LABEL = r'(?:\[[A-Z0-9_]+_S\d+\])'
 _QUOTE_AFTER_MATCH_RE = re.compile(
     '[' + _QUOTE_MARKS + '].{1,200}?[' + _QUOTE_MARKS + ']'
-    '[^' + _QUOTE_MARKS + r'\n\[\]]{0,80}\[[A-Z0-9_]+_S\d+\]'
+    '[^' + _QUOTE_MARKS + r'\n\[\]]{0,80}' + _QUOTE_AFTER_LABEL
 )
 
 
