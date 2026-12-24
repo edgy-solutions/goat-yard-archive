@@ -90,7 +90,10 @@ def run(answer, cited, chunks, mod=bot):
 
 
 def failed(p):
-    return p.answer.startswith("Verification Failed")
+    # The citation check's refusal. On this base it is the "Verification Failed: ..." text; #30 (62a0b5e)
+    # replaces that text with bot.CITATION_CHECK_FAILED. Either base is judged by its own sentence.
+    plain = getattr(bot, "CITATION_CHECK_FAILED", None)
+    return p.answer == plain if plain else p.answer.startswith("Verification Failed")
 
 
 def quoted(cite, text=T5):

@@ -46,3 +46,23 @@ The change does what it says. No blocker, no should-fix.
   quote was not flagged.
 
 No check of fixes: the review found nothing to fix (ruling 20261223o, precedent R17).
+
+
+## Addendum 2026-12-24T05:27Z: follow-up R18 (cold review EL)
+
+The 0.4.0 rehearsal merged this fix beside #30 (62a0b5e), which replaces the citation check's refusal text with
+`bot.CITATION_CHECK_FAILED`. This test's `failed()` read the old text only, so on the rehearsal ABSENT failed and the
+"passes the citation check" arms passed on nothing. `failed()` now compares against the constant when the module
+has it, and falls back to the old text when it does not.
+
+Cold review EL: no blocker and no should-fix.
+- 32/32 on this base, on a rehearsal copy and on a copy of #30 with the F4 hunks applied.
+- The mutant `if len(pad_matches) == 1:` -> `if False:` gives 20 failures on each base.
+- EL noted that backend/test_chapter_end_labels.py has the same old-text check. It needs no change here: #30's
+  62a0b5e already changes that test to read `Prediction.verification_failed` and `missing_citations`, and the
+  rehearsal's copy passes 31/31. An edit on this branch would clash with #30's.
+
+Every suite was run in place on this tree with the change: 21 of 21 passed.
+
+Does NOT solve: the case where a base renames the constant. Then the test falls back to the old text, and ABSENT
+fails out loud.
