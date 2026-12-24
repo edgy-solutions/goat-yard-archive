@@ -49,7 +49,7 @@ try {
             meta('property', 'og:image', `${SITE_ORIGIN}/og-image.jpg`),
             meta('property', 'og:image:width', '1200'),
             meta('property', 'og:image:height', '630'),
-            meta('property', 'og:image:alt', 'Portrait of John Gill'),
+            meta('property', 'og:image:alt', "Dr. Voluminous: John Gill's Exposition of the Bible, searchable. John Gill reaches for a book on his shelves, with a globe beside him."),
             meta('name', 'twitter:card', 'summary_large_image'),
         ];
         if (route.view === 'chat') {
