@@ -94,6 +94,41 @@ class _Gen:
         self.kw = kw
 
 
+def test_timeout_kind_reaches_both_health_records():
+    # /api/health/search: _answer_status.record(_answer_failure_kind), after the handler.
+    handler = _timeout_handlers()
+    recs = [n for n in ast.walk(_search_fn()) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute) and n.func.attr == "record"
+            and isinstance(n.func.value, ast.Name) and n.func.value.id == "_answer_status"]
+    assert len(recs) == 1, "expected one _answer_status.record call, got %d" % len(recs)
+    rec = recs[0]
+    assert len(rec.args) == 1 and isinstance(rec.args[0], ast.Name) \
+        and rec.args[0].id == "_answer_failure_kind", ast.dump(rec)
+    assert rec.lineno > handler.end_lineno, "record() comes before the timeout handler"
+    # /health/stages: stage_health.record_request(answer_degraded=...) gives the kind.
+    reqs = [n for n in ast.walk(_search_fn()) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute) and n.func.attr == "record_request"
+            and isinstance(n.func.value, ast.Name) and n.func.value.id == "stage_health"]
+    # the early exits (no answer stage ran) pass answer_degraded=None; the one
+    # after the answer block reads the kind, and it is the last of them
+    reading = [r for r in reqs if any(
+        k.arg == "answer_degraded" and any(isinstance(x, ast.Name) and x.id == "_answer_failure_kind"
+                                           for x in ast.walk(k.value)) for k in r.keywords)]
+    assert len(reading) == 1, "expected one record_request reading the kind, got %d" % len(reading)
+    assert reading[0] is max(reqs, key=lambda r: r.lineno), "it is not the last record_request"
+    assert reading[0].lineno > handler.end_lineno
+    expr = {k.arg: k.value for k in reading[0].keywords}["answer_degraded"]
+    sentinel = object()
+
+    class _SH:
+        UNOBSERVABLE = sentinel
+    code = compile(ast.Expression(expr), "main.py:answer_degraded", "eval")
+    ns = _run_timeout_branch()
+    assert eval(code, {"_answer_failure_kind": ns["_answer_failure_kind"],
+                       "stage_health": _SH}) == af.KIND_TIMEOUT
+    assert eval(code, {"_answer_failure_kind": None, "stage_health": _SH}) is sentinel
+
+
 # --------------------------------------------------------------------------
 
 def test_timeout_branch_sets_the_timeout_kind():
@@ -175,7 +210,7 @@ def test_other_kinds_and_texts_are_unchanged():
 
 # --------------------------------------------------------------------------
 
-EXPECTED_TEST_COUNT = 6
+EXPECTED_TEST_COUNT = 7
 
 if __name__ == "__main__":
     tests = sorted((n, f) for n, f in list(globals().items())

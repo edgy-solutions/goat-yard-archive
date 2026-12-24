@@ -39,9 +39,9 @@ rather than a cleanup done in passing.
 """
 from typing import Optional
 
-# The two failure kinds this path can produce.
+# The failure kinds this path can produce (KIND_TIMEOUT, below, is the third).
 #
-# Both strings are already members of stage_health.ANSWER_DEGRADED_REASONS.
+# Every one of them is a member of stage_health.ANSWER_DEGRADED_REASONS.
 # They are spelled here rather than imported so this module stays importable
 # on its own, and backend/test_d006_no_provider_error_in_answer.py asserts the
 # membership -- so a rename on either side fails a test instead of silently
