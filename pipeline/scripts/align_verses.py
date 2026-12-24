@@ -697,13 +697,53 @@ class VerseAligner:
         
         # Handle matches
         found_verse_nums = set()
-        for match in matches:
+
+        def _f38_intro_chunks(span_heads, span_end, verse_num):
+            """F38: the text after each trusted chapter heading inside one marker's span is that
+            chapter's introduction (not part of the verse before it). The heading line is dropped; the
+            rest, up to the next such heading or the end of the span, is one chunk labelled
+            "<BOOK> <n>" (the form the top-of-page path uses)."""
+            out = []
+            for k, i in enumerate(span_heads):
+                seg_end = heads[span_heads[k + 1]][0] if k + 1 < len(span_heads) else span_end
+                # the heading line is dropped, and so is any other chapter-heading line (a doubled heading)
+                rest = '\n'.join(
+                    l for l in text[heads[i][0]:seg_end].split('\n')[1:] if not CHAPTER_HEAD_RE.match(l)
+                ).strip()
+                if not rest:
+                    continue
+                if new_book_pos is not None and heads[i][0] >= new_book_pos and not new_book_titled:
+                    intro_ref = _unplaced_ref(chapter_unknown=True)
+                    logging.error(
+                        f"  [F38] chapter introduction after heading {head_chap[i]} on page {page_name} "
+                        f"(cut from verse marker {verse_num}) follows a new-book heading the page does not "
+                        f"confirm; the book is not known, kept as {intro_ref!r}"
+                    )
+                else:
+                    intro_ref = f"{book} {head_chap[i]}"
+                    logging.info(
+                        f"  [F38] page {page_name}: chapter introduction cut from verse marker {verse_num}; "
+                        f"labelled {intro_ref!r}"
+                    )
+                out.append(self._create_verse_chunk(rest, intro_ref))
+            return out
+
+        for m_idx, match in enumerate(matches):
             verse_num = match.group(1)
             content = match.group(2).strip()
-            
+            intro_chunks = []
+            if use_heads:
+                # F38: trusted chapter headings inside this marker's span end the verse
+                span_end = matches[m_idx + 1].start() if m_idx + 1 < len(matches) else len(text)
+                span_heads = [i for i, (hp, _) in enumerate(heads) if match.cstart <= hp < span_end]
+                if span_heads:
+                    content = text[match.cstart:heads[span_heads[0]][0]].strip()
+                    intro_chunks = _f38_intro_chunks(span_heads, span_end, verse_num)
+
             if not content:
+                verses.extend(intro_chunks)
                 continue
-            
+
             found_verse_nums.add(int(verse_num))
             if use_heads:
                 # F29: the chapter in force where this verse stands
@@ -753,7 +793,8 @@ class VerseAligner:
                 content,
                 verse_ref
             ))
-            
+            verses.extend(intro_chunks)
+
         # Validation: Check for missing verses based on metadata range
         if verse_range:
             parts = verse_range.split('-')
