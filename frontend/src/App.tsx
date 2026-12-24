@@ -617,7 +617,8 @@ function App() {
     return (
         <div className="flex h-[100dvh] overflow-hidden font-serif bg-cream text-coffee relative selection:bg-[#E6D5B8] selection:text-[#2C241B]">
             <Toaster position="top-center" richColors />
-            <AnalyticsManager />
+            {/* Paused over Terms and Privacy: the consent box links to them in a new tab, where it would cover them. */}
+            <AnalyticsManager paused={view === 'privacy' || view === 'terms'} />
 
             <ReportModal
                 isOpen={reportModalOpen}
