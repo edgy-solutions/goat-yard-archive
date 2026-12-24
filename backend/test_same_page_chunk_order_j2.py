@@ -1,0 +1,403 @@
+"""J2 born test: two chunks on one vol+page get their letters in PAGE order.
+
+Run (from the worktree root, offline):
+    python -B -I backend/test_same_page_chunk_order_j2.py [dir-with-mutant-files]
+
+The fault: chunk identity is label + volume + page + index (F28), so two chunks
+with one label can sit on one page. sid_collisions gave them A, B in sorted
+chunk_id order, and chunk_id is a hash, so the second paragraph could be "A".
+ingest now stores position_on_page (the alignment-list index), gill_search
+returns it, sid_collisions sorts by it.
+
+Optional argument: a folder holding any of sid_collisions.py, gill_search.py,
+ingest.py, setup_weaviate_schema.py (flat). A file found there is used in
+place of the real one. This is how the mutants are tested; no real file is
+ever edited.
+
+Text below is invented ASCII.
+"""
+import ast
+import contextlib
+import importlib.util
+import io
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+MUT = sys.argv[1] if len(sys.argv) > 1 else None
+
+REAL = {
+    "sid_collisions.py": os.path.join(ROOT, "backend", "sid_collisions.py"),
+    "gill_search.py": os.path.join(ROOT, "backend", "gill_search.py"),
+    "ingest.py": os.path.join(ROOT, "pipeline", "scripts", "ingest.py"),
+    "setup_weaviate_schema.py": os.path.join(
+        ROOT, "pipeline", "scripts", "setup_weaviate_schema.py"),
+    "main.py": os.path.join(ROOT, "backend", "main.py"),
+}
+
+
+def path_of(name):
+    if MUT and os.path.exists(os.path.join(MUT, name)):
+        return os.path.join(MUT, name)
+    return REAL[name]
+
+
+def tree_of(name):
+    with open(path_of(name), "r", encoding="utf-8") as f:
+        return ast.parse(f.read())
+
+
+checks = 0
+failures = []
+
+
+def check(name, cond, detail=""):
+    global checks
+    checks += 1
+    if not cond:
+        failures.append(name)
+        print("FAIL: %s %s" % (name, detail))
+    else:
+        print("ok:   %s" % name)
+
+
+spec = importlib.util.spec_from_file_location("sid_collisions_under_test",
+                                              path_of("sid_collisions.py"))
+sc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sc)
+disambiguate = sc.disambiguate_sentence_ids
+
+
+def chunk(chunk_id, pos, page=622, vol=1, label="EXODUS_36_8", text="x."):
+    c = {
+        "chunk_id": chunk_id,
+        "verse_ref": "EXODUS 36:8",
+        "vol": vol,
+        "page": page,
+        "content": text,
+        "sentence_data": [{"sentence_id": "%s_S00" % label, "text": text,
+                           "index": 0}],
+    }
+    if pos != "absent":
+        c["position_on_page"] = pos
+    return c
+
+
+def sid(c):
+    return c["sentence_data"][0]["sentence_id"]
+
+
+def run(chunks):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        out = disambiguate(chunks)
+    return out, buf.getvalue()
+
+
+def letters(out):
+    return {c["chunk_id"]: sid(c) for c in out}
+
+
+# ---- 1. two chunks, chunk_id order is the REVERSE of position order --------
+first = chunk("zzzz-9", 0, text="first paragraph.")
+second = chunk("aaaa-1", 1, text="second paragraph.")
+o1, p1 = run([first, second])
+o2, p2 = run([second, first])
+check("two chunks: position 0 gets A despite the larger chunk_id (input 1)",
+      letters(o1) == {"zzzz-9": "EXODUS_36_8_V1P0622A_S00",
+                      "aaaa-1": "EXODUS_36_8_V1P0622B_S00"}, letters(o1))
+check("two chunks: same letters when the input order is swapped",
+      letters(o2) == letters(o1), (letters(o1), letters(o2)))
+check("two chunks: nothing printed when positions are all present",
+      p1 == "" and p2 == "", (p1, p2))
+
+# ---- 2. three chunks, positions 2,0,1, chunk_ids in another order ----------
+t_a = chunk("c-1", 2)
+t_b = chunk("c-2", 0)
+t_c = chunk("c-3", 1)
+o3, p3 = run([t_a, t_b, t_c])
+check("three chunks: letters follow positions (0=A, 1=B, 2=C)",
+      letters(o3) == {"c-2": "EXODUS_36_8_V1P0622A_S00",
+                      "c-3": "EXODUS_36_8_V1P0622B_S00",
+                      "c-1": "EXODUS_36_8_V1P0622C_S00"}, letters(o3))
+check("three chunks: result keeps the input order",
+      [c["chunk_id"] for c in o3] == ["c-1", "c-2", "c-3"])
+
+# ---- 3. one chunk without position_on_page ---------------------------------
+m_a = chunk("zzzz-9", 0)
+m_b = chunk("aaaa-1", "absent")
+o4, p4 = run([m_a, m_b])
+check("one missing: letters follow chunk_id (aaaa=A, zzzz=B)",
+      letters(o4) == {"aaaa-1": "EXODUS_36_8_V1P0622A_S00",
+                      "zzzz-9": "EXODUS_36_8_V1P0622B_S00"}, letters(o4))
+check("one missing: the [J2] order unknown line is printed, once, exact",
+      p4.strip() == "[J2] order unknown on vol 1 page 0622: "
+      "position_on_page missing for 1 of 2 chunks; letters follow chunk_id",
+      repr(p4))
+m_c = chunk("mmmm-5", None)
+o4b, p4b = run([m_a, m_c])
+check("None position counts as missing",
+      "[J2] order unknown" in p4b and "missing for 1 of 2" in p4b, repr(p4b))
+
+# ---- 4. equal positions ----------------------------------------------------
+e_a = chunk("zzzz-9", 3)
+e_b = chunk("aaaa-1", 3)
+o5, p5 = run([e_a, e_b])
+check("equal positions: letters follow chunk_id",
+      letters(o5) == {"aaaa-1": "EXODUS_36_8_V1P0622A_S00",
+                      "zzzz-9": "EXODUS_36_8_V1P0622B_S00"}, letters(o5))
+check("equal positions: the [J2] ERROR line is printed",
+      "[J2] ERROR two chunks claim position 3 on vol 1 page 0622" in p5,
+      repr(p5))
+
+# ---- 5. cross-page case unchanged ------------------------------------------
+x_a = chunk("zzzz-9", 0, page=622)
+x_b = chunk("aaaa-1", 0, page=640)
+o6, p6 = run([x_a, x_b])
+check("cross-page: no letters, the page is in the id",
+      letters(o6) == {"zzzz-9": "EXODUS_36_8_V1P0622_S00",
+                      "aaaa-1": "EXODUS_36_8_V1P0640_S00"}, letters(o6))
+check("cross-page: nothing printed (same position on different pages is fine)",
+      p6 == "", repr(p6))
+
+# ---- 6. main.py's sort key, copied by ast ----------------------------------
+main_tree = tree_of("main.py")
+first_sid_def = None
+sort_key = None
+for node in ast.walk(main_tree):
+    if isinstance(node, ast.FunctionDef) and node.name == "_first_sid":
+        first_sid_def = node
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "sort"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "raw_results"):
+        for kw in node.keywords:
+            if kw.arg == "key" and isinstance(kw.value, ast.Lambda):
+                sort_key = kw.value
+check("main.py: found _first_sid and the raw_results.sort key lambda",
+      first_sid_def is not None and sort_key is not None)
+ns = {}
+exec(compile(ast.Module(body=[first_sid_def], type_ignores=[]),
+             "main_first_sid", "exec"), ns)
+# Same verse label on both chunks, so verse_sort_key is one constant; _ref_order
+# is empty as for a non-range query.
+ns["verse_sort_key"] = lambda ref, order: 0
+ns["_ref_order"] = {}
+key_fn = eval(compile(ast.Expression(body=sort_key), "main_key", "eval"), ns)
+for label, src in (("input A,B", [first, second]), ("input B,A", [second, first])):
+    out, _ = run(src)
+    ordered = sorted(out, key=key_fn)
+    check("main.py sort key puts position 0 first (%s)" % label,
+          ordered[0]["chunk_id"] == "zzzz-9"
+          and ordered[1]["chunk_id"] == "aaaa-1",
+          [c["chunk_id"] for c in ordered])
+out3, _ = run([t_a, t_b, t_c])
+check("main.py sort key orders three chunks by position",
+      [c["chunk_id"] for c in sorted(out3, key=key_fn)]
+      == ["c-2", "c-3", "c-1"])
+
+# ---- 7. source checks ------------------------------------------------------
+gs = tree_of("gill_search.py")
+
+# chunk_return_properties, exec'd from the source
+crp_def = None
+for node in gs.body:
+    if isinstance(node, ast.FunctionDef) and node.name == "chunk_return_properties":
+        crp_def = node
+check("gill_search: module-level chunk_return_properties found",
+      crp_def is not None)
+crp_ns = {}
+exec(compile(ast.Module(body=[crp_def], type_ignores=[]), "crp", "exec"),
+     crp_ns)
+BASE = ["content", "verse_ref", "page_number", "volume", "scan_json",
+        "footnotes", "sentence_data", "lemma"]
+check("chunk_return_properties(False) is the old list, no position_on_page",
+      crp_ns["chunk_return_properties"](False) == BASE,
+      crp_ns["chunk_return_properties"](False))
+check("chunk_return_properties(True) adds position_on_page after page_number",
+      crp_ns["chunk_return_properties"](True)
+      == BASE[:3] + ["position_on_page"] + BASE[3:],
+      crp_ns["chunk_return_properties"](True))
+
+# the two fetch calls (hybrid, fetch_objects) pass the function, no literal
+fetch_calls = []
+for node in ast.walk(gs):
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("hybrid", "fetch_objects")
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == "query"
+            and isinstance(node.func.value.value, ast.Attribute)
+            and node.func.value.value.attr == "chunks"):
+        fetch_calls.append(node)
+check("gill_search: two chunk fetch calls (hybrid, fetch_objects) found",
+      sorted(c.func.attr for c in fetch_calls) == ["fetch_objects", "hybrid"],
+      len(fetch_calls))
+
+
+def _rp_call(call):
+    for kw in call.keywords:
+        if kw.arg == "return_properties":
+            v = kw.value
+            if (isinstance(v, ast.Call) and isinstance(v.func, ast.Name)
+                    and v.func.id == "chunk_return_properties"):
+                return v
+    return None
+
+
+check("gill_search: both fetch calls pass return_properties="
+      "chunk_return_properties(...)",
+      len(fetch_calls) == 2 and all(_rp_call(c) is not None
+                                    for c in fetch_calls))
+check("gill_search: no string literal position_on_page in either call",
+      len(fetch_calls) == 2 and not any(
+          isinstance(n, ast.Constant) and n.value == "position_on_page"
+          for c in fetch_calls for n in ast.walk(c)))
+check("gill_search: neither call passes a literal True to "
+      "chunk_return_properties",
+      len(fetch_calls) == 2 and all(
+          _rp_call(c) is not None and not any(
+              isinstance(a, ast.Constant) for a in _rp_call(c).args)
+          for c in fetch_calls))
+
+# lazy per-instance check, method exec'd by ast, fake collection
+import asyncio  # noqa: E402
+
+meth = None
+for node in ast.walk(gs):
+    if (isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_has_position_on_page"):
+        meth = node
+check("gill_search: _has_position_on_page found", meth is not None)
+mns = {}
+exec(compile(ast.Module(body=[meth], type_ignores=[]), "hp", "exec"), mns)
+has_pos = mns["_has_position_on_page"]
+
+
+class _Prop:
+    def __init__(self, name):
+        self.name = name
+
+
+class _Cfg:
+    def __init__(self, names):
+        self.properties = [_Prop(n) for n in names]
+
+
+class _Config:
+    def __init__(self, names=None, exc=None):
+        self.names, self.exc, self.calls = names, exc, 0
+
+    async def get(self):
+        self.calls += 1
+        if self.exc:
+            raise self.exc
+        return _Cfg(self.names)
+
+
+class _Chunks:
+    def __init__(self, config):
+        self.config = config
+
+
+class _Engine:
+    pass
+
+
+def probe(config):
+    eng = _Engine()
+    eng.chunks = _Chunks(config)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        first = asyncio.run(has_pos(eng))
+        second = asyncio.run(has_pos(eng))
+    return first, second, buf.getvalue()
+
+
+cfg_yes = _Config(names=["content", "page_number", "position_on_page"])
+r_yes = probe(cfg_yes)
+check("lazy check: property present -> True, config read once, no print",
+      r_yes == (True, True, "") and cfg_yes.calls == 1, (r_yes, cfg_yes.calls))
+cfg_no = _Config(names=["content", "page_number"])
+r_no = probe(cfg_no)
+check("lazy check: property absent -> False, one [J2] line, read once",
+      r_no[:2] == (False, False) and cfg_no.calls == 1
+      and r_no[2].strip() == "[J2] collection has no position_on_page; "
+      "same-page letters follow chunk_id until it is re-ingested", r_no)
+cfg_bad = _Config(exc=RuntimeError("down"))
+r_bad = probe(cfg_bad)
+check("lazy check: config read raises -> False, one [J2] line naming the "
+      "exception type, never raises",
+      r_bad[:2] == (False, False) and cfg_bad.calls == 1
+      and r_bad[2].strip() == "[J2] could not read collection properties "
+      "(RuntimeError); not requesting position_on_page", r_bad)
+
+result_dicts = []
+for node in ast.walk(gs):
+    if isinstance(node, ast.Dict):
+        keys = {k.value: v for k, v in zip(node.keys, node.values)
+                if isinstance(k, ast.Constant)}
+        if "chunk_id" in keys:
+            result_dicts.append(keys)
+
+
+def is_get_position(v):
+    return (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute)
+            and v.func.attr == "get" and len(v.args) >= 1
+            and isinstance(v.args[0], ast.Constant)
+            and v.args[0].value == "position_on_page"
+            and isinstance(v.func.value, ast.Attribute)
+            and v.func.value.attr == "properties")
+
+
+check("gill_search: every dict carrying chunk_id carries position_on_page "
+      "from obj.properties.get",
+      len(result_dicts) >= 1 and all(
+          "position_on_page" in d and is_get_position(d["position_on_page"])
+          for d in result_dicts), len(result_dicts))
+
+ig = tree_of("ingest.py")
+uuid_arg = None
+for node in ast.walk(ig):
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "chunk_uuid_key" and len(node.args) == 4
+            and isinstance(node.args[3], ast.Name)):
+        uuid_arg = node.args[3].id
+pos_value = None
+for node in ast.walk(ig):
+    if isinstance(node, ast.Dict):
+        for k, v in zip(node.keys, node.values):
+            if (isinstance(k, ast.Constant) and k.value == "position_on_page"
+                    and isinstance(node.keys[0], ast.Constant)):
+                if any(isinstance(kk, ast.Constant) and kk.value == "page_number"
+                       for kk in node.keys):
+                    pos_value = v
+check("ingest: chunk_uuid_key call with a Name as 4th argument found",
+      uuid_arg is not None)
+check("ingest: properties dict has position_on_page equal to that same Name",
+      isinstance(pos_value, ast.Name) and pos_value.id == uuid_arg,
+      (uuid_arg, ast.dump(pos_value) if pos_value is not None else None))
+
+st = tree_of("setup_weaviate_schema.py")
+found = False
+for node in ast.walk(st):
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "Property"):
+        kws = {kw.arg: kw.value for kw in node.keywords}
+        n = kws.get("name")
+        dt = kws.get("data_type")
+        if (isinstance(n, ast.Constant) and n.value == "position_on_page"
+                and isinstance(dt, ast.Attribute) and dt.attr == "INT"
+                and isinstance(dt.value, ast.Name) and dt.value.id == "DataType"):
+            found = True
+check("schema: Property position_on_page of DataType.INT", found)
+
+print()
+print("-" * 70)
+EXPECTED_CHECKS = 31
+print("checks %d, fails %d" % (checks, len(failures)))
+if checks != EXPECTED_CHECKS:
+    print("CHECK COUNT MOVED: expected %d, ran %d" % (EXPECTED_CHECKS, checks))
+if failures:
+    print("failing: %s" % ", ".join(failures))
+sys.exit(1 if (failures or checks != EXPECTED_CHECKS) else 0)
