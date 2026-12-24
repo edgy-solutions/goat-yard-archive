@@ -21,7 +21,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXPECTED_CHECKS = 43
+EXPECTED_CHECKS = 47
 
 SID1 = "[ZORBA_1_1_S01]"
 SID2 = "[ZORBA_1_2_S01]"
@@ -195,6 +195,29 @@ def main():
     a, rp, f, n = run(bot, 'Gill writes "%s." %s and then [Vol. 2, p. 5] and a note[^1].' % (REAL_ONE, SID1))
     check("unreadable: a bracket with no label (a volume and page, a footnote mark) is not a citation", not f and n == 0,
           (reasons(f), n))
+    a, rp, f, n = run(bot, 'Gill writes "%s." [ZORBA_1_1_S01] and [Zorba_1_1_End_S01 ZORBA_1_2_S01].' % REAL_ONE)
+    check("unreadable: a mixed-case unreadable bracket records unreadable_citation",
+          any(x["reason"] == "unreadable_citation" for x in f), (reasons(f), n))
+    a, rp, f, n = run(bot, 'Gill writes "%s." [ZORBA_1_1_S01] and [ZORBA_1_1_S1 ZORBA_1_2_S1].' % REAL_ONE)
+    check("unreadable: an unreadable bracket with one-digit S-numbers records unreadable_citation",
+          any(x["reason"] == "unreadable_citation" for x in f), (reasons(f), n))
+
+    # --- main.py's _labels_in_brackets, from main.py's own source by ast ---------------------------------
+    with open(os.path.join(ROOT, "backend", "main.py"), encoding="utf-8") as fh:
+        main_src = fh.read()
+    fns = [nd for nd in ast.parse(main_src).body if isinstance(nd, ast.FunctionDef) and nd.name == "_labels_in_brackets"]
+    assert len(fns) == 1, "_labels_in_brackets must be defined exactly once in main.py, found %d" % len(fns)
+    seg = ast.get_source_segment(main_src, fns[0])
+    imp = "from .bot import expand_cite_labels"
+    assert seg.count(imp) == 1, "%r must occur exactly once in _labels_in_brackets" % imp
+    ns = {"expand_cite_labels": bot.expand_cite_labels}
+    exec(compile(seg.replace(imp, "pass"), "main._labels_in_brackets", "exec"), ns)
+    lib = ns["_labels_in_brackets"]
+    check("main: _labels_in_brackets gives no label for an unreadable bracket (reversed range)",
+          lib(["ZORBA_1_1_S02-S01"]) == [], lib(["ZORBA_1_1_S02-S01"]))
+    check("main: _labels_in_brackets expands a range and a group in order",
+          lib(["ZORBA_1_1_S01-S02, ZORBA_1_2_S01"]) == ["ZORBA_1_1_S01", "ZORBA_1_1_S02", "ZORBA_1_2_S01"],
+          lib(["ZORBA_1_1_S01-S02, ZORBA_1_2_S01"]))
 
     # --- main.py's reader ------------------------------------------------------------------------------
     reader = main_reader()
