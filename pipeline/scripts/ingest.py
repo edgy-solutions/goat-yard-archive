@@ -130,6 +130,92 @@ def footnotes_across_pages(extract_footnotes, text_segments, page_texts):
     return footnotes
 
 
+def sentence_pages(raw_text, text_segments, sentences):
+    """Page index (0 is page P) on which each sentence starts, or None (F45).
+
+    raw_text is the verse text before clean_text; text_segments is the return of
+    split_text_by_pages for it; sentences is process_sentences's list of dicts.
+    Returns a list the length of sentences. Every entry is None if the segments do
+    not join back to raw_text. Matching is on whitespace-collapsed text (clean_text
+    joins lines): a sentence is located by its first 30 characters, searched forward
+    from the end of the previous match; no shorter key is tried (None if not found).
+    """
+    if not text_segments or "".join(seg for _, seg in text_segments) != raw_text:
+        return [None] * len(sentences)
+    starts = []
+    offset = 0
+    for page_index, segment in text_segments:
+        starts.append((offset, page_index))
+        offset += len(segment)
+    collapsed_chars = []
+    raw_index = []  # collapsed position -> index in raw_text
+    previous_space = False
+    for i, ch in enumerate(raw_text):
+        if ch.isspace():
+            if previous_space:
+                continue
+            collapsed_chars.append(" ")
+            previous_space = True
+        else:
+            collapsed_chars.append(ch)
+            previous_space = False
+        raw_index.append(i)
+    collapsed = "".join(collapsed_chars)
+    result = []
+    cursor = 0
+    for sentence in sentences:
+        full = " ".join(sentence["text"].split())
+        key = full[:30]
+        if not key:
+            result.append(None)
+            continue
+        c = collapsed.find(key, cursor)
+        if c == -1:
+            result.append(None)
+            continue
+        cursor = c + len(full) if collapsed.startswith(full, c) else c + len(key)
+        pos = raw_index[c]
+        found = None
+        for start, page_index in starts:
+            if start <= pos:
+                found = page_index
+        result.append(found)
+    return result
+
+
+def split_is_sure(raw_text, page_texts):
+    """True only if the 50-character anchor of raw_text is in the joined page texts exactly once (F45).
+
+    split_text_by_pages cuts at the first place that anchor is found, and takes the
+    whole text to be on page 0 when it is not found. Neither is a place to stamp a page.
+    Overlapping occurrences count.
+    """
+    anchor = raw_text[:50]
+    if not anchor:
+        return False
+    context = "\n".join(page_texts)
+    first = context.find(anchor)
+    if first == -1:
+        return False
+    return context.find(anchor, first + 1) == -1
+
+
+def stamp_sentence_pages(sentence_data, ks, page_num, n_pages):
+    """Set s["page"] = page_num + k for each sentence whose k is an int in 0 <= k < n_pages (F45).
+
+    Returns (located, not_located). A sentence with any other k gets no "page" key.
+    """
+    located = 0
+    not_located = 0
+    for s, k in zip(sentence_data, ks):
+        if isinstance(k, int) and not isinstance(k, bool) and 0 <= k < n_pages:
+            s["page"] = page_num + k
+            located += 1
+        else:
+            not_located += 1
+    return located, not_located
+
+
 def plan_continuation(verse_ref, load_page_alignments, max_pages=MAX_CONTINUATION_PAGES, page_num=None):
     """Walk the pages after page P to find where verse_ref ends (F27).
 
@@ -235,6 +321,8 @@ class GillIngestionEngine:
             
         self.ollama_url = ollama_url
         self.ollama_model = ollama_model
+        self.sentences_located = 0  # F45 run totals
+        self.sentences_not_located = 0
             
         # Get collection references
         self.entities = self.client.collections.get("TheologicalEntity")
@@ -996,13 +1084,14 @@ class GillIngestionEngine:
             
             # Extract Footnotes
             # Pass current_md and next_md separately so we can match refs to correct page definitions
+            raw_commentary_text = commentary_text  # F45: before clean_text, as split_text_by_pages cuts it
+            text_segments = split_text_by_pages(raw_commentary_text, page_texts)  # both branches use it
             if plan_last_n <= 1:
                 footnotes = self.extract_footnotes(commentary_text, current_md, next_md)
             else:
                 # F27: footnote numbers restart on each page, so a mark is looked up on its own page only
-                text_segments = split_text_by_pages(commentary_text, page_texts)
                 footnotes = footnotes_across_pages(self.extract_footnotes, text_segments, page_texts)
-            
+
             # Clean text (remove footnotes and next-verse headers)
             commentary_text = self.clean_text(commentary_text)
             
@@ -1014,6 +1103,15 @@ class GillIngestionEngine:
             
             # Process sentences
             sentence_data, lemma = self.process_sentences(verse_ref, commentary_text)
+            # F45: the file page each sentence is printed on. page_texts[k] is the page k
+            # after page_num: [current_md, next_md] + continuation_page_numbers(page_num, last_n).
+            if split_is_sure(raw_commentary_text, page_texts):
+                page_ks = sentence_pages(raw_commentary_text, text_segments, sentence_data)
+            else:
+                page_ks = [None] * len(sentence_data)
+            located, not_located = stamp_sentence_pages(sentence_data, page_ks, page_num, len(page_texts))
+            self.sentences_located += located
+            self.sentences_not_located += not_located
             
             # Meta extraction
             # Meta extraction
@@ -1232,6 +1330,7 @@ class GillIngestionEngine:
                 logging.error(f"Error processing {page_name}: {e}")
                 
         logging.info(f"✅ Ingestion complete: {processed_pages} pages, {total_chunks} chunks")
+        logging.info(f"F45 sentence pages: {self.sentences_located} located, {self.sentences_not_located} not located")
         return total_chunks
 
     def clean_text(self, text: str) -> str:
