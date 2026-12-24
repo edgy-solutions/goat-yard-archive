@@ -1,4 +1,4 @@
-
+import SiteLink from './SiteLink';
 
 interface FooterProps {
     onOpenPrivacy?: () => void;
@@ -17,20 +17,22 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
                         © {new Date().getFullYear()} Dr. Voluminous
                     </span>
                     {onOpenPrivacy && (
-                        <button
-                            onClick={onOpenPrivacy}
+                        <SiteLink
+                            view="privacy"
+                            onNavigate={onOpenPrivacy}
                             className="text-[#8D6E63] hover:text-[#5D4037] underline decoration-dotted transition-colors"
                         >
                             Privacy
-                        </button>
+                        </SiteLink>
                     )}
                     {onOpenTerms && (
-                        <button
-                            onClick={onOpenTerms}
+                        <SiteLink
+                            view="terms"
+                            onNavigate={onOpenTerms}
                             className="text-[#8D6E63] hover:text-[#5D4037] underline decoration-dotted transition-colors"
                         >
                             Terms
-                        </button>
+                        </SiteLink>
                     )}
                     {onReport && (
                         <button
@@ -70,20 +72,22 @@ const Footer: React.FC<FooterProps> = ({ onOpenPrivacy, onOpenTerms, onReport, v
                     © {new Date().getFullYear()} Dr. Voluminous
                 </span>
                 {onOpenPrivacy && (
-                    <button
-                        onClick={onOpenPrivacy}
+                    <SiteLink
+                        view="privacy"
+                        onNavigate={onOpenPrivacy}
                         className="text-[#8D6E63] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
                     >
                         Privacy
-                    </button>
+                    </SiteLink>
                 )}
                 {onOpenTerms && (
-                    <button
-                        onClick={onOpenTerms}
+                    <SiteLink
+                        view="terms"
+                        onNavigate={onOpenTerms}
                         className="text-[#8D6E63] hover:text-[#D7CCC8] underline decoration-dotted transition-colors"
                     >
                         Terms
-                    </button>
+                    </SiteLink>
                 )}
                 {onReport && (
                     <button

@@ -91,9 +91,9 @@ export default function AnalyticsManager() {
                 </p>
 
                 <div className="flex justify-center gap-4 text-sm mb-8">
-                    <a href="/?view=terms" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Terms</a>
+                    <a href="/terms" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Terms</a>
                     <span className="text-[#D7CCC8]">|</span>
-                    <a href="/?view=privacy" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Privacy Policy</a>
+                    <a href="/privacy" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Privacy Policy</a>
                 </div>
 
                 <button

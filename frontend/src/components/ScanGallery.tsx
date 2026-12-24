@@ -290,7 +290,7 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
                 <div className="absolute inset-0 z-0">
                     <img
                         src={defaultImage}
-                        alt="Background"
+                        alt="Portrait of John Gill"
                         className={`w-full h-full object-cover transition-all duration-700 ${pages.length > 0 ? 'opacity-50' : 'opacity-100'}`}
                     />
                     {/* Dark Overlay only when pages are present to improve readability */}
