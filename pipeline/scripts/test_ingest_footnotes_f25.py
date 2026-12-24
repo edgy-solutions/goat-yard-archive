@@ -58,6 +58,95 @@ def load(src):
             continue
         mod = ast.Module(body=[nodes[0]], type_ignores=[])
         exec(compile(ast.fix_missing_locations(mod), SRC, "exec"), ns)
+    # Helpers the loaded code calls, which other fixes add to ingest.py (F24's close_line_end_hyphens and its
+    # _LINE_END_HYPHEN_RE, on a tree with both): a module-level function, or a module-level NAME = re.compile(...),
+    # referred to by name from what is loaded and not loaded yet. Followed until nothing new; a helper defined twice
+    # is a FAIL. Names the loaded code does not refer to are never loaded, nor names it binds itself (a parameter or
+    # a local variable that shares a helper's name). A helper whose loading would run code beyond defining it (a
+    # decorator; a call in a default or an annotation; a re.compile argument other than literals and re flags) is a
+    # FAIL and is not loaded; so is a helper that raises while loading.
+    helpers = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            helpers.setdefault(node.name, []).append(node)
+        elif (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+              and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
+              and isinstance(node.value.func.value, ast.Name) and node.value.func.value.id == "re"
+              and node.value.func.attr == "compile"):
+            helpers.setdefault(node.targets[0].id, []).append(node)
+
+    def literal(expr):
+        # a str/bytes/number literal, re.FLAG, or | and + of those: nothing that calls or names other code
+        if isinstance(expr, ast.Constant):
+            return True
+        if isinstance(expr, ast.Attribute):
+            return isinstance(expr.value, ast.Name) and expr.value.id == "re"
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.BitOr, ast.Add)):
+            return literal(expr.left) and literal(expr.right)
+        return False
+
+    def runs_code(node):
+        # why defining this helper would run more than a definition, or "" if it would not
+        if isinstance(node, ast.FunctionDef):
+            if node.decorator_list:
+                return "has a decorator"
+            a = node.args
+            at_def = a.defaults + [d for d in a.kw_defaults if d is not None] + [node.returns]
+            at_def += [x.annotation for x in a.posonlyargs + a.args + a.kwonlyargs + [a.vararg, a.kwarg] if x]
+            if any(isinstance(sub, (ast.Call, ast.Lambda, ast.NamedExpr)) for e in at_def if e for sub in ast.walk(e)):
+                return "a default or annotation calls code"
+            return ""
+        call = node.value
+        if not (all(literal(x) for x in call.args) and all(literal(k.value) for k in call.keywords)):
+            return "re.compile has an argument other than literals and re flags"
+        return ""
+
+    def bound_in(node):
+        # names the code binds itself: parameters, assignment/loop/with/except targets, imports, nested defs
+        names = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.arg):
+                names.add(sub.arg)
+            elif isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                names.add(sub.id)
+            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub is not node:
+                names.add(sub.name)
+            elif isinstance(sub, ast.ExceptHandler) and sub.name:
+                names.add(sub.name)
+            elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                names.update((al.asname or al.name).split(".")[0] for al in sub.names)
+        return names
+
+    todo = [n for name in FUNCS + METHODS for n in found.get(name, [])]
+    while todo:
+        node = todo.pop()
+        local = bound_in(node)
+        for ref in ast.walk(node):
+            if not (isinstance(ref, ast.Name) and isinstance(ref.ctx, ast.Load)):
+                continue
+            name = ref.id
+            if name in ns or name not in helpers or name in local:
+                continue
+            if len(helpers[name]) != 1:
+                failures += 1
+                print(f"FAIL load helper {name}: defined {len(helpers[name])} times, want exactly 1")
+                ns[name] = None
+                continue
+            why = runs_code(helpers[name][0])
+            if why:
+                failures += 1
+                print(f"FAIL load helper {name}: {why}; not loaded")
+                ns[name] = None
+                continue
+            mod = ast.Module(body=[helpers[name][0]], type_ignores=[])
+            try:
+                exec(compile(ast.fix_missing_locations(mod), SRC, "exec"), ns)
+            except Exception as exc:
+                failures += 1
+                print(f"FAIL load helper {name}: {type(exc).__name__}: {exc}")
+                ns[name] = None
+                continue
+            todo.append(helpers[name][0])
     return ns
 
 
