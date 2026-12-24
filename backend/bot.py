@@ -390,6 +390,17 @@ def _try_repair_quote_llm(quote_raw: str, source_text: str) -> Optional[str]:
         return None
 
 
+# A cited quote of fewer normalized words than this still counts as verbatim, but does not satisfy
+# the SID's Gill-quote obligation. First value, taken without Chris, from read-through 18 F4;
+# there is no census behind it.
+MIN_WORDS_FOR_GILL_CREDIT = 2
+
+
+def _earns_gill_credit(text: str) -> bool:
+    """True when `text` has enough normalized words to satisfy the Gill-quote obligation."""
+    return len(_normalize_for_quote_match(text).split()) >= MIN_WORDS_FOR_GILL_CREDIT
+
+
 def _repair_quotes_in_answer(
     answer: str, chunks_by_sid: Dict[str, Dict[str, str]],
     scripture_quote_sids: "frozenset[str]" = frozenset(),
@@ -470,7 +481,8 @@ def _repair_quotes_in_answer(
         # (the quote is attached to every label of the group), leave text alone.
         for sid in in_context:
             if _quote_in_source(quote_raw, _normalize_for_quote_match(chunks_by_sid[sid].get("gill", ""))):
-                sids_with_gill_quote.update(in_context)
+                if _earns_gill_credit(quote_raw):
+                    sids_with_gill_quote.update(in_context)
                 return match.group(0)
 
         # 2) Direct KJV match — valid quote, doesn't satisfy Gill obligation.
@@ -511,7 +523,7 @@ def _repair_quotes_in_answer(
                 # against the gill source is enough — if the model was
                 # paraphrasing a Gill phrase, the repair lands in gill_src; if it
                 # was paraphrasing KJV, it lands in kjv_src.
-                if repaired and repaired in gill_src:
+                if repaired and repaired in gill_src and _earns_gill_credit(repaired):
                     sids_with_gill_quote.update(in_context)
                 repairs.append({
                     "quote": quote_raw[:120],
@@ -585,13 +597,30 @@ def _repair_quotes_in_answer(
     return repaired_answer, repairs, failures
 
 
+def _find_at_word_boundary(needle: str, haystack: str, start: int = 0) -> int:
+    """Index of the first occurrence of `needle` in `haystack` at or after `start` that sits on
+    word boundaries (previous char is a space or the start; next char is a space or the end), or -1.
+    Scans every occurrence, not only the first. Both strings are normalized (single-spaced words).
+    """
+    if not needle:
+        return -1
+    idx = haystack.find(needle, start)
+    while idx >= 0:
+        end = idx + len(needle)
+        if (idx == 0 or haystack[idx - 1] == " ") and (end == len(haystack) or haystack[end] == " "):
+            return idx
+        idx = haystack.find(needle, idx + 1)
+    return -1
+
+
 def _quote_in_source(quote_raw: str, normalized_source: str) -> bool:
     """Check if `quote_raw` is verbatim in `normalized_source` under several
     matching strategies: direct, ellipsis-split, and bracket-stripped.
+    Every match must sit on word boundaries (a fragment inside a word does not verify).
     """
     def _check(q: str) -> bool:
         nq = _normalize_for_quote_match(q)
-        return bool(nq) and nq in normalized_source
+        return bool(nq) and _find_at_word_boundary(nq, normalized_source) >= 0
 
     # Strategy 1: direct match (handles the simple, clean case).
     if _check(quote_raw):
@@ -607,7 +636,7 @@ def _quote_in_source(quote_raw: str, normalized_source: str) -> bool:
             nq = _normalize_for_quote_match(part)
             if not nq:
                 continue
-            idx = normalized_source.find(nq, cursor)
+            idx = _find_at_word_boundary(nq, normalized_source, cursor)
             if idx < 0:
                 all_in_order = False
                 break
