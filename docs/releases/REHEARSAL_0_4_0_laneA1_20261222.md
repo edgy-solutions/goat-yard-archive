@@ -404,6 +404,77 @@ The 10 non-zero lines are the same set as on 7b61c6a:
   - `_ANY_CITE_RE` made upper case only is caught by test_quote_cite_grouped_f22, but not by the
     chapter-end tests.
 
+## Lane B's batch, F24-F26, F7, F8 and F9, 2026-12-24 (every suite on the last head, offline)
+
+| PR | head | merge | result |
+|---|---|---|---|
+| #83 Lane B's visitor-fault batch | bd003fe | 7834d38 | App.tsx, ScanGallery.tsx and TextWithVerses.tsx resolved by hand, as the message says |
+| #109 F24 no "after- wards" | daa974e | c97e15c | clean |
+| #110 F25 a note per page and number | 4f17a32 | 3371dc4 | clean |
+| #111 F26 the lemma ends at its own "]" | d6cd47b | f66fc6d | clean |
+| (rehearsal only) the page-timeout and register tests follow #83 | | df13958 | a commit |
+| #110 c76ffff, the F25 test's loader | c76ffff | 99c9110 | clean |
+| #115 F7 a verbatim KJV phrase beside a Gill ID | 67899e9 | ec91c24 | clean |
+| #40 the register: F9 and F8 | | 06cba98 | clean |
+| #117 F8 a signed-in visitor at the daily limit | c0616a6 | fa1f546 | App.tsx and visibleText.ts conflicted; both sides kept |
+| (rehearsal only) the register copy follows the underscore rule | | e8311ef | a commit |
+| #114 F9 a failed sign-in token is served as anonymous | 53ed5b3 | b1ba788 | clean; F10's jwks_client stays inside F9's except |
+| (rehearsal only) test_answer_key counts the decision in the caller | | 151fe3f | a commit |
+| (rehearsal only) cold review GC's fixes | | 25c6ba5 | a commit |
+| (rehearsal only) cold review GD's fixes | | 4490863 | a commit |
+
+**The F1 register failure was a stale copy, not a page fault.** Since Lane B's b615cbd (in #83), App.tsx
+leaves an unresolved bracket group as prose unless one of its items has an underscore, so "[the law]" stays
+on the page. The register's copy of that render kept the old rule. e8311ef makes the copy follow the source
+and ties it to it: the register fails if the rule's code is missing, doubled or out of place. The same file
+is on #40 as 78550eb.
+
+**test_answer_key and F8.** F8's custom_rate_limit_handler uses the same line as the visitor-key decision,
+so the file-wide count went from 1 to 2 and the test failed (8/9). 151fe3f now finds, by ast, the function that
+calls the bot. It requires the decision there exactly once, and allows the handler's copy. Any third function
+with the decision still fails it. Whichever of #117 and the anon-key PR merges second needs this change.
+
+**Cold reviews.**
+- GC (F7, F8, F9 merges): 0 blockers and 3 should-fixes, taken in 25c6ba5. One of them is the F7 x F22
+  grouped-citation test, test_scripture_quote_group_f7_f22.py, 7/7, and its three mutants fail. Whichever of
+  #115 and #103 merges second needs it. Record: docs/reviews/COLD_REVIEW_REHEARSAL_MERGES_F7_F8_F9_20261224.md.
+- GD (#83's hand resolution): 1 blocker, taken in 4490863. #83 records a loaded scan by URL, and the
+  rehearsal's scroll gate reads by page, so the viewer never scrolled to the cited leaf. A should-fix (a
+  duplicate reset effect) was also taken. Check of the fixes: GE found no blocker and no should-fix. Both faults are fixed, and three mutants each
+fail the suite (28/29). The call-site mutant is caught by the source check only, not by behaviour. Record:
+  docs/reviews/COLD_REVIEW_REHEARSAL_MERGE_83_20261224.md. **The same change is needed wherever #83 meets
+  D-008's pagesBlockingScroll: #83 is aimed at main, and release-0.4.0 already holds D-008 (be5d916), so the
+merge that brings #83 into release-0.4.0 needs it.**
+
+**Every suite on 4490863:** 99 suite lines, 92 at rc 0.
+- helm lint ×3 0 failed; charts test_gyatest_parity 20/20; tools parity 38/38; evals 98/98, 35/35 and 10/10.
+- Frontend: viewerFocus 29/29, highlightBoxes 10/10, node --test 49 pass, tsc 0 errors.
+- **Every fault register passes:** the register 11 pass-lines and 0 fail-lines; `_bc`, `_bx`, `_f20`,
+  `_f21` and `_f22`; the page register 12/12 and the BC page 16/16.
+- New lines: test_scripture_quote_group_f7_f22 7/7, test_answer_key 9/9, the F24, F25 and F26 tests 24/0,
+  46/0 and 14/0.
+- The 7 non-zero lines: the four renders without Secret names (correct refusals), and three that fail on
+  this machine only: test_audit_record 11/12, test_sitting_export (a missing local file) and
+  test_endpoint_guard 32/33 (needs the key file).
+
+**What still clashes, as of 4490863:**
+- R14, R15 and R2-R7 stand as above. The chapter-end tests (8959e5b) stand as above.
+- The machine-only failures: pipeline/reextract/test_audit_record.py (1 of 12),
+  pipeline/reextract/test_sitting_export.py (a missing local file) and pipeline/common/test_endpoint_guard.py
+  (1). They fail on this machine alone, as before.
+- Carried by whichever PR merges second:
+  - test_answer_key (151fe3f): #117 and the anon-key PR;
+  - the F7 x F22 group test: #115 and #103;
+- loadedByPage (4490863) is carried by the merge that brings #83 into release-0.4.0.
+- The register's render copy (#40, 78550eb) follows whichever bracket rule App.tsx holds, so #40 and #83
+  can merge in either order. On #40 without #83 it gives 3 pass and 9 fail, the open faults.
+- Not in this tree:
+  - Lane B's second batch (#102, #104, #105, #107, #108, #112, #113, #116, #118, #119), still being
+    assembled;
+  - the PRs aimed at main or 0.3.5.
+- #83's scan-load test in Lane B's browser suite must keep D-009: no file page number shown. Lane B's
+  browser tests have not run on this head.
+
 ## Does NOT show
 
 - That pipeline/reextract, pipeline/common and the F6 test passed on any tree before
