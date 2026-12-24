@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
     stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport, ERROR_DETAIL_MAX,
+    RATE_LIMIT_SENTENCE_SIGNED_IN,
 } from '../src/visibleText.ts';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -56,14 +57,22 @@ test('every search error kind has a plain sentence, and none carries server text
     }
 });
 
-test("the rate-limit sentence is the backend's own 429 wording", () => {
+// The text of a module constant in backend/main.py: `NAME = ( "piece" "piece" ... )`, pieces joined.
+function backendSentence(name) {
     const py = readFileSync(here('../../backend/main.py'), 'utf8');
-    const i = py.indexOf('async def custom_rate_limit_handler');
-    assert.ok(i >= 0, 'handler not found');
-    const block = py.slice(i, py.indexOf(')\n', py.indexOf('"detail"', i)));
-    const pieces = [...block.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(m => m[1]).filter(s => s !== 'detail');
-    assert.ok(pieces.length >= 2, 'no wording found');
-    assert.equal(SEARCH_ERROR_SENTENCE.rate_limit, pieces.join(''));
+    const i = py.indexOf(`\n${name} = (`);
+    assert.ok(i >= 0, `${name} not found in backend/main.py`);
+    const end = py.indexOf('\n)\n', i);
+    assert.ok(end > i, `${name} is not closed`);
+    const pieces = [...py.slice(i, end).matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(m => m[1]);
+    assert.ok(pieces.length >= 2, `no wording found for ${name}`);
+    return pieces.join('');
+}
+
+test("the two rate-limit sentences are the backend's own 429 wording, each against its constant", () => {
+    assert.equal(SEARCH_ERROR_SENTENCE.rate_limit, backendSentence('RATE_LIMIT_SENTENCE_ANONYMOUS'));
+    assert.equal(RATE_LIMIT_SENTENCE_SIGNED_IN, backendSentence('RATE_LIMIT_SENTENCE_SIGNED_IN'));
+    assert.notEqual(RATE_LIMIT_SENTENCE_SIGNED_IN, SEARCH_ERROR_SENTENCE.rate_limit);
 });
 
 test('the error detail for a report is one line and bounded', () => {

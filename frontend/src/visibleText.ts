@@ -47,6 +47,18 @@ export const SEARCH_ERROR_SENTENCE: Record<SearchErrorKind, string> = {
     other: 'Something went wrong with that search. Please try again, or write to us if it keeps happening.',
 };
 
+// The sentence for a visitor who is signed in and has reached the signed-in daily limit (F8): no number,
+// no ask to sign in. Same text as backend/main.py RATE_LIMIT_SENTENCE_SIGNED_IN.
+export const RATE_LIMIT_SENTENCE_SIGNED_IN =
+    "My dear friend, you have reached today's allowance of inquiries. " +
+    'I pray you would return tomorrow, that we may continue our study of the Scriptures together.';
+
+// The 429 body's "limit" word picks the sentence: 'signed_in' gets the signed-in one; anything else
+// (missing, null, another word, a number) gets the anonymous one. The server's own text is still never shown.
+export function rateLimitSentence(limit: unknown): string {
+    return limit === 'signed_in' ? RATE_LIMIT_SENTENCE_SIGNED_IN : SEARCH_ERROR_SENTENCE.rate_limit;
+}
+
 // The detail sent with a feedback report after a failed search: one line, at most ERROR_DETAIL_MAX
 // characters (worker/feedback.js LIMITS.errorDetail), or null.
 export const ERROR_DETAIL_MAX = 500;
