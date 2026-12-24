@@ -390,6 +390,24 @@ def _try_repair_quote_llm(quote_raw: str, source_text: str) -> Optional[str]:
         return None
 
 
+_ANY_QUOTE_RE = re.compile(r'["“”]([^"“”\n]+)["“”]')
+
+
+def _uncited_quotes(answer: str) -> List[str]:
+    """Quoted spans of the answer that QUOTE_WITH_CITE_RE did not pair with a [SID].
+
+    The spans the pairing regex matches are blanked (same length) first, so a cited quote is
+    never also reported here. Returns the quoted texts in order, single-word ones included;
+    the caller decides which are exempt.
+    """
+    text = answer or ""
+    blanked = list(text)
+    for m in QUOTE_WITH_CITE_RE.finditer(text):
+        for i in range(m.start(), m.end()):
+            blanked[i] = " "
+    return [m.group(1) for m in _ANY_QUOTE_RE.finditer("".join(blanked))]
+
+
 def _repair_quotes_in_answer(
     answer: str, chunks_by_sid: Dict[str, Dict[str, str]],
     scripture_quote_sids: "frozenset[str]" = frozenset(),
@@ -404,6 +422,9 @@ def _repair_quotes_in_answer(
       3. Else try difflib/LLM repair against the combined source; if the
          repaired span lands in Gill text, that satisfies the SID.
       4. Else: quote_not_verbatim failure.
+      5. A quoted span with no [SID] of its own (see _uncited_quotes) must still be verbatim in
+         the Gill or KJV text of some chunk in context; if not, an uncited_quote failure
+         (sentence_id ""). It is never repaired and the answer text is not changed.
 
     After all quote/cite pairs are processed, scan the answer for any [SID]
     references (with or without an attached quote) and check: every cited
@@ -530,6 +551,27 @@ def _repair_quotes_in_answer(
         return match.group(0)
 
     repaired_answer = QUOTE_WITH_CITE_RE.sub(_replace, answer)
+
+    # Uncited quotes: a quoted span with no [SID] within 80 characters was never checked above, so
+    # invented words could ride under a true citation. Check each against every chunk in context.
+    # Limit: a single-word quote (a scare-quoted term) is exempt, and single-quote marks ('...')
+    # are not read as quotes at all.
+    uncited_exempt_single_word = 0
+    for q in _uncited_quotes(answer):
+        if not q.strip() or len(q.split()) < 2:
+            uncited_exempt_single_word += 1
+            continue
+        found = False
+        for chunk in chunks_by_sid.values():
+            for key in ("gill", "kjv"):
+                src = chunk.get(key, "")
+                if src and _quote_in_source(q, _normalize_for_quote_match(src)):
+                    found = True
+                    break
+            if found:
+                break
+        if not found:
+            failures.append({"quote": q[:120], "sentence_id": "", "reason": "uncited_quote"})
 
     # Faithfulness pass: every cited Gill SID needs at least one Gill quote.
     # Catches the failure mode where the model attaches only KJV quotes — or
