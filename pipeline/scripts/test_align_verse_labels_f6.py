@@ -67,12 +67,42 @@ def load_stub(src):
     return stub
 
 
+def module_pattern(src, name):
+    """Compile the module-level `name = ...` in src by ast, after the module-level assignments its
+    value names (main.py builds _SID_IN_ANSWER_RE from _SID_LABEL since F22). Returns (value, count);
+    value is None unless name is assigned exactly once at module level. A comment or docstring that
+    quotes a pattern is not an assignment, so it is never read."""
+    assigns, counts = {}, {}
+    for nd in ast.parse(src).body:
+        if isinstance(nd, ast.Assign) and len(nd.targets) == 1 and isinstance(nd.targets[0], ast.Name):
+            counts[nd.targets[0].id] = counts.get(nd.targets[0].id, 0) + 1
+            assigns[nd.targets[0].id] = nd
+    if counts.get(name) != 1:
+        return None, counts.get(name, 0)
+    ns, done = {"re": re}, set()
+
+    def run(n):
+        if n in done:
+            return
+        done.add(n)
+        for sub in ast.walk(assigns[n].value):
+            if isinstance(sub, ast.Name) and sub.id in assigns and sub.id != n:
+                if counts[sub.id] != 1:
+                    raise ValueError("%s is assigned %d times at module level" % (sub.id, counts[sub.id]))
+                run(sub.id)
+        exec(compile(ast.Module(body=[assigns[n]], type_ignores=[]), "<%s>" % n, "exec"), ns)
+
+    run(name)
+    return ns[name], 1
+
+
 def load_pattern(relpath, name):
-    """Compile the `name = re.compile(...)` assignment from a repo source file (text)."""
+    """Compile the module-level `name = ...` pattern of a repo source file, by ast (module_pattern)."""
     with open(os.path.join(ROOT, relpath), encoding="utf-8") as f:
-        lines = [l for l in f.read().splitlines() if re.match(rf"^{name}\s*=\s*re\.compile\(", l)]
-    assert len(lines) == 1, f"{name} assignment found {len(lines)} times in {relpath}"
-    return eval(lines[0].split("=", 1)[1].strip(), {"re": re})
+        value, n = module_pattern(f.read(), name)
+    assert n == 1, f"{name} assigned {n} times at module level in {relpath}"
+    assert isinstance(value, re.Pattern), f"{name} in {relpath} is {type(value).__name__}, not a pattern"
+    return value
 
 
 class Capture(logging.Handler):
@@ -119,8 +149,15 @@ def main():
         cwd=HERE, check=True, capture_output=True, text=True).stdout
     new = load_stub(new_src)
     old = load_stub(old_src)
-    any_cite = load_pattern("backend/bot.py", "_ANY_CITE_RE")
-    sid_in_answer = load_pattern("backend/main.py", "_SID_IN_ANSWER_RE")
+    # load_pattern raises when a name the pattern needs is missing, imported, or assigned more than
+    # once. That is reported as a failure, never as a bare traceback.
+    try:
+        any_cite = load_pattern("backend/bot.py", "_ANY_CITE_RE")
+        sid_in_answer = load_pattern("backend/main.py", "_SID_IN_ANSWER_RE")
+    except Exception as e:  # noqa: BLE001 - any error here means a pattern could not be read
+        print(f"FAIL: a source pattern could not be read: {type(e).__name__}: {e}")
+        print(f"checks run: {checks}   failures: {failures + 1}")
+        sys.exit(1)
 
     plain = "alpha beta gamma delta"
     marked = "Ver. 3. alpha beta gamma Ver. 4. delta epsilon zeta"
