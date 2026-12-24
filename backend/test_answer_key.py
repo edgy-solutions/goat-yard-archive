@@ -27,6 +27,7 @@ witness.
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import sys
@@ -231,12 +232,31 @@ def test_test_options_without_a_registry_are_refused():
 
 def test_main_decides_the_visitor_once_and_hands_it_to_the_bot():
     with open(os.path.join(_HERE, "main.py"), encoding="utf-8") as f:
-        code = "\n".join(l for l in f.read().splitlines() if not l.lstrip().startswith("#"))
-    assert code.count('signed_in = bool(getattr(request.state, "user_id", None))') == 1
-    assert code.count("target_lm = lm_auth if signed_in else lm_anon") == 1
+        source = f.read()
+    code = "\n".join(l for l in source.splitlines() if not l.lstrip().startswith("#"))
+    decision = 'signed_in = bool(getattr(request.state, "user_id", None))'
     calls = re.findall(r"asyncio\.to_thread\(bot,[^\n]*\)", code)
     assert len(calls) == 1, calls
     assert "signed_in=signed_in" in calls[0], calls[0]
+    # The answer path decides once: counted inside the one function that calls the bot (by ast).
+    tree = ast.parse(source)
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    def body_code(fn):
+        seg = ast.get_source_segment(source, fn) or ""
+        return "\n".join(l for l in seg.splitlines() if not l.lstrip().startswith("#"))
+    callers = [n for n, fn in funcs.items() if re.search(r"asyncio\.to_thread\(bot,", body_code(fn))]
+    assert len(callers) == 1, callers
+    search_code = body_code(funcs[callers[0]])
+    assert search_code.count(decision) == 1, search_code.count(decision)
+    assert search_code.count("target_lm = lm_auth if signed_in else lm_anon") == 1
+    assert code.count("target_lm = lm_auth if signed_in else lm_anon") == 1
+    # F8 (#117): the 429 handler reads the same state to choose its sentence. It chooses no LM and no key. Any
+    # other copy of the decision outside these two functions fails here.
+    outside = [n for n, fn in funcs.items() if n not in (callers[0], "custom_rate_limit_handler")
+               and decision in body_code(fn)]
+    assert outside == [], outside
+    assert code.count(decision) == search_code.count(decision) + (
+        body_code(funcs["custom_rate_limit_handler"]).count(decision) if "custom_rate_limit_handler" in funcs else 0)
     # The test that chose the LM is gone: one decision, not two that can part.
     assert "lm_auth if (hasattr(request.state" not in code
 
