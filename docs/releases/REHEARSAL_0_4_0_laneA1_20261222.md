@@ -321,8 +321,49 @@ Pushed: the rehearsal branch is at 2fdaa8f on origin.
 their own PRs (#96, #97, #40). Open faults on this tree: F6 (fix in progress), F7, F8, F9 and the
 page's F1.
 
+## Merges of F6 and its register check, 2026-12-24 (every suite after each, offline)
+
+| PR | head | merge | result |
+|---|---|---|---|
+| #101 F6 an unknown chapter or verse gives a page-unique ref | 27f0e55 | a989c6d | clean |
+| #40 the register: F6 is one check on the source rule | f9acf3c | 7b61c6a | clean |
+
+**A gap in this rehearsal's own runner, found on a989c6d.** Until then the runner's pipeline section ran
+only pipeline/scripts/test_sentence_splitter.py. The pipeline/reextract and pipeline/common tests, and
+from #101 on pipeline/scripts/test_align_verse_labels_f6.py, were never run. Every "every suite" line
+above, up to 2fdaa8f, leaves them out. The runner now runs every test_*.py in pipeline/scripts,
+pipeline/reextract and pipeline/common. It runs them with -B -E -s, because the reextract tests import
+their own folder, and with GIT_DIR set, because the F6 test reads the base file from git.
+
+**Every suite on 7b61c6a:** 91 lines, 78 rc 0. Against a989c6d (rerun with the fixed runner) the only
+change is the register: 9 pass-lines and 2 fail-lines, against 8 and 4. F6's one check now passes. The
+non-zero lines are:
+- the four renders refused without the Secret names (expected);
+- `backend/test_answer_path_faults.py`: F7 and F8 fail;
+- `_bc`: F9 fails;
+- the page file: F1 fails (Lane B's #50, not merged here);
+- three that fail on this machine only:
+  - pipeline/reextract/test_audit_record.py, 11 of 12: test_real_exports_guarded reads
+    audits/chris_sitting_b_20260823.jsonl;
+  - pipeline/reextract/test_sitting_export.py reads audits/sitting_a_console.html;
+  - pipeline/common/test_endpoint_guard.py, 32 of 33, needs a key file that is not on this machine.
+
+  The first two files are ignored by pipeline/reextract/.gitignore (`*.jsonl`, `*.html`), so a fresh
+  tree never has them. None of the three failures comes from a merge.
+
+test_align_verse_labels_f6 434 checks, 0 failures. The other 15 reextract tests and test_baml_endpoints
+pass (test_ollama_endpoint 20/20, test_baml_endpoints 6/6).
+
+Pushed: the rehearsal branch is at 7b61c6a on origin.
+
+**What still clashes, as of 7b61c6a:** R14, R15 and R2-R7 stand as above. Open faults on this tree: F7,
+F8, F9 and the page's F1. A new fault, F22 (a quote cited by a group or a range of labels is never
+checked), is confirmed offline on the base and on this tree. Its fix is in progress and is not merged here.
+
 ## Does NOT show
 
+- That pipeline/reextract, pipeline/common and the F6 test passed on any tree before
+  a989c6d. They were not run there (see the F6 merges above).
 - Anything about the cluster. The rehearsal is a render. Whether the stored
   Secrets exist with the names an install will give is the operator's
   install step and the parity script's check (P0-4).
