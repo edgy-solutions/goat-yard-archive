@@ -835,8 +835,8 @@ function App() {
                                                 review.
                                             </p>
                                             <div className="text-sm text-[#3E2723] font-serif italic leading-relaxed">
-                                                {response.reasoning.split(/(\[[A-Z0-9_]+_S\d+\])/g).map((part, idx) => {
-                                                    const m = part.match(/^\[([A-Z0-9_]+_S\d+)\]$/);
+                                                {response.reasoning.split(/(\[[A-Za-z0-9_]+_S\d+\])/g).map((part, idx) => {
+                                                    const m = part.match(/^\[([A-Za-z0-9_]+_S\d+)\]$/);
                                                     if (m) {
                                                         const sid = m[1];
                                                         const isPartialMatch = response.partial_match_sids?.includes(sid);

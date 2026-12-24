@@ -12,7 +12,10 @@ import logging
 # answer has zero, it's either the canned refusal or a malformed paraphrase —
 # in both cases, we want to surface the model's reasoning to the user instead
 # of just showing the refusal text.
-_SID_IN_ANSWER_RE = re.compile(r'\[([A-Z0-9_]+_S\d+)\]')
+# Mixed case is read (F5): bot.py writes chapter-end labels back in their stored spelling,
+# NUMBERS_10_End_S01, and an upper-case-only pattern took an answer citing only such a label for
+# a refusal. backend/test_chapter_end_in_answer_f5.py.
+_SID_IN_ANSWER_RE = re.compile(r'\[([A-Za-z0-9_]+_S\d+)\]')
 import warnings
 import asyncio
 from langfuse import Langfuse
