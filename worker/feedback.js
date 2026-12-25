@@ -11,6 +11,7 @@
 //   FEEDBACK_LIMITER           Workers rate-limiting binding
 //   SLACK_FEEDBACK_WEBHOOK_URL secret; if unset, reports are stored and the forward is recorded as skipped
 //   TUNNEL_HOST                where the backend is reached (already set for the /api/* forward)
+//   ORIGIN_ACCESS_ID, ORIGIN_ACCESS_SECRET  secrets, sent to the backend only (worker/origin.js)
 // Without FEEDBACK_DB or FEEDBACK_LIMITER the endpoint answers 503 not_configured: it never claims to have
 // kept a report it could not keep, and never takes reports without a limit.
 //
@@ -32,6 +33,7 @@
 // The network address is used only as the rate-limit key and is never stored.
 
 import { isEmail } from "./email.js";
+import { originFetch } from "./origin.js";
 
 export const LIMITS = { bodyBytes: 16384, comment: 4000, query: 1000, pageUrl: 2048, passage: 300, errorDetail: 500 };
 // The choices under "What's wrong?" (Chris, 2026-12-20), in his order, with the words the form shows.
@@ -162,7 +164,7 @@ async function forward(env, id, report, receivedAt) {
   if (report.trace_id && env.TUNNEL_HOST) {
     // Langfuse scoring is an extra; it never changes what the visitor was told.
     try {
-      const r = await fetch(`https://${env.TUNNEL_HOST}/api/feedback`, {
+      const r = await originFetch(env, `https://${env.TUNNEL_HOST}/api/feedback`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ trace_id: report.trace_id, score: 0, issue_type: report.issue_type, comment: report.comment }),
@@ -214,7 +216,7 @@ export async function handleFeedback(request, env, ctx) {
     const body = JSON.stringify({ trace_id: raw.trace_id, score: 1, issue_type: POSITIVE, comment: "" });
     const sent = (async () => {
       try {
-        const r = await fetch(`https://${env.TUNNEL_HOST}/api/feedback`, {
+        const r = await originFetch(env, `https://${env.TUNNEL_HOST}/api/feedback`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body,

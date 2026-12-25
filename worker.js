@@ -7,7 +7,9 @@
 //
 // TUNNEL_HOST is set in wrangler.jsonc and points at the public hostname
 // the cloudflared tunnel exposes for the home cluster's ingress.
+// Requests to it are sent through worker/origin.js.
 import { handleFeedback, reply } from "./worker/feedback.js";
+import { originFetch } from "./worker/origin.js";
 
 // Served under /scans: page scans and the three portraits, read only.
 const SCAN_PATH = /^\/scans\/(?:vol\d+_page\d+_image\d+\.(?:png|jpeg)|gill[123]\.png)$/;
@@ -56,7 +58,7 @@ export default {
       const tunnelUrl = new URL(request.url);
       tunnelUrl.hostname = env.TUNNEL_HOST;
       if (isScan) tunnelUrl.search = "";
-      return fetch(new Request(tunnelUrl, request));
+      return originFetch(env, new Request(tunnelUrl, request));
     }
 
     return env.ASSETS.fetch(request);
