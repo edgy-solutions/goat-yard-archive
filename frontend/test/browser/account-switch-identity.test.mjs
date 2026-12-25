@@ -13,7 +13,7 @@
 // reset sets anon-<n> and clears the opt-in, as posthog-js does; an identify while opted out is recorded as
 // identify-while-opted-out:<id>).  The Clerk stub's window.__switchTo(id, consented) swaps the signed-in user with no
 // sign-out.
-// 8 checks, each at 1366x900:
+// 9 checks, each at 1366x900:
 //   T1 switch, B consented:   A (user_a, consented) loads: opt_in, identify:user_a.  After __switchTo('user_b', true) the
 //                             calls that follow are exactly opt_out, reset, opt_in, identify:user_b; the id is user_b.
 //   T2 switch, B not consented: after __switchTo('user_b', false) the calls that follow are exactly opt_out, reset;
@@ -26,7 +26,8 @@
 //                             reset, opt_in, identify:user_b; B ends opted in, id user_b.
 //   T7 the same, B not consented: exactly opt_out, reset; opted out; the id is no longer user_a; the consent box shows.
 //   T8 control:               the stub starts as user_a, opted in; the page loads as user_a, consented: no calls at all.
-// Not covered: sign-out (consent-sign-out.test.mjs); the email and role sent with identify.
+//   T9 account id only (N33, held): identify is called with exactly one argument, the account id (no email, no role).
+// Not covered: sign-out (consent-sign-out.test.mjs).
 //   node --test --test-concurrency=1 test/browser/account-switch-identity.test.mjs   (from frontend/; CHROME=<path> if needed;
 //   offline: under `env -u TMPDIR unshare --user --map-current-user --net`)
 import { test } from 'node:test';
@@ -262,5 +263,12 @@ test('T5 anonymous id kept: a stored anon-0 is not reset before identify:user_a'
         await s.sleep(300);
         assert.deepEqual(await log(s), ['opt_in', 'identify:user_a']);
         assert.ok(l);
+    });
+});
+
+test('T9 account id only: identify is called with exactly one argument', async () => {
+    await withPage({}, async (s) => {
+        await waitLog(s, (l) => l.includes('identify:user_a'));
+        assert.deepEqual(await s.ev('window.__identifyArgs'), [1]);
     });
 });
