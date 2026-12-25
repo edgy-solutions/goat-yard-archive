@@ -2,16 +2,23 @@
 // (src/main.tsx, with the real posthog-js and posthog-js/react; only @clerk/clerk-react is replaced, by
 // test/browser/replay-mask/clerk-stub.js: a signed-in user who has agreed to the terms, so PostHog is opted in).
 // Headless Chrome (1366x900) opens the page with every request answered by the test (CDP Fetch):
-//   http://site.test  the built app, /api/books and /api/search (a canned answer holding none of the typed words)
-//   http://ph.test    PostHog: POST /flags/ (turns session recording on, endpoint /s/), GET /static/lazy-recorder.js
-//                     (the recorder from node_modules/posthog-js/dist), and every POST to /s/ or /e/ is recorded
-//                     (URL and bytes) and answered 200 {"status":1}.
+//   http://site.test  the built app, /api/books, /api/search (a canned answer holding none of the typed words, with
+//                     trace ID TRACE) and POST /api/feedback (recorded, answered 202 {"status":"received"})
+//   http://ph.test    PostHog: POST /flags/ (turns session recording on, endpoint /s/, and autocapture ON),
+//                     GET /static/lazy-recorder.js (the recorder from node_modules/posthog-js/dist), and every POST to
+//                     /s/ or /e/ is recorded (URL and bytes) and answered 200 {"status":1}.
 // The visitor types the question "zebra quokka marmalade" with key events and presses Enter; the "You asked" line
-// shows; "Write to us" opens; the message "xylophone nectarine" and the email "tester@quincemail.example" are typed
-// (not sent).  The test then waits for the recorder to upload a full snapshot and later incremental events.
+// shows; the question shown there is clicked once and then three times fast (a rage click); "Helpful" (thumbs-up)
+// is pressed; "Report Issue" opens; the message "xylophone nectarine" and the email "tester@quincemail.example" are
+// typed and the report is sent.  The test then waits for the recorder to upload a full snapshot and later
+// incremental events.  (Chris, ruling 24n: thumbs-up, a report and a click on "You asked", with autocapture on.)
 //   R0 the probe can see: a /s/ batch holds a full snapshot (rrweb type 2) and the decoded text holds "You asked".
 //   R1 no decoded /s/ batch holds any of the typed words.
-//   R2 no /e/ body holds any of the typed words (events are N19's: if one does, this is a todo with the finding).
+//   R2 no /e/ body holds any of the typed words.
+//   R3 the probe can see the events: autocapture is on ($autocapture events were sent), feedback_positive and
+//      user_feedback_submitted were sent with the trace ID, and /api/feedback still got the message (unchanged).
+//   R4 feedback_positive carries trace_id only, user_feedback_submitted issue_type and trace_id only (besides
+//      the $-properties posthog-js adds itself).
 // Run (from frontend/, offline; CHROME=<path> if needed):
 //   env -u TMPDIR unshare --user --map-current-user --net node --test --test-concurrency=1 test/browser/replay-mask.test.mjs
 import { test } from 'node:test';
@@ -48,10 +55,12 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 const RECORDER = path.join(frontend, 'node_modules', 'posthog-js', 'dist', 'lazy-recorder.js');
 const QUESTION = 'zebra quokka marmalade', MESSAGE = 'xylophone nectarine', EMAIL = 'tester@quincemail.example';
 const WORDS = ['zebra', 'quokka', 'marmalade', 'xylophone', 'nectarine', 'quincemail'];
-const ANSWER = { answer: 'The commentary speaks briefly of this.', citations: [], evidence: [], verified: false, refused: false };
+const TRACE = 'trace-replaymask-0001';
+const ANSWER = { answer: 'The commentary speaks briefly of this.', citations: [], evidence: [], verified: false, refused: false, trace_id: TRACE };
 const TOKEN = 'phc_replaymasktest';
-// What PostHog's config.js / config say: session recording on, endpoint /s/ (field names as posthog-js 1.311.0 reads them).
-const REMOTE = { token: TOKEN, supportedCompression: ['gzip', 'gzip-js'], hasFeatureFlags: false, autocapture_opt_out: true,
+// What PostHog's config.js / config say: session recording on, endpoint /s/, autocapture ON (autocapture_opt_out
+// false: the worst case, whatever the project's setting is) (field names as posthog-js 1.311.0 reads them).
+const REMOTE = { token: TOKEN, supportedCompression: ['gzip', 'gzip-js'], hasFeatureFlags: false, autocapture_opt_out: false,
     sessionRecording: { endpoint: '/s/', recorderVersion: 'v2' }, surveys: false, heatmaps: false, siteApps: [] };
 const CORS = [{ name: 'Access-Control-Allow-Origin', value: SITE }, { name: 'Access-Control-Allow-Headers', value: '*' },
     { name: 'Access-Control-Allow-Methods', value: 'GET, POST, OPTIONS' }];
@@ -59,11 +68,13 @@ const CORS = [{ name: 'Access-Control-Allow-Origin', value: SITE }, { name: 'Acc
 const captured = [];          // { path, url, raw: Buffer, seq }
 const phSeen = new Set();     // every ph.test path, for the failure message
 const pageErrors = [];
+const feedbackBodies = [];    // the text of every POST /api/feedback (the site's own endpoint, not PostHog)
 let seq = 0;
 
 /** All the text a captured body holds, decoded as far as it goes: gzip, base64, url-encoding, and PostHog's own
- *  compressed events (an event with `cv`: its fields are gzip as latin-1 strings). */
-function decode(raw) {
+ *  compressed events (an event with `cv`: its fields are gzip as latin-1 strings).  `sink`, if given, gets every
+ *  decoded object that looks like a PostHog event ({ event: string, properties: object }). */
+function decode(raw, sink = null) {
     const parts = [];
     const asText = (buf) => {
         let b = buf;
@@ -81,6 +92,7 @@ function decode(raw) {
         if (Array.isArray(v)) return v.forEach(walk);
         if (v && typeof v === 'object') {
             // (no object-level rule: a compressed event has `cv`, and its fields are the compressed strings, below)
+            if (sink && typeof v.event === 'string' && v.properties && typeof v.properties === 'object') sink.push(v);
             Object.values(v).forEach(walk);
         } else if (typeof v === 'string' && v.charCodeAt(0) === 0x1f && v.charCodeAt(1) === 0x8b) {
             try { const d = zlib.gunzipSync(Buffer.from(v, 'latin1')).toString('utf8'); parts.push(d); try { walk(JSON.parse(d)); } catch { /* not json */ } } catch { /* not gzip */ }
@@ -158,7 +170,7 @@ async function onPaused(m) {
             if (u.pathname.startsWith('/flags'))
                 return void await fulfill(requestId, 200, JSON.stringify({
                     featureFlags: {}, featureFlagPayloads: {}, errorsWhileComputingFlags: false,
-                    supportedCompression: ['gzip', 'gzip-js'], autocapture_opt_out: true,
+                    supportedCompression: ['gzip', 'gzip-js'], autocapture_opt_out: false,
                     sessionRecording: { endpoint: '/s/', consoleLogRecordingEnabled: false, recorderVersion: 'v2' },
                 }), json);
             if (request.method === 'POST') {
@@ -172,6 +184,10 @@ async function onPaused(m) {
         if (u.origin !== SITE) return void await send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
         if (u.pathname === '/api/books') return void await fulfill(requestId, 200, '{"books":["Matthew"]}', [{ name: 'Content-Type', value: 'application/json' }]);
         if (u.pathname === '/api/search') return void await fulfill(requestId, 200, JSON.stringify(ANSWER), [{ name: 'Content-Type', value: 'application/json' }]);
+        if (u.pathname === '/api/feedback' && request.method === 'POST') {
+            feedbackBodies.push(Buffer.concat((request.postDataEntries || []).map((e) => Buffer.from(e.bytes || '', 'base64'))).toString('utf8'));
+            return void await fulfill(requestId, 202, '{"status":"received"}', [{ name: 'Content-Type', value: 'application/json' }]);
+        }
         if (u.pathname.startsWith('/api/')) return void await fulfill(requestId, 404, '{}', [{ name: 'Content-Type', value: 'application/json' }]);
         let file = path.join(out, decodeURIComponent(u.pathname));
         if (!file.startsWith(out) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(out, 'index.html');
@@ -191,6 +207,14 @@ async function typeText(text) {
 async function click(x, y) {
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+    await sleep(300);
+}
+async function rageClick(x, y) {   // three clicks within a second at one spot: posthog-js's $rageclick
+    for (let n = 1; n <= 3; n++) {
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: n });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: n });
+        await sleep(80);
+    }
     await sleep(300);
 }
 const centre = (sel, text) => ev(`(()=>{const e=[...document.querySelectorAll(${JSON.stringify(sel)})].find(e=>(${JSON.stringify(text)}===null||e.textContent.trim()===${JSON.stringify(text)})&&e.offsetParent!==null);
@@ -227,10 +251,21 @@ try {
         await send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, ...(type === 'rawKeyDown' ? { text: '\r' } : {}) });
     await waitFor(() => ev('document.body.textContent.includes("You asked")'), 10000, 'the "You asked" line');
 
-    const write = await centre('button', 'Write to us');
-    if (!write) throw new Error('no visible "Write to us" button');
-    await click(write.x, write.y);
-    await waitFor(() => ev('!!document.querySelector("textarea")&&!!document.getElementById("report-reply-email")'), 5000, 'the Write to us form');
+    // The question as "You asked" shows it: one click, then a rage click (autocapture is on).
+    const asked = await centre('div', QUESTION);
+    if (!asked) throw new Error('no visible element whose text is the question');
+    await click(asked.x, asked.y);
+    await rageClick(asked.x, asked.y);
+
+    const helpful = await centre('button', '👍 Helpful');
+    if (!helpful) throw new Error('no visible "Helpful" (thumbs-up) button');
+    await click(helpful.x, helpful.y);
+    await waitFor(() => feedbackBodies.some((b) => b.includes('positive_feedback')), 5000, 'the thumbs-up POST to /api/feedback');
+
+    const report = await centre('button', '👎 Report Issue');
+    if (!report) throw new Error('no visible "Report Issue" button');
+    await click(report.x, report.y);
+    await waitFor(() => ev('!!document.querySelector("textarea")&&!!document.getElementById("report-reply-email")'), 5000, 'the report form');
     const ta = await centre('textarea', null);
     await click(ta.x, ta.y);
     await typeText(MESSAGE);
@@ -240,6 +275,10 @@ try {
     const shown = await ev('document.querySelector("textarea").value+"|"+document.getElementById("report-reply-email").value');
     assert.equal(shown, `${MESSAGE}|${EMAIL}`, 'control: the typed text is in the form');
     afterTyping = seq;
+    const sendButton = await centre('button[type="submit"]', 'Send');
+    if (!sendButton) throw new Error('no visible "Send" button in the report form');
+    await click(sendButton.x, sendButton.y);
+    await waitFor(() => ev('!document.querySelector("textarea")'), 5000, 'the report form to close after "received"');
 
     // Wait for the recorder: a full snapshot, then incremental events in a batch that came after the typing.
     const sBatches = () => captured.filter((c) => c.path.startsWith('/s'));
@@ -286,12 +325,35 @@ test('R1 no typed word is in any session-replay batch (/s/)', () => {
     assert.equal(hits.size, 0, 'typed words in the replay: ' + [...hits].map(([w, c]) => `${w} (${c})`).join('; '));
 });
 
-const eHits = found(E.map((c) => decode(c.raw)));
-if (eHits.size) {
-    test.todo('R2 FINDING (events are N19, not fixed here): typed words in /e/ bodies: ' + [...eHits].map(([w, c]) => `${w} (${c})`).join('; '));
-} else {
-    test('R2 no typed word is in any /e/ event body', () => {
-        assert.ok(E.length >= 1, 'control: no /e/ body was captured, so there is nothing to check');
-        assert.equal(eHits.size, 0);
-    });
-}
+const events = [];
+const decodedE = E.map((c) => decode(c.raw, events));
+const named = (name) => events.filter((e) => e.event === name);
+
+test('R2 no typed word is in any PostHog event body (every POST to ph.test but /s/)', () => {
+    assert.ok(E.length >= 1, 'control: no event body was captured, so there is nothing to check');
+    const hits = found(decodedE);
+    if (hits.size) dump('e', decodedE);
+    assert.equal(hits.size, 0, 'typed words in events: ' + [...hits].map(([w, c]) => `${w} (${c})`).join('; '));
+});
+
+test('R3 the probe can see the events: autocapture on, both feedback events sent, /api/feedback unchanged', () => {
+    const kinds = [...new Set(events.map((e) => e.event))].sort().join(' ');
+    assert.ok(named('$autocapture').length >= 1, 'control: no $autocapture event, so autocapture was not on (events: ' + kinds + ')');
+    assert.equal(named('feedback_positive').length, 1, 'feedback_positive events (events: ' + kinds + ')');
+    assert.equal(named('user_feedback_submitted').length, 1, 'user_feedback_submitted events (events: ' + kinds + ')');
+    // The site's own endpoint still gets what was written (ruling 24n: /api/feedback stays as it is).
+    const report = feedbackBodies.map((b) => JSON.parse(b)).find((b) => b.issue_type !== 'positive_feedback');
+    assert.ok(report, 'control: no report reached /api/feedback');
+    assert.equal(report.comment, MESSAGE);
+    assert.equal(report.query, QUESTION);
+    assert.equal(report.trace_id, TRACE);
+});
+
+test('R4 feedback_positive sends the trace ID only; user_feedback_submitted the issue type and trace ID only', () => {
+    const own = (e) => Object.fromEntries(Object.entries(e.properties).filter(([k]) => !k.startsWith('$') && k !== 'token' && k !== 'distinct_id'));
+    const [pos] = named('feedback_positive'), [rep] = named('user_feedback_submitted');
+    assert.ok(pos && rep, 'both events must be there (R3)');
+    assert.deepEqual(own(pos), { trace_id: TRACE });
+    assert.equal(typeof rep.properties.issue_type, 'string');
+    assert.deepEqual(own(rep), { issue_type: rep.properties.issue_type, trace_id: TRACE });
+});
