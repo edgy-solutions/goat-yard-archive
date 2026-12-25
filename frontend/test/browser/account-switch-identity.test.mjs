@@ -9,7 +9,7 @@
 // PostHogProvider), in headless Chrome over CDP with no network and no port.  The PostHog stub records each call in
 // window.__ph as identify:<id>, reset, opt_in, opt_out; get_distinct_id() returns its current id (identify sets it,
 // reset sets anon-<n>).  The Clerk stub's window.__switchTo(id, consented) swaps the signed-in user with no sign-out.
-// 5 checks, each at 1366x900:
+// 6 checks, each at 1366x900:
 //   T1 switch, B consented:   A (user_a, consented) loads: opt_in, identify:user_a.  After __switchTo('user_b', true) the
 //                             calls that follow are exactly opt_out, reset, opt_in, identify:user_b; the id is user_b.
 //   T2 switch, B not consented: after __switchTo('user_b', false) the calls that follow are exactly opt_out, reset;
@@ -18,7 +18,8 @@
 //                             consented: reset comes before identify:user_b (and the calls are exactly opt_in, reset, identify:user_b).
 //   T4 control:               A re-renders as the same consented user (__switchTo('user_a', true)): no reset, no second identify.
 //   T5 anonymous id kept:     the stub starts with distinct id anon-0, user_a loads consented: no reset before identify.
-// Not covered: sign-out (consent-sign-out.test.mjs); the email and role sent with identify.
+//   T6 account id only (N33, held): identify is called with exactly one argument, the account id (no email, no role).
+// Not covered: sign-out (consent-sign-out.test.mjs).
 //   node --test --test-concurrency=1 test/browser/account-switch-identity.test.mjs   (from frontend/; CHROME=<path> if needed;
 //   offline: under `env -u TMPDIR unshare --user --map-current-user --net`)
 import { test } from 'node:test';
@@ -217,5 +218,12 @@ test('T5 anonymous id kept: a stored anon-0 is not reset before identify:user_a'
         await s.sleep(300);
         assert.deepEqual(await log(s), ['opt_in', 'identify:user_a']);
         assert.ok(l);
+    });
+});
+
+test('T6 account id only: identify is called with exactly one argument', async () => {
+    await withPage({}, async (s) => {
+        await waitLog(s, (l) => l.includes('identify:user_a'));
+        assert.deepEqual(await s.ev('window.__identifyArgs'), [1]);
     });
 });

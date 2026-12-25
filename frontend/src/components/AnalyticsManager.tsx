@@ -66,10 +66,7 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
                     }
 
                     // Identify them now that it is safe
-                    posthog.identify(user.id, {
-                        email: user.primaryEmailAddress?.emailAddress,
-                        role: user.publicMetadata?.role
-                    });
+                    posthog.identify(user.id);
                 }
                 // Ensure modal is closed if they have consented
                 setShowConsentModal(false);
