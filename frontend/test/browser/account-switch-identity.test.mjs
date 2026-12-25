@@ -2,23 +2,31 @@
 // B), AnalyticsManager did nothing to PostHog.  A was opted in, so B was never identified and B's events went out under
 // A's id; if B had not consented, A's identity still sat in PostHog's storage.  The same happened across page loads: the
 // page loads signed in as B while PostHog's stored distinct id is still A's Clerk id.  (Ruling 24m: an account switch must
-// clear the old identity.)  The box now opts out and resets on a switch, and resets before identify when the stored id
-// is another Clerk id (user_...); PostHog's own anonymous ids are kept.
+// clear the old identity.)  The box now opts out and resets on a switch, and also when the stored id is another Clerk id
+// (user_...), on every signed-in render and before the consent branches; PostHog's own anonymous ids are kept.  A first
+// version reset only inside the "not yet opted in" branch and after opt_in_capturing(): a reset clears the opt-in, so a
+// consented B was left opted out, and a page that loaded already opted in as A was skipped (cold review cr_n34).
 // Method: the real src/components/AnalyticsManager.tsx is rendered through the real src/App.tsx in a tiny page
 // (test/browser/account-switch-identity/) with its Clerk and PostHog imports stubbed (no ClerkProvider or
 // PostHogProvider), in headless Chrome over CDP with no network and no port.  The PostHog stub records each call in
 // window.__ph as identify:<id>, reset, opt_in, opt_out; get_distinct_id() returns its current id (identify sets it,
-// reset sets anon-<n>).  The Clerk stub's window.__switchTo(id, consented) swaps the signed-in user with no sign-out.
-// 6 checks, each at 1366x900:
+// reset sets anon-<n> and clears the opt-in, as posthog-js does; an identify while opted out is recorded as
+// identify-while-opted-out:<id>).  The Clerk stub's window.__switchTo(id, consented) swaps the signed-in user with no
+// sign-out.
+// 9 checks, each at 1366x900:
 //   T1 switch, B consented:   A (user_a, consented) loads: opt_in, identify:user_a.  After __switchTo('user_b', true) the
 //                             calls that follow are exactly opt_out, reset, opt_in, identify:user_b; the id is user_b.
 //   T2 switch, B not consented: after __switchTo('user_b', false) the calls that follow are exactly opt_out, reset;
 //                             there is no identify:user_b; the consent box is shown.
 //   T3 stored id on load:     the stub starts with distinct id user_a (opted out), the page loads signed in as user_b,
-//                             consented: reset comes before identify:user_b (and the calls are exactly opt_in, reset, identify:user_b).
+//                             consented: the calls are exactly reset, opt_in, identify:user_b; B ends opted in, id user_b.
 //   T4 control:               A re-renders as the same consented user (__switchTo('user_a', true)): no reset, no second identify.
 //   T5 anonymous id kept:     the stub starts with distinct id anon-0, user_a loads consented: no reset before identify.
-//   T6 account id only (N33, held): identify is called with exactly one argument, the account id (no email, no role).
+//   T6 load after A opted in: the stub starts as user_a, opted in; the page loads as user_b, consented: exactly opt_out,
+//                             reset, opt_in, identify:user_b; B ends opted in, id user_b.
+//   T7 the same, B not consented: exactly opt_out, reset; opted out; the id is no longer user_a; the consent box shows.
+//   T8 control:               the stub starts as user_a, opted in; the page loads as user_a, consented: no calls at all.
+//   T9 account id only (N33, held): identify is called with exactly one argument, the account id (no email, no role).
 // Not covered: sign-out (consent-sign-out.test.mjs).
 //   node --test --test-concurrency=1 test/browser/account-switch-identity.test.mjs   (from frontend/; CHROME=<path> if needed;
 //   offline: under `env -u TMPDIR unshare --user --map-current-user --net`)
@@ -126,6 +134,7 @@ async function openPage({ size, query = '', start = {} }) {
     const loaded = new Promise((r) => handlers.push((m) => { if (m.sessionId === sid && m.method === 'Page.loadEventFired') r(); }));
     // Set before any of the page's scripts run: the stub's starting distinct id and the signed-in user.
     const pre = (start.phId ? 'window.__phStartId=' + JSON.stringify(start.phId) + ';' : '')
+        + (start.optedIn ? 'window.__phStartOptedIn=true;' : '')
         + (start.user ? 'window.__clerkStart=' + JSON.stringify(start.user) + ';' : '');
     if (pre) await send('Page.addScriptToEvaluateOnNewDocument', { source: pre });
     await send('Page.navigate', { url: SITE + '/' + query });
@@ -199,7 +208,43 @@ test('T3 stored id on load: a stored user_a is reset before identify:user_b', as
         const l = await waitLog(s, (x) => x.includes('identify:user_b'));
         assert.ok(l.includes('reset'), 'no reset');
         assert.ok(l.indexOf('reset') < l.indexOf('identify:user_b'), 'the reset did not come before identify:user_b');
-        assert.deepEqual(l, ['opt_in', 'reset', 'identify:user_b']);
+        // The reset comes before the opt-in: a reset clears the opt-in, so one after it would leave B opted out.
+        assert.deepEqual(l, ['reset', 'opt_in', 'identify:user_b']);
+        assert.equal(await s.ev('window.__phOptedIn()'), true, 'B consented but is left opted out');
+        assert.equal(await s.ev('window.__phId()'), 'user_b');
+    });
+});
+
+test('T6 load as B after A opted in: opt_out, reset, opt_in, identify:user_b', async () => {
+    await withPage({ phId: 'user_a', optedIn: true, user: { id: 'user_b', consented: true } }, async (s) => {
+        const l = await waitLog(s, (x) => x.some((c) => c.endsWith(':user_b')));
+        await s.sleep(300);
+        assert.deepEqual(await log(s), ['opt_out', 'reset', 'opt_in', 'identify:user_b']);
+        assert.equal(await s.ev('window.__phOptedIn()'), true, 'B consented but is left opted out');
+        assert.equal(await s.ev('window.__phId()'), 'user_b', "B's events would go out under A's id");
+        assert.ok(l);
+    });
+});
+
+test('T7 load as B (no consent) after A opted in: opt_out, reset, no identify, the consent box shows', async () => {
+    await withPage({ phId: 'user_a', optedIn: true, user: { id: 'user_b', consented: false } }, async (s) => {
+        const l = await waitLog(s, (x) => x.includes('reset'));
+        await s.sleep(500);
+        assert.deepEqual(await log(s), ['opt_out', 'reset']);
+        assert.equal(await s.ev('window.__phOptedIn()'), false);
+        assert.notEqual(await s.ev('window.__phId()'), 'user_a', "A's id is still in PostHog's storage");
+        assert.equal(await consentBoxes(s), 1, 'the consent box is not shown for B');
+        assert.ok(l);
+    });
+});
+
+test('T8 control: reload as the same opted-in account is not reset or identified again', async () => {
+    await withPage({ phId: 'user_a', optedIn: true, user: { id: 'user_a', consented: true } }, async (s) => {
+        for (let k = 0; k < 10 && (await consentBoxes(s)) === 0 && (await log(s)).length === 0; k++) await s.sleep(100);
+        await s.sleep(800);
+        assert.deepEqual(await log(s), []);
+        assert.equal(await s.ev('window.__phId()'), 'user_a');
+        assert.equal(await consentBoxes(s), 0);
     });
 });
 
@@ -221,7 +266,7 @@ test('T5 anonymous id kept: a stored anon-0 is not reset before identify:user_a'
     });
 });
 
-test('T6 account id only: identify is called with exactly one argument', async () => {
+test('T9 account id only: identify is called with exactly one argument', async () => {
     await withPage({}, async (s) => {
         await waitLog(s, (l) => l.includes('identify:user_a'));
         assert.deepEqual(await s.ev('window.__identifyArgs'), [1]);

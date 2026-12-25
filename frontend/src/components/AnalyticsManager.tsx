@@ -38,9 +38,18 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
                 setSubmitting(false);
                 signOutAttempt.current += 1;
                 saveAttempt.current += 1;
-                // And so does the old account's analytics identity (ruling 24m: an account switch must clear it).
-                // Without this, has_opted_in_capturing() stays true, identify() is skipped below, and the new
-                // account's events go out under the old account's id.
+            }
+            // The old account's analytics identity goes too (ruling 24m: an account switch must clear it).  A switch is
+            // Clerk swapping accounts in this tab, or a page that loads signed in as this account while PostHog's
+            // storage still holds another account's id, and that account's opt-in: PostHog keeps both across loads.
+            // Only a Clerk id (user_...) counts as an old identity: PostHog's own anonymous ids never start with
+            // "user_", and those are kept.  This runs on every signed-in render, before the consent branches below,
+            // because posthog.reset() also clears the opt-in (opt_out_capturing_by_default then opts the visitor out):
+            // a reset after opt_in_capturing() would leave a consented account opted out, and its identify unsent.
+            const stored = posthog.get_distinct_id();
+            const swapped = lastUserId.current !== null && lastUserId.current !== user.id;
+            const storedOther = typeof stored === 'string' && stored.startsWith('user_') && stored !== user.id;
+            if (swapped || storedOther) {
                 if (posthog.has_opted_in_capturing()) posthog.opt_out_capturing();
                 posthog.reset();
             }
@@ -56,14 +65,6 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
                 // ✅ They signed the contract -> Turn on Tracking
                 if (!posthog.has_opted_in_capturing()) {
                     posthog.opt_in_capturing();
-
-                    // A page that loads signed in as this account can still hold the previous account's id in
-                    // PostHog's storage.  Only a Clerk id (user_...) counts as an old identity: PostHog's own
-                    // anonymous ids never start with "user_", and those are kept.
-                    const stored = posthog.get_distinct_id();
-                    if (typeof stored === 'string' && stored.startsWith('user_') && stored !== user.id) {
-                        posthog.reset();
-                    }
 
                     // Identify them now that it is safe
                     posthog.identify(user.id);
