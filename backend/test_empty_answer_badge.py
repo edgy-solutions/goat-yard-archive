@@ -67,9 +67,9 @@ def quoteless_calls_claiming_verified(src):
 
 
 def empty_exit(src):
-    """The empty-retrieval exit: the call whose answer names "has no entry for"."""
+    """The empty-retrieval exit: the call whose answer names "No commentary on"."""
     hits = [r for r in responses(src)
-            if any(isinstance(c, ast.Constant) and isinstance(c.value, str) and "has no entry for" in c.value
+            if any(isinstance(c, ast.Constant) and isinstance(c.value, str) and "No commentary on" in c.value
                    for c in ast.walk(r.get("answer", ast.Constant(None))))]
     return hits[0] if len(hits) == 1 else None
 

@@ -411,7 +411,7 @@ test('F5: the reasoning panel splits out [NUMBERS_10_End_S01] and reads its id',
 });
 
 // F3
-// VISITOR SEES: "No relevant commentary found." (or "Gill's commentary has no entry for X.") under a green
+// VISITOR SEES: "No relevant commentary found." (or "No commentary on X was found in the volumes on this site.") under a green
 // "✓ Verified Source" badge. A range with verses lacking commentary looks complete, and refusals and
 // failed-answer sentences wear "⚠️ Unverified".
 // Source: main.py ~893-905 (verified=True, evidence=[]); SearchResponse fields answer_unavailable,
