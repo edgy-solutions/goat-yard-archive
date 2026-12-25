@@ -28,8 +28,12 @@ if (POSTHOG_KEY) {
         person_profiles: 'identified_only',
         // What a visitor types is hidden in session replays (Chris, ruling 16b1a0111da5adfe). Set here, in the
         // client: posthog-js lets the client's maskAllInputs win over the project setting in PostHog.
+        // Every textarea is also blocked (shown as an empty box): posthog-js 1.311.0's recorder copies a
+        // textarea's text into a "value" attribute change without masking it, so maskAllInputs alone lets
+        // the "Write to us" message through. The client's blockSelector also wins over the project setting.
         session_recording: {
-            maskAllInputs: true
+            maskAllInputs: true,
+            blockSelector: 'textarea'
         }
     })
 }
