@@ -20,8 +20,15 @@ export const CITATION_PART = /^\[[A-Za-z0-9_, -]+\]$/;
 
 /** The number a footnote definition starts with: "[4] Text" -> "4". */
 export function footnoteNumber(def: string): string | null {
-    const m = def.match(/^\[(\d+)\]/);
+    const m = def.match(/^\[(\d+|[a-ik-uw-z])\]/);
     return m ? m[1] : null;
+}
+
+/** The note labels a text marks with `[^N]` or `[^a]`, in order: "x[^a] y[^12]" -> ["a", "12"]. */
+export function noteLabelsInText(text: string): string[] {
+    const labels: string[] = [];
+    for (const m of text.matchAll(/\[\^(\d+|[a-ik-uw-z])\]/g)) labels.push(m[1]);
+    return labels;
 }
 
 /** The labels cited right after parts[idx]: the citation parts that follow it,

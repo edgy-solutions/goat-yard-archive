@@ -70,6 +70,12 @@ def load(src):
         if isinstance(node, ast.FunctionDef):
             helpers.setdefault(node.name, []).append(node)
         elif (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id == "_MARK_LABEL" and isinstance(node.value, ast.Constant)):
+            helpers.setdefault("_MARK_LABEL", []).append(node)  # F47: a string literal
+        elif (isinstance(node, ast.ClassDef) and node.name == "NoteLabelRefused" and not node.decorator_list
+              and [getattr(b, "id", None) for b in node.bases] == ["ValueError"]):
+            helpers.setdefault(node.name, []).append(node)  # F47: a plain exception class
+        elif (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
               and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
               and isinstance(node.value.func.value, ast.Name) and node.value.func.value.id == "re"
               and node.value.func.attr == "compile"):
@@ -87,6 +93,8 @@ def load(src):
 
     def runs_code(node):
         # why defining this helper would run more than a definition, or "" if it would not
+        if isinstance(node, ast.ClassDef) or (isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)):
+            return ""  # F47: the exception class and the label string, selected above
         if isinstance(node, ast.FunctionDef):
             if node.decorator_list:
                 return "has a decorator"
