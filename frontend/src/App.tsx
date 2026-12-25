@@ -181,13 +181,12 @@ function App() {
     // "thank you" only then (Chris, 2026-12-20: success shows only when the server confirms it).
     // The reply address goes only to /api/feedback, never to analytics (Chris, choice 4: used only to
     // answer that person).
+    // Analytics gets the issue type and the trace ID only: never what they wrote, the question or anything else
+    // (Chris, ruling 24n).  What they wrote goes only to /api/feedback, below, which is unchanged.
     const handleReportSubmit = async (issueType: string, description: string, replyEmail: string): Promise<ReportResult> => {
         posthog.capture('user_feedback_submitted', {
             issue_type: issueType,
-            description: description,
-            user_query: reportContext?.query,
-            retrieved_chunk_ids: reportContext?.evidenceIds,
-            $set: { has_reported_issue: true }
+            trace_id: reportContext?.traceId ?? null,
         });
 
         try {
@@ -832,7 +831,6 @@ function App() {
 
                                     <div className="mt-4 flex justify-end">
                                         <ResponseActions
-                                            responseId={lastSearchedQuery}
                                             traceId={currentTraceId}
                                             onReport={() => handleReportOpen('answer')}
                                         />
