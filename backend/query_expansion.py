@@ -66,9 +66,11 @@ import regex  # third-party — supports {e<=1} fuzzy syntax
 # refined after the 2026-07-12 'exclusive psalmist' incident.
 #
 #   FUZZY_EDIT_DISTANCE — Levenshtein tolerance for the fuzzy substring
-#     match. 1 catches every single-char typo (exlusive, paktum) and
-#     single-char inflection shifts. 2 would collide with terms in the
-#     neighborhood ('imputation' <-> 'reputation' at edit distance 2).
+#     match. 1 catches a single-char typo (exlusive, paktum) or
+#     single-char inflection shift anywhere after the term's first
+#     letter, which stays exact (see _fuzzy_pattern). 2 would collide
+#     with terms in the neighborhood ('imputation' <-> 'reputation' at
+#     edit distance 2).
 #
 #   VECTOR_MATCH_THRESHOLD — cosine distance ceiling for the vector
 #     auto-fire tier (added in v3). E-8.1 measurement: no should-NOT
@@ -179,10 +181,17 @@ def _fuzzy_pattern(term: str) -> regex.Pattern:
     'exlusive psalmody' (edit distance 1 from 'exclusive psalmody') as
     a substring, so this pattern matches it while the exact regex does
     not.
+
+    The term's first letter must be exact; only the rest takes the edit
+    budget. Otherwise one substitution in the first letter makes a
+    different word match: "amputation" fuzzy-matched "imputation" and
+    pulled in its anchors. A slip in the first letter ("emputation") is
+    therefore no longer caught here; tier 3 (vector) may still catch it.
     """
-    escaped = regex.escape(term)
+    first = regex.escape(term[0])
+    rest = regex.escape(term[1:])
     return regex.compile(
-        rf"\b({escaped}){{e<={FUZZY_EDIT_DISTANCE}}}\b",
+        rf"\b{first}({rest}){{e<={FUZZY_EDIT_DISTANCE}}}\b",
         regex.IGNORECASE | regex.BESTMATCH,
     )
 
