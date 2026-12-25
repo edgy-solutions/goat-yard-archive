@@ -26,11 +26,10 @@ if (POSTHOG_KEY) {
         api_host: POSTHOG_HOST,
         opt_out_capturing_by_default: true, // Strict Privacy: Defauts to OFF
         person_profiles: 'identified_only',
+        // What a visitor types is hidden in session replays (Chris, ruling 16b1a0111da5adfe). Set here, in the
+        // client: posthog-js lets the client's maskAllInputs win over the project setting in PostHog.
         session_recording: {
-            maskAllInputs: false,
-            maskInputOptions: {
-                password: true
-            }
+            maskAllInputs: true
         }
     })
 }
