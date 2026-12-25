@@ -15,7 +15,8 @@
 //   R0 the probe can see: a /s/ batch holds a full snapshot (rrweb type 2) and the decoded text holds "You asked".
 //   R1 no decoded /s/ batch holds any of the typed words.
 //   R2 no /e/ body holds any of the typed words.
-//   R3 the probe can see the events: autocapture is on ($autocapture events were sent), feedback_positive and
+//   R3 the probe can see the events: autocapture is on ($autocapture events were sent), the four clicks reached the
+//      shown question (posthog-js 1.311.0 sends no event for a click on that plain div), feedback_positive and
 //      user_feedback_submitted were sent with the trace ID, and /api/feedback still got the message (unchanged).
 //   R4 feedback_positive carries trace_id only, user_feedback_submitted issue_type and trace_id only (besides
 //      the $-properties posthog-js adds itself).
@@ -226,6 +227,7 @@ async function waitFor(pred, ms, what) {
 
 let scenarioError = null;
 let afterTyping = 0;
+let askedClicks = 0;
 try {
     sid = (await raw('Target.attachToTarget', { targetId: (await raw('Target.createTarget', { url: 'about:blank' })).result.targetId, flatten: true })).result.sessionId;
     handlers.push((m) => {
@@ -254,8 +256,10 @@ try {
     // The question as "You asked" shows it: one click, then a rage click (autocapture is on).
     const asked = await centre('div', QUESTION);
     if (!asked) throw new Error('no visible element whose text is the question');
+    await ev(`(()=>{window.__askedClicks=0;document.addEventListener('click',(e)=>{const t=e.target.nodeType===3?e.target.parentNode:e.target;if(t&&t.textContent.trim()===${JSON.stringify(QUESTION)})window.__askedClicks++;},true);return true})()`);
     await click(asked.x, asked.y);
     await rageClick(asked.x, asked.y);
+    askedClicks = await ev('window.__askedClicks');
 
     const helpful = await centre('button', '👍 Helpful');
     if (!helpful) throw new Error('no visible "Helpful" (thumbs-up) button');
@@ -341,6 +345,11 @@ test('R3 the probe can see the events: autocapture on, both feedback events sent
     assert.ok(named('$autocapture').length >= 1, 'control: no $autocapture event, so autocapture was not on (events: ' + kinds + ')');
     assert.equal(named('feedback_positive').length, 1, 'feedback_positive events (events: ' + kinds + ')');
     assert.equal(named('user_feedback_submitted').length, 1, 'user_feedback_submitted events (events: ' + kinds + ')');
+    // The four clicks really reached the question as "You asked" shows it.  posthog-js 1.311.0 sends no event for
+    // them ($autocapture and $rageclick both pass shouldCaptureDomEvent, autocapture.js:301, which refuses a plain
+    // div with no cursor:pointer, autocapture-utils.js:326-375); R2 would see one if it did (mutant M9 makes the
+    // div clickable, and R2 then names the question's words from $el_text).
+    assert.equal(askedClicks, 4, 'control: clicks that reached the shown question');
     // The site's own endpoint still gets what was written (ruling 24n: /api/feedback stays as it is).
     const report = feedbackBodies.map((b) => JSON.parse(b)).find((b) => b.issue_type !== 'positive_feedback');
     assert.ok(report, 'control: no report reached /api/feedback');
