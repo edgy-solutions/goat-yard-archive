@@ -11,14 +11,17 @@ Invented English text only. The check count is asserted.
 import ast
 import logging
 import os
+import pathlib
 import re
 import sys
+import tempfile
 import textwrap
+import types
 import typing
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "ingest.py")
-EXPECTED_CHECKS = 32
+EXPECTED_CHECKS = 41
 
 checks = 0
 failures = 0
@@ -38,7 +41,7 @@ def load(path):
     src = open(path, encoding="utf-8").read()
     tree = ast.parse(src)
     ns = {"re": re, "logging": logging, "List": typing.List, "Dict": typing.Dict, "Any": typing.Any,
-          "Tuple": typing.Tuple, "Optional": typing.Optional, "Iterable": typing.Iterable}
+          "Tuple": typing.Tuple, "Optional": typing.Optional, "Iterable": typing.Iterable, "Path": pathlib.Path}
     methods = {}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
@@ -52,7 +55,7 @@ def load(path):
             exec(compile(ast.get_source_segment(src, node), "<NoteLabelRefused>", "exec"), ns)
         elif isinstance(node, ast.ClassDef) and node.name == "GillIngestionEngine":
             for sub in node.body:
-                if isinstance(sub, ast.FunctionDef) and sub.name in ("extract_footnotes", "clean_text"):
+                if isinstance(sub, ast.FunctionDef) and sub.name in ("extract_footnotes", "clean_text", "run_batch"):
                     seg = ast.get_source_segment(src, sub)
                     first, _, rest = seg.partition("\n")
                     code = textwrap.dedent(" " * sub.col_offset + first + "\n" + rest)
@@ -123,8 +126,10 @@ check("[^j]: kept" in clean("[^j]: kept"), "c: [^j]: is not a definition line, k
 PAGE_D = "Body[^a] text.\n\n[^a]: first note\n\n[^a]: second note"
 ok, msg = refused(lambda: extract("Body[^a] text.", PAGE_D), "a", "current page")
 check(ok, "d: [^a] defined twice on the page raises NoteLabelRefused naming a and the page", msg)
-ok, msg = refused(lambda: extract("Body text.[^b]", "Body text.[^b]\n\n[^b]: one", "Next[^a]\n\n[^a]: x\n\n[^a]: y"), "a", "next page")
-check(ok, "d: the same on the next page names the next page", msg)
+cur_d = "Body text.[^b]\n\n[^b]: one"
+nxt_d = "Next[^a]\n\n[^a]: x\n\n[^a]: y"
+ok, msg = refused(lambda: extract(cur_d + "\n" + nxt_d, cur_d, nxt_d), "a", "next page")
+check(ok, "d: the same on the next page, with a letter mark on it, names the next page", msg)
 check(issubclass(Refused, ValueError), "d: NoteLabelRefused is a ValueError")
 
 # ---- d2: a chunk crossing two pages with [^a] on each
@@ -181,6 +186,55 @@ for odd in ("[^j]", "[^v]", "[^A]", "[^ab]"):
     check(clean(f"Text{odd} here.") == f"Text{odd} here.", f"f: {odd} text unchanged")
 check(def_match("[^j]: x") is None and def_match("[^ab]: x") is None and def_match("[^A]: x") is None,
       "f: the definition match refuses j, ab, A")
+
+# ---- (g) review fixes: a page is guarded only for a chunk that has a mark on it
+cur_g = "Body[^1] text.\n\n[^1]: n1"
+nxt_g = "Next[^1] here.\n\n[^1]: x\n\n[^b]: y"
+ok, msg = refused(lambda: extract(cur_g + "\n" + nxt_g, cur_g, nxt_g), "mixed", "next page")
+check(ok, "g1: a mark on the next page whose page has [^1] and [^b] raises (R3 on the next page)", msg)
+dup_next = "Next page.\n\n[^a]: x\n\n[^a]: y"
+got_g2 = xs(cur_g, cur_g, dup_next)
+check(got_g2 == ["[1] n1"], "g2: no mark on the next page, which defines [^a] twice: no refusal", got_g2)
+got_g3 = xs("No marks here at all.", "Nothing marked.\n\n[^a]: x\n\n[^a]: y")
+check(got_g3 == [], "g3: no mark at all on a page that defines [^a] twice: no refusal", got_g3)
+nxt_g4 = "Next[^a] here.\n\n[^a]: x\n\n[^a]: y"
+ok, msg = refused(lambda: extract("Next[^a] here.", "Plain current page.", nxt_g4), "a", "next page")
+check(ok, "g4: a letter mark on the next page, which defines [^a] twice, still raises", msg)
+pages_g5 = ["P0 text[^1] here.\n\n[^1]: n0", "P1 text.", "P2 text[^1] here.\n\n[^1]: n2"]
+segs_g5 = [(0, "P0 text[^1] here."), (1, "P1 text."), (2, "P2 text[^1] here.")]
+try:
+    got_g5 = ns["footnotes_across_pages"](lambda t, c, n="": M["extract_footnotes"](None, t, c, n), segs_g5, pages_g5)
+except Exception as exc:
+    got_g5 = f"EXC {type(exc).__name__}: {exc}"
+check(got_g5 == ["[1] n0", "[1] n2"], "g5: footnotes_across_pages keeps a digit [^1] on pages 0 and 2", got_g5)
+segs_g6 = [(0, "A[^a] then[^a]."), (1, "x"), (2, "y")]
+ok, msg = refused(lambda: ns["footnotes_across_pages"](lambda t, c, n="": [], segs_g6, ["p", "q", "r"]), "twice on page 0")
+check(ok, "g6: a letter twice in one segment says 'twice on page 0', not 'page 0 and page 0'", msg)
+
+# run_batch with a stub for process_page. The engine is not built (it needs Weaviate): a plain object
+# carries only the attributes run_batch reads, and the real run_batch is called on it.
+with tempfile.TemporaryDirectory() as tmp:
+    tp = pathlib.Path(tmp)
+    (tp / "align").mkdir()
+    for nm in ("p001", "p002"):
+        (tp / "align" / f"{nm}_alignment.json").write_text("{}", encoding="utf-8")
+
+    def stub_process_page(page_name, *_a):
+        if page_name == "p001":
+            raise Refused("letter note label [a] is defined twice on the current page")
+        return 1
+
+    eng = types.SimpleNamespace(process_page=stub_process_page, note_label_refusals=[], has_failures=False,
+                                sentences_located=0, sentences_not_located=0)
+    logging.disable(logging.CRITICAL)
+    try:
+        total = M["run_batch"](eng, str(tp), str(tp / "align"), "q", None, None, False, None, str(tp / "cache"))
+    finally:
+        logging.disable(logging.NOTSET)
+check(len(eng.note_label_refusals) == 1 and "defined twice" in eng.note_label_refusals[0],
+      "g7: run_batch counts one refused page", eng.note_label_refusals)
+check(eng.has_failures is True, "g8: run_batch marks the run failed after a refusal", eng.has_failures)
+check(total == 1, "g9: run_batch goes on to the next page and returns its chunks", total)
 
 print(f"checks {checks}, failures {failures}")
 if checks != EXPECTED_CHECKS:

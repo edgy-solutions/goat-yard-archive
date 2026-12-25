@@ -19,7 +19,7 @@ import { TextWithVerses } from './components/TextWithVerses';
 import { STATUS_PAGE_URL } from './content/statusPage.ts';
 import { sendSearch, SEARCH_TIMEOUT_MS } from './searchRequest.ts';
 import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport, rangeGapNote, rateLimitSentence } from './visibleText.ts';
-import { citedAfter, footnotesForProse } from './answerFootnotes.ts';
+import { citedAfter, footnoteNumber, footnotesForProse, noteLabelsInText } from './answerFootnotes.ts';
 
 // Palette removed as requested (reverting to single yellow highlight on selection)
 
@@ -1080,11 +1080,7 @@ function App() {
                                             textToSearch += " " + activeEvidence.sentence_data.map((s: { text?: string }) => s.text || "").join(" ");
                                         }
 
-                                        const matches = textToSearch.matchAll(/\[\^(\d+|[a-ik-uw-z])\]/g);
-                                        const activeIDs = new Set<string>();
-                                        for (const m of matches) {
-                                            activeIDs.add(m[1]);
-                                        }
+                                        const activeIDs = new Set<string>(noteLabelsInText(textToSearch));
 
                                         if (activeIDs.size === 0) return null;
 
@@ -1093,10 +1089,8 @@ function App() {
                                                 <h4 className="font-bold text-[#81645A] uppercase mb-2 font-ui tracking-wider text-[10px]">Original Footnotes</h4>
                                                 <ul className="space-y-2 text-[#5D4037]/80">
                                                     {activeEvidence.footnotes.map((fn, idx) => {
-                                                        const match = fn.match(/^\[(\d+|[a-ik-uw-z])\]/);
-                                                        if (!match) return null;
-
-                                                        const id = match[1];
+                                                        const id = footnoteNumber(fn);
+                                                        if (id === null) return null;
                                                         if (!activeIDs.has(id)) return null;
 
                                                         return (

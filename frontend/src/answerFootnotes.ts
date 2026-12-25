@@ -24,6 +24,13 @@ export function footnoteNumber(def: string): string | null {
     return m ? m[1] : null;
 }
 
+/** The note labels a text marks with `[^N]` or `[^a]`, in order: "x[^a] y[^12]" -> ["a", "12"]. */
+export function noteLabelsInText(text: string): string[] {
+    const labels: string[] = [];
+    for (const m of text.matchAll(/\[\^(\d+|[a-ik-uw-z])\]/g)) labels.push(m[1]);
+    return labels;
+}
+
 /** The labels cited right after parts[idx]: the citation parts that follow it,
  *  with only whitespace between. Empty when other prose comes first. */
 export function citedAfter(parts: string[], idx: number, toIds: (part: string) => string[]): string[] {

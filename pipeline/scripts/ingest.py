@@ -303,6 +303,10 @@ def footnotes_across_pages(extract_footnotes, text_segments, page_texts):
             if ref.isdigit():
                 continue
             if ref in seen_letters:
+                if seen_letters[ref] == page_index:
+                    raise NoteLabelRefused(
+                        f"letter note mark [{ref}] is in the text twice on page {page_index} "
+                        f"of the chunk (0 = the page it starts on)")
                 raise NoteLabelRefused(
                     f"letter note mark [{ref}] is in the text on page {seen_letters[ref]} and "
                     f"page {page_index} of the chunk (0 = the page it starts on)")
@@ -592,7 +596,8 @@ class GillIngestionEngine:
         self.entity_cache: Dict[Tuple[str, str], str] = {}  # (name, category) -> UUID
         
         self.has_failures = False
-        
+        self.note_label_refusals: List[str] = []
+
         logging.info(f"Connected to Weaviate")
     
     def __enter__(self):
@@ -794,10 +799,13 @@ class GillIngestionEngine:
             return None
 
         # A repeated or mixed letter label is refused, not chosen (Lane A1, F47; Lane B's form 20261225, guards 1-2)
+        # A page is guarded only for a chunk that has a mark on it.
         if next_md:
-            _page_label_guards(current_md, current_refs, "current page")
-            _page_label_guards(next_md, next_refs, "next page")
-        else:
+            if current_refs:
+                _page_label_guards(current_md, current_refs, "current page")
+            if next_refs:
+                _page_label_guards(next_md, next_refs, "next page")
+        elif current_refs or next_refs:
             _page_label_guards(current_md, current_refs + next_refs, "current page")
 
         footnotes = []
@@ -1618,9 +1626,17 @@ class GillIngestionEngine:
                 processed_pages += 1
                 if processed_pages % 10 == 0:
                     logging.info(f"Progress: {processed_pages}/{len(alignment_files)} pages, {total_chunks} chunks")
+            except NoteLabelRefused as e:
+                self.note_label_refusals.append(str(e))
+                logging.error(f"Refused {page_name}: {e}")
+                self.has_failures = True
             except Exception as e:
                 logging.error(f"Error processing {page_name}: {e}")
-                
+
+        if self.note_label_refusals:
+            logging.error(f"NOTE LABEL REFUSALS: {len(self.note_label_refusals)} page(s)")
+            for refusal in self.note_label_refusals:
+                logging.error(f"  refused: {refusal}")
         logging.info(f"✅ Ingestion complete: {processed_pages} pages, {total_chunks} chunks")
         logging.info(f"F45 sentence pages: {self.sentences_located} located, {self.sentences_not_located} not located")
         return total_chunks
