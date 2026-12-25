@@ -617,7 +617,8 @@ function App() {
     return (
         <div className="flex h-[100dvh] overflow-hidden font-serif bg-cream text-coffee relative selection:bg-[#E6D5B8] selection:text-[#2C241B]">
             <Toaster position="top-center" richColors />
-            <AnalyticsManager />
+            {/* Paused over Terms and Privacy: the consent box links to them in a new tab, where it would cover them. */}
+            <AnalyticsManager paused={view === 'privacy' || view === 'terms'} />
 
             <ReportModal
                 isOpen={reportModalOpen}
@@ -658,7 +659,7 @@ function App() {
                 />
 
                 {/* Main Content Area - 50/50 split, padded by the search bar's measured height */}
-                <div className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 flex flex-col" style={{ paddingBottom: searchBarHeight }}>
+                <main className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 flex flex-col" style={{ paddingBottom: searchBarHeight }}>
 
                     {/* Empty State */}
                     {!response && !loading && !error && (
@@ -1068,7 +1069,7 @@ function App() {
                         </div>
                     )}
 
-                </div>
+                </main>
 
                 {/* Floating Search Bar - with gradient fade backdrop */}
                 <div ref={searchBarRef} className="absolute bottom-0 left-0 right-0 pointer-events-none z-20">
