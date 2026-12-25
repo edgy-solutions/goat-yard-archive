@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 
 import {
     chooseScrollTop,
+    loadedByPage,
     pagesBlockingScroll,
     pickMostVisible,
     type VisibleEntry,
@@ -43,10 +44,30 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const scrollAnchorRef = useRef<HTMLDivElement>(null);
     const [loaded, setLoaded] = useState(false);
+    const [failed, setFailed] = useState(false);
+    // The gallery keys pages by page number, so another volume's page with the same number reuses this
+    // component: a new picture starts fresh, with neither the old one's "not available" note nor its highlight
+    // boxes.  Reset while rendering, not in an effect, so a load or error event for the new picture can never
+    // arrive before the reset and be undone by it.
+    const [shownUrl, setShownUrl] = useState(page.url);
+    if (shownUrl !== page.url) {
+        setShownUrl(page.url);
+        setFailed(false);
+        setLoaded(false);
+    }
+
+    // A scan that cannot be fetched (missing, or past the end of the volume) is settled, not pending:
+    // the gallery must not wait on it before scrolling to the highlights on the pages that did load.
+    const handleError = () => {
+        setFailed(true);
+        setLoaded(false);
+        if (onLoaded) onLoaded();
+    };
 
     // Trigger onLoaded when image loads
     const handleLoad = () => {
         setLoaded(true);
+        setFailed(false);
         if (onLoaded) onLoaded();
     };
 
@@ -72,8 +93,14 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
             return;
         }
 
-        const sourceW = (originalDims ? originalDims.w : img.naturalWidth) || 2500;
+        // Box positions are in the pixels of the page picture as extracted.  Those pictures are 5400 high in every
+        // volume, but their width differs by volume (3360, 3424 or 3584) and, in volume 4, by page.  The picture
+        // served keeps that shape, so the width in box pixels follows from its own: a fixed width per volume put
+        // the boxes off the words on every volume whose pages are not that width.
         const sourceH = (originalDims ? originalDims.h : img.naturalHeight) || 3800;
+        const sourceW = (img.naturalWidth && img.naturalHeight)
+            ? img.naturalWidth * sourceH / img.naturalHeight
+            : ((originalDims ? originalDims.w : 0) || 2500);
 
         const scaleX = img.clientWidth / sourceW;
         const scaleY = img.clientHeight / sourceH;
@@ -125,17 +152,29 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
             {/* Invisible Scroll Target Anchor */}
             <div ref={scrollAnchorRef} className="absolute left-0 w-1 h-1 pointer-events-none" style={{ top: 0 }} />
 
-            <img
-                ref={imgRef}
-                src={page.url}
-                alt={page.printedLabel}
-                className="w-full h-auto block rounded-sm bg-white"
-                onLoad={handleLoad}
-            />
-            <canvas
-                ref={canvasRef}
-                className={`absolute top-0 left-0 pointer-events-none z-10 transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
-            />
+            {failed ? (
+                <div role="note" className="w-full min-h-[12rem] flex items-center justify-center rounded-sm bg-[#2C241B] border border-amber-200/30 text-amber-100/80 font-serif text-sm text-center p-6">
+                    {page.printedLabel} — scan not available.
+                </div>
+            ) : (
+                <img
+                    ref={imgRef}
+                    src={page.url}
+                    alt={page.printedLabel}
+                    className="w-full h-auto block rounded-sm bg-white"
+                    onLoad={handleLoad}
+                    onError={handleError}
+                />
+            )}
+            {/* No highlight canvas over a scan that failed: nothing is under it to highlight. */}
+            {!failed && (
+                // A new scan gets a new, empty canvas, so the old scan's boxes have no pixels to show.
+                <canvas
+                    key={page.url}
+                    ref={canvasRef}
+                    className={`absolute top-0 left-0 pointer-events-none z-10 transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+                />
+            )}
         </div>
     );
 };
@@ -143,11 +182,12 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
 
 const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultImage, onVisiblePageChange, citedPage }) => {
     const containerRef = useRef<HTMLDivElement>(null);
-    const [imagesLoaded, setImagesLoaded] = useState<Record<number, boolean>>({});
+    // Keyed by the scan's URL, not its page number: another volume's page with the same number is a different scan.
+    const [imagesLoaded, setImagesLoaded] = useState<Record<string, boolean>>({});
 
     // Track image loading state to trigger scroll calculation only when ready
-    const handleImageLoad = (pageNum: number) => {
-        setImagesLoaded(prev => ({ ...prev, [pageNum]: true }));
+    const handleImageLoad = (url: string) => {
+        setImagesLoaded(prev => ({ ...prev, [url]: true }));
     };
 
     // Track current visible page to prevent flip-flopping
@@ -222,6 +262,18 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
         hasScrolledRef.current = false;
     }, [pages]);
 
+    // True while the scroll container has a real height (on a phone the panel is hidden until "View Scan")
+    const [containerVisible, setContainerVisible] = useState(false);
+    useEffect(() => {
+        const el = containerRef.current;
+        if (!el) return;
+        const update = () => setContainerVisible(el.clientHeight > 0);
+        update();
+        const ro = new ResizeObserver(update);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
+
     // Auto-scroll: open on the CITED leaf. D-008.
     //
     // This effect now only MEASURES and then applies what viewerFocus.ts
@@ -240,13 +292,30 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
         if (hasScrolledRef.current) return;
         if (citedPage === null || pages.length === 0) return;
 
+        // Hidden panel measures as zeros: wait until it is shown (this effect re-runs then).
+        if (!containerVisible) return;
+
         // "Not ready yet" and "nothing to scroll to" were the same `return`
         // before, which is how the first defect stayed invisible. They are now
         // separate answers, and this one names the leaves it waits on.
         const blocking = pagesBlockingScroll(
             pages.map(p => ({ page: p.page, hasBoxes: p.boxes.length > 0 })),
-            citedPage, imagesLoaded);
+            citedPage, loadedByPage(pages, imagesLoaded));
         if (blocking.length > 0) return;
+
+        // D-008 20261224: wait for a reloading scan; never for a failed one.
+        // The loaded record is keyed by URL, so a scan seen on an earlier visit still reads
+        // "loaded" while its picture is fetched again. A needed leaf whose <img> is in the
+        // page but not complete is that case: hold (the load re-runs this effect). A leaf is
+        // needed by the same rule as pagesBlockingScroll: at or before the cited page (its
+        // height shifts the cited leaf's offsetTop) or carrying boxes. A failed scan renders
+        // no <img> at all, so it never waits here.
+        const reloading = pages.some(p => {
+            if (!(p.page <= citedPage || p.boxes.length > 0)) return false;
+            const img = document.getElementById(`gallery-page-${p.page}`)?.querySelector('img');
+            return !!img && !img.complete;
+        });
+        if (reloading) return;
 
         // Delay slightly for layout paint
         const timeout = setTimeout(() => {
@@ -266,10 +335,14 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
 
                 // Get the image element inside to calculate scale
                 const img = element.querySelector('img');
-                if (!img) return;
+                // A scan that failed (hidden, height 0) draws no box, so it
+                // adds nothing to the span the scroll centres on.
+                if (!img || img.clientHeight === 0) return;
 
                 const pageTop = element.offsetTop;
-                const sourceH = (originalDims ? originalDims.h : 3800); // fallback
+                // The image's own height, as the page's canvas uses; every
+                // scan measured is 5400 high, so that is the fallback.
+                const sourceH = (originalDims ? originalDims.h : img.naturalHeight) || 5400;
                 const scaleY = img.clientHeight / sourceH;
 
                 p.boxes.forEach(box => {
@@ -299,7 +372,7 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
         }, 100);
 
         return () => clearTimeout(timeout);
-    }, [pages, imagesLoaded, originalDims, citedPage]);
+    }, [pages, imagesLoaded, originalDims, citedPage, containerVisible]);
 
     // Unified Render
     return (
@@ -327,7 +400,7 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
                                     page={page}
                                     originalDims={originalDims}
                                     shouldFocus={false}
-                                    onLoaded={() => handleImageLoad(page.page)}
+                                    onLoaded={() => handleImageLoad(page.url)}
                                 />
                             </div>
                         </div>

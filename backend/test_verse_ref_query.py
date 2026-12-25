@@ -132,6 +132,28 @@ try:
 except VerseQueryRefused as e:
     check("the cross-chapter refusal says what to ask instead",
           "separately" in e.message, e.message)
+    # prod report B6 fault 1: the old text suggested "Numbers 6:27-27".
+    check("the cross-chapter suggestion is not a one-verse range",
+          "6:27-27" not in e.message, e.message)
+    check("the cross-chapter suggestion names the first chapter's part and "
+          "the second chapter's range as a servable query",
+          "Numbers 6:27 to the end of chapter 6" in e.message
+          and "Numbers 7:1-3." in e.message
+          and served("Numbers 7:1-3") != None
+          and not str(served("Numbers 7:1-3")).startswith("REFUSED"),
+          e.message)
+for q, want, label in [
+        ("num 6:27-7:1", "then Numbers 7:1.", "a tail of one verse is a verse"),
+        ("num 6:27-8:3", "chapter by chapter up to Numbers 8:1-3.",
+         "a skipped chapter is not hidden"),
+        ("num 7:3-6:27", "Did you mean Numbers 6:27-7:3?",
+         "a backwards cross-chapter range is named as backwards")]:
+    try:
+        parse_verse_query(q)
+        check("%s (%s)" % (label, q), False, "no refusal")
+    except VerseQueryRefused as e:
+        check("%s (%s)" % (label, q),
+              want in e.message and e.kind == "cross_chapter", e.message)
 
 print()
 print("4. THE CAP, against the retrieval budget it is named after")
@@ -241,6 +263,19 @@ check("MUT-CROSS: without the guard a cross-chapter range silently truncates",
       not (isinstance(r, str) and r.startswith("RAISED:cross_chapter")),
       repr(r))
 
+# MUT-CROSS-TEXT: the prod-report B6 fault, put back -- the start verse
+# passed twice. The suggestion check must see it.
+ns = mutant('        last = "%s %d:1-%d" % (book, end_chapter, end_verse)',
+            '        last = "%s %d:%d-%d" % (book, chapter, start, start)',
+            "crosstext")
+try:
+    ns["parse_verse_query"]("num 6:27-7:3")
+    msg = ""
+except Exception as e:
+    msg = getattr(e, "message", "")
+check("MUT-CROSS-TEXT: the old one-verse suggestion is caught",
+      "6:27-27" in msg and "Numbers 7:1-3." not in msg, msg)
+
 # MUT-DESC: a backwards range would produce an empty verse list, which is
 # the "empty result from a claimed region" failure, not a message.
 ns = mutant("    if end < start:", "    if False:", "desc")
@@ -257,7 +292,7 @@ check("MUT-CAP: without the cap a 100-verse range is admitted",
 
 print()
 print("-" * 70)
-EXPECTED_CHECKS = 40
+EXPECTED_CHECKS = 46
 print("checks run: %d   failures: %d" % (checks, len(failures)))
 if checks != EXPECTED_CHECKS:
     print("CHECK COUNT MOVED: expected %d, ran %d. A suite that silently stops "

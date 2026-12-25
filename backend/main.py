@@ -12,7 +12,23 @@ import logging
 # answer has zero, it's either the canned refusal or a malformed paraphrase —
 # in both cases, we want to surface the model's reasoning to the user instead
 # of just showing the refusal text.
-_SID_IN_ANSWER_RE = re.compile(r'\[([A-Z0-9_]+_S\d+)\]')
+# Mixed case is read (F5): bot.py writes chapter-end labels back in their stored spelling,
+# NUMBERS_10_End_S01, and an upper-case-only pattern took an answer citing only such a label for
+# a refusal. backend/test_chapter_end_in_answer_f5.py.
+# F22: a citation may be a group ("[A_S01, B_S02]") or carry a range ("[A_S01-S03]"), as the page
+# reads it; findall returns the text between the brackets, one string per bracket (a single label
+# is that label, as before). _labels_in_brackets() turns those strings into labels.
+_SID_LABEL = r'[A-Za-z0-9_]+_S\d+(?:-S?\d+)?'
+_SID_IN_ANSWER_RE = re.compile(r'\[\s*(' + _SID_LABEL + r'(?:\s*,\s*' + _SID_LABEL + r')*)\s*\]')
+
+
+def _labels_in_brackets(bracket_texts):
+    """Every label named in the bracket texts found by _SID_IN_ANSWER_RE, ranges expanded
+    (bot.expand_cite_labels; an unreadable bracket gives none)."""
+    from .bot import expand_cite_labels
+    return [label for text in bracket_texts for label in (expand_cite_labels(text) or [])]
+
+
 import warnings
 import asyncio
 from langfuse import Langfuse
@@ -26,6 +42,7 @@ from typing import Dict, List, Optional, Any
 
 # Import our modules
 from .gill_search import GillSearchEngine
+from .collection_names import CollectionSettingError
 from .query_expansion import expand_query, init_vector_thesaurus
 from .bot import GroundedGillBot
 from baml_client.async_client import b
@@ -38,7 +55,12 @@ from .verse_ref_query import VerseQueryRefused, verse_sort_key
 from . import printed_pages
 from . import stage_health
 from . import answer_failure
+from . import answer_deadline
 from . import debug_gate
+from . import search_check
+from . import answer_status
+from . import trace_identity
+from . import sign_in_status
 
 # Rate Limiting
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -105,15 +127,27 @@ def anon_limit_key(request: Request):
 # Use the proxy-aware function for the global limiter
 limiter = Limiter(key_func=get_real_remote_address)
 # Custom Rate Limit Handler (Dr. Gill's Tone)
+# Two limits, two sentences (F8): a visitor who is already signed in is not asked to sign in and is
+# not given the anonymous number. The page holds the same two texts in frontend/src/visibleText.ts
+# and frontend/test/visibleText.test.mjs checks each against the constant of the same name here.
+RATE_LIMIT_SENTENCE_ANONYMOUS = (
+    "My dear friend, it appears you have exhausted your daily allowance of ten inquiries per day. "
+    "To continue our study of the Scriptures together, I pray you would join our number by signing in, "
+    "that we may search the deep things of God without constraint."
+)
+RATE_LIMIT_SENTENCE_SIGNED_IN = (
+    "My dear friend, you have reached today's allowance of inquiries. "
+    "I pray you would return tomorrow, that we may continue our study of the Scriptures together."
+)
+
+
 async def custom_rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    signed_in = bool(getattr(request.state, "user_id", None))
     return JSONResponse(
         status_code=429,
         content={
-            "detail": (
-                "My dear friend, it appears you have exhausted your daily allowance of ten inquiries per day. "
-                "To continue our study of the Scriptures together, I pray you would join our number by signing in, "
-                "that we may search the deep things of God without constraint."
-            )
+            "detail": RATE_LIMIT_SENTENCE_SIGNED_IN if signed_in else RATE_LIMIT_SENTENCE_ANONYMOUS,
+            "limit": "signed_in" if signed_in else "anonymous",
         }
     )
 
@@ -215,6 +249,7 @@ async def lifespan(app: FastAPI):
     try:
         if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
             print("Initializing Langfuse integration for TitleLLM/DSPy...")
+            print("Langfuse: anonymous visitors are traced as 'anon', with no address; they are not told apart until the 0.4.0 keyed hash.")
             # Disable auto-callbacks as they cause AttributeError with current versions
             litellm.success_callback = [] 
             litellm.failure_callback = []
@@ -229,6 +264,8 @@ async def lifespan(app: FastAPI):
         search_engine = GillSearchEngine()
         await search_engine.connect()
         print("Search Engine initialized.")
+    except CollectionSettingError:
+        raise
     except Exception as e:
         print(f"Failed to init Search Engine/DB: {e}")
 
@@ -249,6 +286,9 @@ async def lifespan(app: FastAPI):
     try:
         key_main = os.getenv("OPENROUTER_API_KEY")
         key_anon_check = os.getenv("OPENROUTER_API_KEY_ANON") or key_main # Fallback to main if no anon key
+        if answer_status.anonymous_falls_back():
+            # RULING_20261220aa: the fallback is kept, never silent (also in /api/health/search).
+            print("WARNING: " + answer_status.ANON_FALLBACK_WARNING)
 
         if key_main:
             # Initialize Auth LM with usage flag
@@ -289,25 +329,52 @@ app.add_exception_handler(RateLimitExceeded, custom_rate_limit_handler)
 app.include_router(webhook_router)
 app.include_router(bible_router)
 
+# The key for anonymous visitors' Langfuse user id (0.4.0; see trace_identity.py).
+# Read once at start-up. The line printed names the setting's state, never the key.
+_TRACE_KEY = trace_identity.load_key(os.environ)
+print("--- Langfuse anonymous user id: %s is %s; %s ---" % (
+    trace_identity.KEY_SETTING, trace_identity.key_state(os.environ),
+    "anonymous traces carry a keyed hash" if _TRACE_KEY else "every anonymous trace carries 'anon'"))
+
 # Auth Middleware
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     # Attempt to extract User ID from header (Basic parse, full verify in Auth module if desired)
     auth_header = request.headers.get("Authorization")
     request.state.user_id = None
+    # The only place the visitor's address meets the trace id: it goes into the keyed
+    # hash and nowhere else. The search handler reads this value, never the address.
+    request.state.anon_trace_id = trace_identity.anon_visitor_id(get_real_remote_address(request), _TRACE_KEY)
     if auth_header and auth_header.startswith("Bearer "):
         token = auth_header.split(" ")[1]
-        from .auth import PyJWKClient, jwt, CLERK_ISSUER
+        from .auth import jwks_client, jwt, CLERK_ISSUER
         if CLERK_ISSUER:
             try:
                 # Optimized: In prod, cache JWKs. PyJWKClient does caching.
-                jwks_client = PyJWKClient(f"{CLERK_ISSUER}/.well-known/jwks.json", cache_keys=True)
-                signing_key = jwks_client.get_signing_key_from_jwt(token)
+                client = jwks_client(CLERK_ISSUER)
+                signing_key = client.get_signing_key_from_jwt(token)
                 data = jwt.decode(token, signing_key.key, algorithms=["RS256"], issuer=CLERK_ISSUER, options={"verify_aud": False})
                 request.state.user_id = data.get("sub")
-            except:
-                pass 
-    
+            except Exception as exc:
+                # F9: still served as anonymous, but never silently. Reason word only; never the token,
+                # the user id, the address or the exception's text.
+                if isinstance(exc, jwt.ExpiredSignatureError):
+                    word = "expired"
+                elif isinstance(exc, jwt.InvalidTokenError):
+                    word = "invalid"
+                elif isinstance(exc, jwt.PyJWKClientError):
+                    word = "key_fetch"
+                else:
+                    word = "other"
+                # Every failure is counted; the WARNING is throttled per word (sign_in_status.py). The line
+                # carries the word and the exception's class name only, never its text or args.
+                should_log, suppressed = sign_in_status.status.record(word)
+                if should_log:
+                    logging.getLogger("gya.sign_in").warning(
+                        "sign-in token not honoured (%s: %s); served as anonymous%s",
+                        word, type(exc).__name__,
+                        " (+%d not logged)" % suppressed if suppressed else "")
+
     response = await call_next(request)
     return response
 
@@ -441,12 +508,34 @@ class FeedbackRequest(BaseModel):
     score: int
     issue_type: str = ""
     comment: str = ""
+
+
+def claimable_missing_refs(ref_order, returned_refs, lookup_complete):
+    """Requested refs Gill may be called silent on (J1).
+
+    Empty when the lookup is known incomplete (lookup_complete is False);
+    otherwise the refs in ref_order not in returned_refs, in order. A missing
+    value (None) is not False, so it claims as before.
+    """
+    if lookup_complete is False:
+        return []
+    return [r for r in ref_order if r not in returned_refs]
+
+
 @app.post("/api/search", response_model=SearchResponse)
-@limiter.limit("100/day", key_func=auth_limit_key)
+# Both limits are PER COPY: slowapi has no shared store here, so each api
+# process counts on its own. The chart sets RATE_LIMIT and AUTH_RATE_LIMIT to
+# the site-wide daily totals divided by the number of copies
+# (api.dailyLimits in charts/goat-yard-archive/values.yaml). The defaults
+# below are the totals, right for a single copy run outside the chart.
+@limiter.limit(lambda: os.getenv("AUTH_RATE_LIMIT", "100/day"), key_func=auth_limit_key)
 @limiter.limit(lambda: os.getenv("RATE_LIMIT", "10/day"), key_func=anon_limit_key)
 async def search(request: Request, req: SearchRequest):
     import time
     t0 = time.perf_counter()
+    # The answer stage's deadline counts from here (answer_deadline, ruling
+    # 20261220r): the page gives up 90 s after it sent this request.
+    request_started = time.monotonic()
 
     if not search_engine:
         raise HTTPException(status_code=500, detail="Search Engine not initialized")
@@ -777,7 +866,7 @@ async def search(request: Request, req: SearchRequest):
             limit=12,
             volume_filter=req.volume_limit,
             original_query=req.query,
-            _debug_capture=retrieval_debug if stages_capture is not None else None,
+            _debug_capture=retrieval_debug,
             ref_order_out=_ref_order,
         )
     except VerseQueryRefused as refusal:
@@ -839,7 +928,12 @@ async def search(request: Request, req: SearchRequest):
     # on every verse, so a short answer is legitimate -- but it is reported,
     # not inferred from a gap in the output.
     _returned_refs = set((c.get("verse_ref") or "") for c in raw_results)
-    _missing_range_refs = [r for r in _ref_order if r not in _returned_refs]
+    _missing_range_refs = claimable_missing_refs(
+        _ref_order, _returned_refs,
+        retrieval_debug.get("direct_lookup_complete", True))
+    if (not _missing_range_refs and _ref_order
+            and retrieval_debug.get("direct_lookup_complete", True) is False):
+        print("[J1] lookup incomplete: not claiming Gill is silent on any requested verse")
     if _missing_range_refs:
         print("[D-010] no Gill commentary for %d of %d requested verses: %s"
               % (len(_missing_range_refs), len(_ref_order),
@@ -889,7 +983,12 @@ async def search(request: Request, req: SearchRequest):
                     % ", ".join(_ref_order)),
             citations=[],
             evidence=[],
-            verified=True,
+            # Prod report B1 side finding: this exit returned verified=True,
+            # so the page showed "Verified Source" over "No relevant
+            # commentary found." Nothing was quoted, so nothing is verified;
+            # and with no citation the answer is structurally a refusal.
+            verified=False,
+            refused=True,
             range_verses_without_commentary=_missing_range_refs,
         )
 
@@ -897,6 +996,7 @@ async def search(request: Request, req: SearchRequest):
     answer = "LLM Generation disabled (No Key)."
     citations = []
     verified = False
+    verification_failed = False
     unverified_sentence_ids: List[str] = []
     refused: bool = False
     # D-006. None means the generation stage did not raise. Set to one of
@@ -929,10 +1029,16 @@ async def search(request: Request, req: SearchRequest):
 
     if bot:
         try:
-            target_lm = lm_auth if (hasattr(request.state, "user_id") and request.state.user_id) else lm_anon
+            # One test of who the visitor is, for both answer paths: the DSPy LM
+            # here and the structured answer's key (RULING_20261220y item 2).
+            signed_in = bool(getattr(request.state, "user_id", None))
+            target_lm = lm_auth if signed_in else lm_anon
             
             with dspy.context(lm=target_lm):
-                user_id = request.state.user_id if request.state.user_id else f"anon-{get_real_remote_address(request)}"
+                # No visitor address goes to Langfuse (rulings 20261221h, 20261221j): an
+                # anonymous visitor is the keyed hash the middleware made, or "anon" when
+                # no key is set. See trace_identity.py.
+                user_id = trace_identity.langfuse_user_id(request.state.user_id, request.state.anon_trace_id)
                 
                 lf_client = None
                 if os.getenv("LANGFUSE_PUBLIC_KEY"):
@@ -1012,21 +1118,29 @@ async def search(request: Request, req: SearchRequest):
                     available_books_str = ", ".join(books) if books else "Unknown"
 
                     t7 = time.perf_counter()
-                    # 90s matches the frontend's per-request timeout. The bot's
-                    # LLM-generation step plus the optional LLM-repair fallback
-                    # (when difflib can't repair an unverified quote) can push
-                    # the total well past 60s on cold cache or with multiple
-                    # repairs needed.
-                    pred = await asyncio.wait_for(
-                        asyncio.to_thread(bot, question=req.query, context_chunks=raw_results, available_books=available_books_str),
-                        timeout=90.0
-                    )
+                    # Ruling 20261220r: every model call the bot makes ends by
+                    # the deadline (answer_deadline.run_bounded cancels it), so
+                    # none is left running after the page gives up. The deadline
+                    # is set BEFORE to_thread, which copies it into the worker
+                    # thread. This wait ends a little after the deadline, so the
+                    # bot's own AnswerDeadlineExceeded (a TimeoutError) is what
+                    # normally lands in the except below.
+                    _deadline_token = answer_deadline.start(request_started)
+                    try:
+                        pred = await asyncio.wait_for(
+                            asyncio.to_thread(bot, question=req.query, context_chunks=raw_results, available_books=available_books_str, signed_in=signed_in),
+                            timeout=answer_deadline.server_wait_s(request_started)
+                        )
+                    finally:
+                        answer_deadline.clear(_deadline_token)
                     t8 = time.perf_counter()
                     print(f"[TIMING] LLM generation (bot): {t8-t7:.3f}s")
 
                     answer = pred.answer
                     citations = pred.citations
+                    verification_failed = bool(getattr(pred, "verification_failed", False))
                     if stages_capture is not None:
+                        stages_capture["missing_citations"] = getattr(pred, "missing_citations", None) or []
                         stages_capture["bot_raw_answer"] = getattr(pred, "raw_answer", None) or pred.answer
                         stages_capture["bot_final_answer"] = pred.answer
                         stages_capture["bot_citations"] = sorted(pred.citations) if pred.citations else []
@@ -1075,7 +1189,7 @@ async def search(request: Request, req: SearchRequest):
                             if s.get("sentence_id")
                         }
                         partial_match_sids = sorted({
-                            sid for sid in _SID_IN_ANSWER_RE.findall(reasoning_text)
+                            sid for sid in _labels_in_brackets(_SID_IN_ANSWER_RE.findall(reasoning_text))
                             if sid in valid_in_context
                         })
                     if (quote_failures or quote_repairs) and generation:
@@ -1117,7 +1231,7 @@ async def search(request: Request, req: SearchRequest):
                         
                 except asyncio.TimeoutError:
                     if generation:
-                        generation.update(level="ERROR", status_message="LLM generation timed out after 60 seconds")
+                        generation.update(level="ERROR", status_message="LLM generation stopped at the answer deadline (answer_deadline)")
                     answer = "The learned Doctor's quill moves slowly, and the ink has dried before a response could be penned. Please try again."
                     verified = False
                 except Exception as e:
@@ -1231,11 +1345,14 @@ async def search(request: Request, req: SearchRequest):
             if stages_capture is not None:
                 stages_capture["answer_error"] = _answer_failure_detail
                 stages_capture["answer_failure_kind"] = _answer_failure_kind
+        # RULING_20261220x item 4: the passive answer status /api/health/search
+        # reports. Once per answer-stage attempt; a fixed kind or None.
+        _answer_status.record(_answer_failure_kind)
 
     tf = time.perf_counter()
     print(f"[TIMING] Total request: {tf-t0:.3f}s")
     
-    if "Verification Failed:" in answer:
+    if verification_failed:
         verified = False
         
     if evidence_objects:
@@ -1309,7 +1426,27 @@ async def feedback(req: FeedbackRequest):
         return {"status": "ok"}
     except Exception as e:
         print(f"Failed to submit feedback score: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to record feedback: {e}")
+        raise HTTPException(status_code=500, detail="Failed to record feedback")
+
+# 20d item 11: a check address that runs a real search, for an outside monitor.
+# Under /api/ because worker.js forwards only /api/* to the cluster. One real
+# retrieval per SEARCH_CHECK_CACHE_S per process; no model call beyond the
+# query embedding; fixed strings only. See backend/search_check.py.
+_search_check = search_check.from_env(lambda: search_engine)
+# RULING_20261220x item 4: passive status of the answer half, which the check
+# above never calls: the last answer-stage outcome in this process, and each
+# OpenRouter key's used share of its limit (a no-model call, cached). The HTTP
+# status stays the search's alone. See backend/answer_status.py.
+_answer_status = answer_status.AnswerStatus()
+_key_usage = answer_status.key_usage_from_env()
+
+@app.get("/api/health/search")
+async def health_search():
+    (body, ok), usage = await asyncio.gather(_search_check.result(), _key_usage.body())
+    body = dict(body, answer=_answer_status.body(), openrouter=usage,
+                sign_in=sign_in_status.status.body())
+    return JSONResponse(status_code=200 if ok else 503, content=body,
+                        headers={"Cache-Control": "no-store"})
 
 @app.get("/health")
 async def health_check():

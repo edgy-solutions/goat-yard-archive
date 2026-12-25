@@ -56,6 +56,7 @@ import {
     SCROLL_PAD,
     captionTarget,
     chooseScrollTop,
+    loadedByPage,
     pagesBlockingScroll,
     pickMostVisible,
     shareOfViewport,
@@ -66,7 +67,7 @@ import {
 } from '../src/viewerFocus.ts';
 import { viewerBadgeLabel, type PageMappings } from '../src/printedPages.ts';
 
-const EXPECTED_TEST_COUNT = 28;
+const EXPECTED_TEST_COUNT = 29;
 
 // --- the fixture geometry ------------------------------------------------
 
@@ -480,6 +481,27 @@ function test_branch_a_becomes_ready_and_therefore_scrolls(): void {
     assertEq(d.top, FLOOR, 'and it scrolls');
 }
 
+function test_a_scan_loaded_by_url_counts_for_its_page(): void {
+    // The gallery keys loaded scans by URL; the blocking set reads by page.
+    // The 0.4.0 rehearsal merge once passed the URL record straight through,
+    // and the cited leaf then blocked for ever: the viewer never scrolled.
+    const scans = FILE_PAGES.map(p => ({ page: p, url: '/scans/volume2/page' + p + '.png' }));
+    const leaves: GalleryLeaf[] = FILE_PAGES.map(p => ({ page: p, hasBoxes: false }));
+    const byUrl: Record<string, boolean> = {
+        '/scans/volume2/page105.png': true,
+        '/scans/volume2/page106.png': true,
+    };
+    assertEqJson(pagesBlockingScroll(leaves, CITED, byUrl as unknown as Record<number, boolean>), [105, 106],
+        'the URL record read by page finds nothing loaded (the defect)');
+    assertEqJson(loadedByPage(scans, byUrl), { 105: true, 106: true, 107: false }, 'translated');
+    assertEqJson(pagesBlockingScroll(leaves, CITED, loadedByPage(scans, byUrl)), [],
+        'translated, the cited leaf is ready');
+    // Another volume's scan with the same page number does not count.
+    const otherVolume = { '/scans/volume1/page105.png': true, '/scans/volume1/page106.png': true };
+    assertEqJson(pagesBlockingScroll(leaves, CITED, loadedByPage(scans, otherVolume)), [105, 106],
+        'a loaded scan of another volume does not unblock this one');
+}
+
 // --- the wiring ----------------------------------------------------------
 //
 // The three tests below read the component sources. Comments are stripped
@@ -537,6 +559,11 @@ function test_the_gallery_decides_nothing_for_itself(): void {
     for (const call of ['pickMostVisible(', 'chooseScrollTop(', 'pagesBlockingScroll(']) {
         assertHas(g, call, 'gallery');
     }
+    // The loaded record is keyed by URL; the blocking set reads it by page
+    // only through loadedByPage, never raw.
+    assertHas(g, '[url]: true', 'gallery loaded record keyed by URL');
+    assertHas(g, 'citedPage, loadedByPage(pages, imagesLoaded))', 'gallery blocking set');
+    assertLacks(g, 'citedPage, imagesLoaded)', 'gallery');
     // The measurement is the right quantity, and the old one is gone from the
     // code (it survives only in the comments the stripper removed).
     assertHas(g, 'entry.intersectionRect.height', 'gallery measurement');
@@ -554,7 +581,7 @@ function test_the_badge_goes_through_the_caption_decision(): void {
     const a = tsCode('App.tsx');
     if (a.length < 20000) throw new Error('stripped source is too short: ' + a.length);
     assertHas(a, "from './viewerFocus'", 'app import');
-    assertHas(a, 'captionTarget(activeEvidence.page, highlightPages, visiblePage)', 'app caption');
+    assertHas(a, 'captionTarget(shown ? shown.page : activeEvidence.page, highlightPages, visiblePage)', 'app caption');
     assertHas(a, 'viewerBadgeLabel(', 'app badge');
     // The claimed set is the leaves carrying a rectangle. Widening it to every
     // rendered leaf would make 'reader-scrolled-away' unreachable, which is
@@ -563,7 +590,7 @@ function test_the_badge_goes_through_the_caption_decision(): void {
         'app highlight pages');
     // The citation's own leaf is handed to the gallery, so the scroll target
     // never has to be guessed from the page list.
-    assertHas(a, 'citedPage={activeEvidence ? activeEvidence.page : null}', 'app prop');
+    assertHas(a, 'citedPage={shown ? shown.page : null}', 'app prop');
     // The old badge: a bare number from whichever leaf the observer liked,
     // with the cited page as a mere null-fallback.
     assertLacks(a, 'visiblePage || activeEvidence.page', 'app');
@@ -620,6 +647,7 @@ const TESTS: Array<() => void> = [
     test_the_badge_on_an_unmapped_volume_shows_no_number,
     test_the_blocking_set_is_the_leaves_the_target_depends_on,
     test_branch_a_becomes_ready_and_therefore_scrolls,
+    test_a_scan_loaded_by_url_counts_for_its_page,
     test_the_gallery_decides_nothing_for_itself,
     test_the_badge_goes_through_the_caption_decision,
     test_the_threshold_has_exactly_one_home,

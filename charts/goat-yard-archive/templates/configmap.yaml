@@ -21,10 +21,32 @@ data:
   {{- if .Values.api.env.WEAVIATE_GRPC_PORT }}
   WEAVIATE_GRPC_PORT: {{ .Values.api.env.WEAVIATE_GRPC_PORT | quote }}
   {{- end }}
+  # ADR-0016 option 1 (0.4.0): the ordered list of Weaviate copies, as JSON. When set,
+  # the API reads WEAVIATE_COPIES and ignores the four settings above.
+  {{- with .Values.api.env.WEAVIATE_COPIES }}
+  WEAVIATE_COPIES: {{ (kindIs "string" .) | ternary . (toJson .) | quote }}
+  {{- end }}
+  {{- if .Values.api.env.WEAVIATE_COPY_DEADLINE_S }}
+  WEAVIATE_COPY_DEADLINE_S: {{ .Values.api.env.WEAVIATE_COPY_DEADLINE_S | quote }}
+  {{- end }}
   {{- if .Values.api.env.MINIO_HTTP_ENDPOINT }}
   MINIO_HTTP_ENDPOINT: {{ .Values.api.env.MINIO_HTTP_ENDPOINT | quote }}
   {{- end }}
+  {{- range $k := list "GYA_CHUNK_COLLECTION" "GYA_ENTITY_COLLECTION" }}
+  {{- if hasKey $.Values.api.env $k }}
+  {{- $v := index $.Values.api.env $k }}
+  {{- if not (and (kindIs "string" $v) (regexMatch "^[A-Z][A-Za-z0-9_]{0,99}$" $v)) }}
+  {{- fail (printf "api.env.%s must be a non-empty string matching ^[A-Z][A-Za-z0-9_]{0,99}$ (got %v)" $k $v) }}
+  {{- end }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+  {{- end }}
   
+  # Daily search limits, PER COPY: api.dailyLimits totals divided by
+  # api.replicaCount (see the helper). The backend reads both at request time.
+  RATE_LIMIT: {{ include "goat-yard-archive.perCopyDailyLimit" (dict "total" .Values.api.dailyLimits.anonymous "copies" .Values.api.replicaCount "name" "anonymous") | quote }}
+  AUTH_RATE_LIMIT: {{ include "goat-yard-archive.perCopyDailyLimit" (dict "total" .Values.api.dailyLimits.signedIn "copies" .Values.api.replicaCount "name" "signedIn") | quote }}
+
   # External Integrations (Non-Sensitive)
   {{- if .Values.api.env.APP_ENV }}
   APP_ENV: {{ .Values.api.env.APP_ENV | quote }}
@@ -54,6 +76,13 @@ data:
   {{- end }}
   {{- if .Values.api.env.LITELLM_PROXY_URL }}
   LITELLM_PROXY_URL: {{ .Values.api.env.LITELLM_PROXY_URL | quote }}
+  {{- end }}
+  # Per-attempt limits on the API's call to LiteLLM (backend/gill_search.py).
+  {{- if .Values.api.env.LITELLM_EMBED_CONNECT_TIMEOUT_S }}
+  LITELLM_EMBED_CONNECT_TIMEOUT_S: {{ .Values.api.env.LITELLM_EMBED_CONNECT_TIMEOUT_S | quote }}
+  {{- end }}
+  {{- if .Values.api.env.LITELLM_EMBED_READ_TIMEOUT_S }}
+  LITELLM_EMBED_READ_TIMEOUT_S: {{ .Values.api.env.LITELLM_EMBED_READ_TIMEOUT_S | quote }}
   {{- end }}
   {{- if .Values.api.env.LANGFUSE_BASE_URL }}
   LANGFUSE_BASE_URL: {{ .Values.api.env.LANGFUSE_BASE_URL | quote }}

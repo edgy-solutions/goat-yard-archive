@@ -6,7 +6,18 @@ metadata:
   labels:
     app: litellm
 spec:
-  replicas: 1
+  replicas: {{ .Values.litellm.replicas }}
+  {{- if gt (int .Values.litellm.replicas) 1 }}
+  # Replace one copy at a time, removing the old one first. With one copy
+  # required in each power group there is no free group for a surge pod, so
+  # the default (start a new pod first) would leave the rollout stuck.
+  # During a rollout one copy serves.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  {{- end }}
   selector:
     matchLabels:
       app: litellm
@@ -21,9 +32,41 @@ spec:
         # leave the running pod on the stale snapshot.
         checksum/config: {{ include (print $.Template.BasePath "/litellm-configmap.yaml") . | sha256sum }}
     spec:
+      {{- if gt (int .Values.litellm.replicas) 1 }}
+      # One copy in each power group (node label power-group=a|b, ruling
+      # 20261220h), so the loss of one power supply leaves one serving; and
+      # never two on one node. Both are required, not preferred. If no node
+      # in the other group can take a copy it stays Pending and the first
+      # keeps serving. The hostname term is kept because a node without the
+      # power-group label is not separated by the power-group term (see the
+      # Kubernetes note on inconsistent topology labels).
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: litellm
+              topologyKey: kubernetes.io/hostname
+            - labelSelector:
+                matchLabels:
+                  app: litellm
+              topologyKey: power-group
+      {{- end }}
+      # A pod on a node that stops answering is evicted after this many
+      # seconds instead of Kubernetes' default 300, so its replacement is
+      # scheduled sooner.
+      tolerations:
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: {{ .Values.litellm.nodeLossTolerationSeconds }}
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: {{ .Values.litellm.nodeLossTolerationSeconds }}
       containers:
         - name: litellm
-          image: ghcr.io/berriai/litellm:main-latest
+          image: {{ include "goat-yard-archive.image" .Values.litellm.image | quote }}
           args:
             - "--config"
             - "/app/config.yaml"
@@ -31,6 +74,35 @@ spec:
             - "4000"
           ports:
             - containerPort: 4000
+          # Probes use LiteLLM's own process checks. Never plain /health: on
+          # LiteLLM that route sends a request to every configured model, so a
+          # probe on it would call the Ollama servers every few seconds and
+          # fail the pod whenever one server is slow.
+          #   /health/liveliness  answers "I'm alive!" while the process serves
+          #   /health/readiness   answers status healthy; db "Not connected" is
+          #                       expected (this deployment has no database)
+          # Both were checked on gya-test against the pinned digest, 2026-12-20.
+          startupProbe:
+            httpGet:
+              path: /health/liveliness
+              port: 4000
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: 4000
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 4
+          readinessProbe:
+            httpGet:
+              path: /health/readiness
+              port: 4000
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
           env:
             - name: LANGFUSE_PUBLIC_KEY
               value: {{ .Values.litellm.langfuse.publicKey | quote }}
@@ -38,6 +110,12 @@ spec:
               value: {{ .Values.litellm.langfuse.secretKey | quote }}
             - name: LANGFUSE_HOST
               value: {{ .Values.litellm.langfuse.host | quote }}
+            {{- if .Values.litellm.permitWeakOrUnsetMasterKey }}
+            # Current LiteLLM builds refuse to start without a master key. The
+            # site's API sends none today; see values.yaml before removing this.
+            - name: LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY
+              value: "true"
+            {{- end }}
           volumeMounts:
             - name: config-volume
               mountPath: /app/config.yaml
@@ -46,4 +124,20 @@ spec:
         - name: config-volume
           configMap:
             name: litellm-config
+{{- if gt (int .Values.litellm.replicas) 1 }}
+---
+# Keeps one copy up through a voluntary drain. Rendered only with two or more
+# copies: with one, minAvailable 1 would block every node drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: litellm
+  labels:
+    app: litellm
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: litellm
+{{- end }}
 {{- end }}

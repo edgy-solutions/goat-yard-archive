@@ -1,13 +1,10 @@
-# 1. PHYSICAL Separation: Only run on nodes with this label
-nodeSelector: &dmzNode
-  network: dmz
-
-# 2. SECURITY Permission: Allow running on these locked-down nodes
-tolerations: &dmzTol
-- key: "network"
-  operator: "Equal"
-  value: "dmz"
-  effect: "NoSchedule"
+# Public-facing placement: the network=dmz restriction is an option, OFF
+# (RULING_20261220k: the DMZ network was never built). The API, the pages and
+# the tunnel run two copies each, one per power group (ruling 20261220h); see
+# dmz in values.yaml and goat-yard-archive.publicPlacement in _helpers.tpl.
+# MinIO keeps its own dmz lines below: it is held on worker5 by its volume.
+dmz:
+  enabled: false
 
 # Frontend Deployment Values
 nameOverride: "gya-frontend"
@@ -18,7 +15,10 @@ imagePullSecrets:
 
 api:
   enabled: true
-  replicaCount: 1
+  # Two copies, one per power group (item 6). The request limiter (slowapi)
+  # counts in memory, per copy, so the chart halves each daily limit per copy
+  # (api.dailyLimits in values.yaml): 5 anonymous and 50 signed-in a day each.
+  replicaCount: 2
   image:
     # Update this to your GitHub repository path:
     # ghcr.io/<USERNAME>/<REPO_NAME>/backend
@@ -34,9 +34,6 @@ api:
   service:
     type: ClusterIP
     port: 8000
-  # Apply DMZ Isolation to MinIO
-  nodeSelector: *dmzNode
-  tolerations: *dmzTol
   env:
     # URL to Weaviate in the *backend* namespace
     # Format: http://<svc-name>.<namespace>.svc.cluster.local
@@ -155,18 +152,29 @@ minio:
   # maxSurge/maxUnavailable need no null-ing here.
   deploymentUpdate:
     type: Recreate
-  rootUser: "minio"
-  rootPassword: "minio123"
-  # Apply DMZ Isolation to MinIO
-  nodeSelector: *dmzNode
-  tolerations: *dmzTol
+  # Root credentials come ONLY from a stored Secret with keys `rootUser` and
+  # `rootPassword` (minio-5.3.0's existingSecret). The chart refuses to render
+  # when MinIO is enabled and this is empty; there is no default. The literal
+  # that used to sit here was a placeholder, never the live value: see
+  # docs/notes/CHART_PLACEHOLDER_CREDENTIALS.md.
+  existingSecret: ""
+  # MinIO stays on a dmz-labelled node. This changes nothing today: its
+  # local-path volume already holds it on worker5. Written out here because
+  # the chart-wide dmz anchors were removed (RULING_20261220k).
+  nodeSelector:
+    network: dmz
+  tolerations:
+    - key: "network"
+      operator: "Equal"
+      value: "dmz"
+      effect: "NoSchedule"
   # buckets: REMOVED 2026-10-25. The subchart creates its post-install/upgrade
   # job only under
   #   {{- if or .Values.buckets .Values.users .Values.policies
   #            .Values.customCommands .Values.svcaccts }}
   # and `buckets` is NOT the only one of those five that is set. Corrected by
   # measurement 2026-10-25: minio-5.3.0's OWN values.yaml ships a truthy default
-  #   users: [{accessKey: console, secretKey: console123, policy: consoleAdmin}]
+  #   users: [ one console user, with the upstream chart's example password ]
   # so the job renders from the subchart default even with every parent-level
   # key removed -- the first two renders here still produced it. The rendered
   # container is `minio-make-user` running /config/add-user: creating that
@@ -174,7 +182,7 @@ minio:
   # incidental. That job failed the 0.3.2 upgrade
   # (revision 31: ImagePullBackOff on the mc image, BackOff x109 over 25m,
   # helm recorded the release `failed` on hook timeout) and failed the same way
-  # at revision 25 in June. The `scans` bucket and its `public` policy already
+  # at revision 25 in June. The `scans` bucket and its read-only policy already
   # exist on the live MinIO, so on prod the job is redundant.
   #
   # Deleting the block here is not sufficient on its own, for two reasons found
@@ -209,7 +217,8 @@ minio:
 
 ui:
   enabled: true
-  replicaCount: 1
+  # Two copies, one per power group (item 6).
+  replicaCount: 2
   image:
     # Update this to your GitHub repository path:
     # ghcr.io/<USERNAME>/<REPO_NAME>/frontend
@@ -228,12 +237,6 @@ ui:
     port: 3000
   auth:
     clerkPublishableKey: ""
-  
-  # 1. PHYSICAL Separation: Only run on nodes with this label
-  nodeSelector: *dmzNode
-  
-  # 2. SECURITY Permission: Allow running on these locked-down nodes
-  tolerations: *dmzTol
 
   # Runtime Environment Variables
   env:
@@ -263,8 +266,7 @@ ingress:
 cloudflared:
   enabled: true
   replicaCount: 2
-  token: "" # Override via command line
-  
-  # Apply DMZ Isolation
-  nodeSelector: *dmzNode
-  tolerations: *dmzTol
+  # The token lives in this Secret, created by the operator (see the 0.4.0 runbook).
+  tunnelToken:
+    existingSecret: gya-cloudflared-tunnel
+  # Two copies already; they now go one per power group, never one node.

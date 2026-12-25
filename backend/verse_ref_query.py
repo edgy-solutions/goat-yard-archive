@@ -66,6 +66,12 @@ message, not silently."
            Guessing a chapter length silently truncates Gill. Out of scope for
            0.3.4 and it now SAYS so.
   REFUSED  a descending range -- "num 6:5-4". Nothing sensible to return.
+  SERVED   a verse of a one-chapter book cited without its chapter -- "Jude 3"
+           is Jude 1:3 (F21, 2026-12-24). Obadiah, Philemon, 2 John, 3 John
+           and Jude have one chapter and are cited by verse alone. Before
+           this, "Jude 3" was refused as a whole chapter, with advice to ask
+           for "Jude 3:1", a verse that does not exist. "Jude 1" is still
+           refused as the whole chapter: its advice, "Jude 1:1", is real.
 
 A refusal here is a `VerseQueryRefused` carrying a message written for the
 reader, and the caller must surface it. That is the whole point of the item:
@@ -86,6 +92,11 @@ except ImportError:                      # flat (born-test, run from backend/)
 # changes, test_verse_ref_query.py fails, because it reads the literal out of
 # main.py rather than restating it.
 RANGE_MAX_VERSES = 12
+
+# F21: the books with one chapter, as BIBLE_BOOK_MAP names them. A number after
+# one of them, with no verse, is the verse. test_one_chapter_books_f21.py
+# checks every name here against the map.
+ONE_CHAPTER_BOOKS = frozenset(["OBADIAH", "PHILEMON", "2 JOHN", "3 JOHN", "JUDE"])
 
 # Every dash a reader might type or paste. ASCII hyphen-minus, Unicode hyphen,
 # non-breaking hyphen, figure dash, en dash, em dash, horizontal bar, and the
@@ -141,6 +152,34 @@ class VerseQuery(object):
         return "VerseQuery(%s, refs=%r)" % (self.kind, self.refs)
 
 
+def _cross_chapter_message(book, chapter, start, end_chapter, end_verse):
+    """The refusal for a range that crosses chapters, with a next step that
+    is itself a query the parser serves.
+
+    Verse counts per chapter are not known here, so the first chapter's part
+    is named as "to the end of chapter N" rather than invented as a range.
+    The earlier text passed the start verse twice and suggested a one-verse
+    "range" (Numbers 6:27-27).
+    """
+    asked = "%s %d:%d-%d:%d" % (book, chapter, start, end_chapter, end_verse)
+    if end_chapter < chapter:
+        return ("That range runs backwards across chapters: %s. Did you mean "
+                "%s %d:%d-%d:%d? A range crossing chapters is not supported "
+                "yet; ask for each chapter separately."
+                % (asked, book, end_chapter, end_verse, chapter, start))
+    if end_verse == 1:
+        last = "%s %d:1" % (book, end_chapter)
+    else:
+        last = "%s %d:1-%d" % (book, end_chapter, end_verse)
+    if end_chapter > chapter + 1:
+        between = " then chapter by chapter up to"
+    else:
+        between = " then"
+    return ("A range crossing chapters is not supported yet: %s. Ask for each "
+            "chapter separately: %s %d:%d to the end of chapter %d,%s %s."
+            % (asked, book, chapter, start, chapter, between, last))
+
+
 def parse_verse_query(raw):
     """None if this is not a bare reference; VerseQuery if served; raises
     VerseQueryRefused if it is a reference this release does not serve.
@@ -166,6 +205,10 @@ def parse_verse_query(raw):
     second_chapter = m.group(4)
     last_verse = m.group(5)
 
+    if first_verse is None and chapter > 1 and book in ONE_CHAPTER_BOOKS:
+        ref = "%s 1:%d" % (book, chapter)
+        return VerseQuery(book, 1, [chapter], [ref], "verse")
+
     if first_verse is None:
         raise VerseQueryRefused(
             "A whole chapter is not supported yet: %s %d. Ask for a verse "
@@ -181,10 +224,8 @@ def parse_verse_query(raw):
 
     if second_chapter is not None and int(second_chapter) != chapter:
         raise VerseQueryRefused(
-            "A range crossing chapters is not supported yet: %s %d:%d-%s:%s. "
-            "Ask for each chapter separately (%s %d:%d-%d)."
-            % (book.title(), chapter, start, second_chapter, last_verse,
-               book.title(), chapter, start, start),
+            _cross_chapter_message(book.title(), chapter, start,
+                                   int(second_chapter), int(last_verse)),
             "cross_chapter")
 
     end = int(last_verse)

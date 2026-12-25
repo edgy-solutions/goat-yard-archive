@@ -1,8 +1,10 @@
 
+import asyncio
 import os
 import re
 import json
 import logging
+import time
 import litellm
 import weaviate
 import weaviate.classes as wvc
@@ -10,65 +12,234 @@ from typing import List, Dict, Any, Optional
 from langfuse import observe
 from .bible_mapping import BIBLE_BOOK_MAP
 from .verse_ref_query import parse_verse_query, verse_sort_key
+from .sid_collisions import disambiguate_sentence_ids
 from . import printed_pages
+from . import weaviate_copies
+import httpx
+
+# Per-attempt limits on the API's own call to LiteLLM (ruling 20f). Without
+# them a hung or unreachable LiteLLM holds a search for the client default
+# (600 s). The litellm SDK in uv.lock (1.82.0) makes 3 attempts per call
+# whatever max_retries says (measured on loopback, 20 Dec 2026), each on a new
+# connection, so the worst case is about 3 x these plus backoff. CONNECT is
+# what bounds a dead node (SYNs unanswered); READ must exceed the proxy's own
+# per-server timeout plus one normal embedding, so the proxy can fail over to
+# its backup server inside one attempt. PROVISIONAL until the load leg is
+# scored; the chart sets both explicitly.
+EMBED_CONNECT_TIMEOUT_S = float(os.getenv("LITELLM_EMBED_CONNECT_TIMEOUT_S", "3"))
+EMBED_READ_TIMEOUT_S = float(os.getenv("LITELLM_EMBED_READ_TIMEOUT_S", "40"))
+from .collection_names import (
+    CHUNK_ENV, ENTITY_ENV, CollectionSettingError, collection_names)
+from .sentence_citation import add_sentence_citations
+
+# A ceiling, not a budget: a direct lookup reads pages of page_size objects
+# until a page comes back short, and stops at this ceiling.
+DIRECT_LOOKUP_MAX_OBJECTS = 2000
+
+
+async def fetch_direct_all(query, ref_filter, page_size, max_objects, **kwargs):
+    """Read every object matching ref_filter, page by page.
+
+    Returns (objects, complete). complete is False only when the collected
+    count reached max_objects and one more probe fetch (limit=1 at offset
+    max_objects) still found an object. Repeated objects (same uuid, which
+    offset paging can produce when the corpus changes mid-lookup) are dropped,
+    keeping the first.
+    """
+    if page_size < 1:
+        raise ValueError("page_size must be >= 1, got %r" % (page_size,))
+    collected = []
+    seen = set()
+    dropped = 0
+    complete = True
+    offset = 0
+    while True:
+        response = await query.fetch_objects(
+            filters=ref_filter, limit=page_size, offset=offset, **kwargs)
+        page = list(response.objects)
+        for obj in page:
+            if obj.uuid in seen:
+                dropped += 1
+            else:
+                seen.add(obj.uuid)
+                collected.append(obj)
+        if len(page) < page_size:
+            break
+        if len(collected) >= max_objects:
+            probe = await query.fetch_objects(
+                filters=ref_filter, limit=1, offset=max_objects, **kwargs)
+            complete = not list(probe.objects)
+            break
+        offset += page_size
+    if dropped:
+        print("[J1] dropped %d repeated object(s) across pages" % dropped)
+    # A short last page can still carry the count past the ceiling (98 read,
+    # then a short page of 5 with max 100): the trim below drops objects, so
+    # the lookup is not complete.
+    if len(collected) > max_objects:
+        complete = False
+    return collected[:max_objects], complete
+
+
+def chunk_return_properties(has_position: bool) -> list:
+    """Properties fetched for a CommentaryChunk. position_on_page (J2) is
+    named only when the collection has it: Weaviate refuses a query that names
+    a property the collection lacks."""
+    props = ["content", "verse_ref", "page_number"]
+    if has_position:
+        props.append("position_on_page")
+    props += ["volume", "scan_json", "footnotes", "sentence_data", "lemma"]
+    return props
+
 
 class GillSearchEngine:
+    # J2: how long a "no" from _has_position_on_page stands before the copies
+    # are read again (a failed read, or a collection loaded again later).
+    POSITION_RECHECK_S = 300.0
+
     def __init__(self):
-        # reuse connection logic from ingest.py (simplified)
-        weaviate_url = os.getenv("WEAVIATE_URL", "localhost")
-        
         headers = {}
         if os.getenv("OPENROUTER_API_KEY"):
             headers["X-OpenAI-Api-Key"] = os.getenv("OPENROUTER_API_KEY")
 
-        if weaviate_url != "localhost":
-             # Check if scheme exists
-             if "://" not in weaviate_url:
-                 # Logic for "host:port" or "host"
-                 if ":" in weaviate_url:
-                     http_host = weaviate_url.split(":")[0]
-                     try:
-                         http_port = int(weaviate_url.split(":")[-1])
-                     except:
-                         http_port = int(os.getenv("WEAVIATE_PORT", 80))
-                 else:
-                     http_host = weaviate_url
-                     http_port = int(os.getenv("WEAVIATE_PORT", 80))
-             else:
-                  from urllib.parse import urlparse
-                  parsed = urlparse(weaviate_url)
-                  http_host = parsed.hostname
-                  http_port = parsed.port if parsed.port is not None else int(os.getenv("WEAVIATE_PORT", 80))
-             
-             grpc_host = os.getenv("WEAVIATE_GRPC_HOST", http_host)
-             grpc_port = int(os.getenv("WEAVIATE_GRPC_PORT", "50051"))
-             
-             print(f"Connecting to Weaviate at HTTP:{http_host}:{http_port} / gRPC:{grpc_host}:{grpc_port}")
+        # ADR-0016 option 1 (0.4.0): an ordered list of copies, one retry on the
+        # next copy when the active one cannot be reached. With WEAVIATE_COPIES
+        # unset this is the one copy WEAVIATE_URL names, parsed as before.
+        addresses = weaviate_copies.copies_from_env(os.environ)
+        for a in addresses:
+            if a.local:
+                print("Connecting to Weaviate Local")
+            else:
+                print(f"Weaviate copy {a.name}: HTTP:{a.http_host}:{a.http_port} / gRPC:{a.grpc_host}:{a.grpc_port}")
+        self.copies = weaviate_copies.CopySet(
+            addresses, lambda a: weaviate_copies.make_async_client(a, headers))
+        # Handles that route every call through the copies. They exist before
+        # connect(), so a copy that comes up after a failed start is used then.
+        self.chunks = weaviate_copies.CollectionOnCopies(self.copies, "CommentaryChunk")
+        self.entities = weaviate_copies.CollectionOnCopies(self.copies, "TheologicalEntity")
 
-             self.client = weaviate.use_async_with_custom(
-                http_host=http_host,
-                http_port=http_port,
-                http_secure=weaviate_url.startswith("https"),
-                grpc_host=grpc_host,
-                grpc_port=grpc_port,
-                grpc_secure=weaviate_url.startswith("https"),
-                headers=headers,
-                skip_init_checks=True
-            )
-        else:
-            print("Connecting to Weaviate Local")
-            self.client = weaviate.use_async_with_local(headers=headers)
-            
-        self.chunks = None
-        self.entities = None
-        
     async def connect(self):
-        await self.client.connect()
-        self.chunks = self.client.collections.get("CommentaryChunk")
-        self.entities = self.client.collections.get("TheologicalEntity")
-        
+        # Names first: a refused setting stops start-up before any connection.
+        chunk_name, entity_name = collection_names(os.environ)
+        print(f"Weaviate collections: chunks={chunk_name} entities={entity_name}")
+        # The handles take the configured names before any copy is reached, so
+        # a copy that comes up after a failed start serves the same names.
+        self.chunks = weaviate_copies.CollectionOnCopies(self.copies, chunk_name)
+        self.entities = weaviate_copies.CollectionOnCopies(self.copies, entity_name)
+        self._has_position = None  # new collection handles: check the property again
+        await self.copies.connect()
+        # Weaviate's collections.get is lazy, so a typo would start fine and
+        # fail on every search. Check existence and the mentions_entity link,
+        # only when a name was set, on every copy that connected: a backup
+        # without the collection, or with its link aimed elsewhere, would fail
+        # or return wrong entities after a switch-over. A copy that was down at
+        # start is checked for neither.
+        #
+        # A plain fault on one copy (an exists() that raises or times out) is
+        # not a setting error, and the API's start-up prints it and goes on
+        # serving. So it must not stop the other copies being checked: they
+        # serve too. The first such fault is raised after every copy has been
+        # checked, and only if no copy gave a setting error. The faulted copy
+        # itself stays unchecked, like a copy that was down at start.
+        if CHUNK_ENV in os.environ or ENTITY_ENV in os.environ:
+            fault = None
+            for address, client in self.copies.connected_clients():
+                try:
+                    await self._check_copy(address, client, chunk_name, entity_name)
+                except CollectionSettingError:
+                    raise
+                except Exception as exc:
+                    if fault is None:
+                        fault = exc
+            if fault is not None:
+                raise fault
+
+    async def _check_copy(self, address, client, chunk_name, entity_name):
+        """Both collections exist on this copy and the chunk collection's link
+        aims at the entity collection; else CollectionSettingError. A plain
+        fault in exists() propagates as itself."""
+        for var, name in ((CHUNK_ENV, chunk_name), (ENTITY_ENV, entity_name)):
+            if not await asyncio.wait_for(
+                    client.collections.exists(name), self.copies.deadline_s):
+                how = "set by %s" % var if var in os.environ else (
+                    "the default, as %s is unset" % var)
+                raise CollectionSettingError(
+                    "collection %r (%s) does not exist in Weaviate copy %s"
+                    % (name, how, address.name))
+        # A chunk collection whose link aims at another entity
+        # collection would start fine and return the wrong entities.
+        try:
+            chunk_cfg = await asyncio.wait_for(
+                client.collections.get(chunk_name).config.get(),
+                self.copies.deadline_s)
+            targets = [list(ref.target_collections) for ref in chunk_cfg.references
+                       if ref.name == "mentions_entity"]
+        except Exception as exc:
+            # type name only: the message must not quote the exception
+            raise CollectionSettingError(
+                "collection %r in Weaviate copy %s: its mentions_entity "
+                "link could not be verified (%s); refusing to start"
+                % (chunk_name, address.name, type(exc).__name__)) from None
+        if targets != [[entity_name]]:
+            raise CollectionSettingError(
+                "collection %r in Weaviate copy %s: its mentions_entity "
+                "link aims at %r, but the entity collection is %r "
+                "(%s / %s); refusing to start"
+                % (chunk_name, address.name, targets, entity_name,
+                   CHUNK_ENV, ENTITY_ENV))
+
     async def close(self):
-        await self.client.close()
+        await self.copies.close()
+
+    async def _has_position_on_page(self) -> bool:
+        """Does every connected copy of the CommentaryChunk collection have
+        position_on_page? Cached per set of connected copies; never raises.
+        A "yes" stands while that set is unchanged. A "no" (a copy lacks the
+        property, or its read failed) stands for POSITION_RECHECK_S seconds,
+        then the copies are read again.
+
+        Limits: a copy that first connects inside a search (CopySet.run
+        connects lazily) was not checked; if it lacks the property, that one
+        search fails, and the next search sees the changed set of copies and
+        checks again. CopySet never drops a copy from the connected set, so a
+        dead copy keeps the answer "no" (each recheck fails on it)."""
+        try:
+            connected = self.copies.connected_clients()
+            key = tuple(address.name for address, _ in connected)
+            now = time.monotonic()
+            cached = getattr(self, "_has_position", None)
+            if cached is not None and cached[0] == key and (
+                    cached[1] or now - cached[2] < self.POSITION_RECHECK_S):
+                return cached[1]
+            if not connected:
+                print("[J2] no Weaviate copy connected; not requesting "
+                      "position_on_page")
+                return False
+            found = True
+            for address, client in connected:
+                try:
+                    cfg = await asyncio.wait_for(
+                        client.collections.get(self.chunks.name).config.get(),
+                        self.copies.deadline_s)
+                    names = {p.name for p in cfg.properties}
+                    if "position_on_page" not in names:
+                        found = False
+                        print("[J2] copy %s: %s has no position_on_page; "
+                              "same-page order unknown, checked again in "
+                              "%d s" % (address.name, self.chunks.name,
+                                        self.POSITION_RECHECK_S))
+                except Exception as e:
+                    found = False
+                    print("[J2] copy %s: could not read the properties of %s "
+                          "(%s); not requesting position_on_page"
+                          % (address.name, self.chunks.name,
+                             type(e).__name__))
+            self._has_position = (key, found, now)
+            return found
+        except Exception as e:
+            print("[J2] could not check position_on_page (%s); not "
+                  "requesting it" % type(e).__name__)
+            return False
 
     @observe(as_type="span", name="embedding-generation")
     async def _get_embedding(self, text: str) -> List[float]:
@@ -84,6 +255,7 @@ class GillSearchEngine:
                 api_key="anything",
                 input=[text],
                 api_base=api_base,
+                timeout=httpx.Timeout(EMBED_READ_TIMEOUT_S, connect=EMBED_CONNECT_TIMEOUT_S),
                 metadata={
                     "generation_name": "gill-search-query",
                     "environment": os.getenv("APP_ENV", "development")
@@ -243,6 +415,7 @@ class GillSearchEngine:
 
         import time
         t_weaviate_start = time.perf_counter()
+        has_position = await self._has_position_on_page()
 
         async def _do_hybrid():
             return await self.chunks.query.hybrid(
@@ -252,12 +425,11 @@ class GillSearchEngine:
                 query_properties=["content", "verse_ref", "entities^3"],
                 filters=weaviate_filters,
                 limit=limit,
-                return_properties=["content", "verse_ref", "page_number", "volume", "scan_json", "footnotes", "sentence_data", "lemma"],
+                return_properties=chunk_return_properties(has_position),
                 return_references=[wvc.query.QueryReference(link_on="mentions_entity")],
                 return_metadata=wvc.query.MetadataQuery(score=True, explain_score=True)
             )
 
-        response = None
         used_hybrid_fallback = False
         ref_order = []
         if verse_query is not None:
@@ -282,22 +454,32 @@ class GillSearchEngine:
                     for r in ref_order
                 ])
 
-            # The budget is measured, not guessed. On the gya-test corpus
-            # 2026-11-29, CommentaryChunk holds 7294 objects over 7294
-            # distinct verse_refs -- exactly one chunk per verse, corpus-wide
-            # -- so a range of N verses needs N objects. max() keeps that true
-            # if the 1:1 ever stops holding, instead of truncating the tail of
-            # a range in silence.
+            # Since F27/F28 a verse may have several chunks (it was one per
+            # verse on the 2026-11-29 gya-test corpus), so a range of N
+            # verses can hold more than N objects. The lookup therefore reads
+            # pages until one comes back short, instead of trusting one fetch
+            # of a guessed size.
             direct_limit = max(limit, len(ref_order))
 
-            print("Executing Direct Lookup for %d ref(s), limit %d"
+            print("Executing Direct Lookup for %d ref(s), page size %d"
                   % (len(ref_order), direct_limit))
-            response = await self.chunks.query.fetch_objects(
-                filters=ref_filter,
-                limit=direct_limit,
-                return_properties=["content", "verse_ref", "page_number", "volume", "scan_json", "footnotes", "sentence_data", "lemma"],
+            direct_objects, direct_complete = await fetch_direct_all(
+                self.chunks.query,
+                ref_filter,
+                page_size=direct_limit,
+                max_objects=DIRECT_LOOKUP_MAX_OBJECTS,
+                return_properties=chunk_return_properties(has_position),
                 return_references=[wvc.query.QueryReference(link_on="mentions_entity")]
             )
+            print("[J1] direct lookup read %d object(s), complete=%s"
+                  % (len(direct_objects), direct_complete))
+            if not direct_complete:
+                print("[J1] ERROR direct lookup stopped at the ceiling of %d "
+                      "objects; missing verses will not be reported as silent"
+                      % DIRECT_LOOKUP_MAX_OBJECTS)
+            if _debug_capture is not None:
+                _debug_capture["direct_lookup_complete"] = direct_complete
+            result_objects = direct_objects
 
             # The old "safety net" fell back to hybrid whenever the exact
             # lookup came back empty, and its comment claimed the user "still
@@ -307,7 +489,7 @@ class GillSearchEngine:
             # which verse_ref_query now refuses by name, so what is left is a
             # real absence -- Gill does not comment on every verse. An absence
             # is reported, never papered over with unrelated retrieval.
-            if not response.objects:
+            if not result_objects:
                 print("Direct lookup empty for %s -- no Gill commentary on "
                       "these verses. NOT falling back to hybrid: a reference "
                       "query that found nothing is an absence, and hybrid "
@@ -315,6 +497,9 @@ class GillSearchEngine:
                       % ", ".join(ref_order))
         else:
             response = await _do_hybrid()
+            result_objects = response.objects
+            if _debug_capture is not None:
+                _debug_capture["direct_lookup_complete"] = True
 
         t_weaviate_end = time.perf_counter()
         print(f"[TIMING] Weaviate query: {t_weaviate_end-t_weaviate_start:.3f}s")
@@ -332,7 +517,7 @@ class GillSearchEngine:
             target_refs = None
 
         results = []
-        for obj in response.objects:
+        for obj in result_objects:
             # Post-filter for Exact Reference Match (if active)
             extracted_ref = obj.properties.get("verse_ref")
             
@@ -381,9 +566,11 @@ class GillSearchEngine:
                     s_data = json.loads(obj.properties["sentence_data"])
                 except:
                     pass
+            s_data = add_sentence_citations(s_data, vol_val)  # F45
 
             results.append({
                 "chunk_id": str(obj.uuid),
+                "position_on_page": obj.properties.get("position_on_page"),
                 "sentence_data": s_data,
                 "content": obj.properties.get("content"),
                 "verse_ref": extracted_ref,
@@ -418,6 +605,9 @@ class GillSearchEngine:
                 key=lambda c: verse_sort_key(c.get("verse_ref") or "",
                                              ref_order))
 
+        # F44: two chunks with one label carry identical sentence ids; give
+        # each colliding chunk ids of its own before anyone keys on them.
+        results = disambiguate_sentence_ids(results)
         return results
 
     async def get_available_books(self) -> List[str]:

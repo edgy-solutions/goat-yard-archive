@@ -27,14 +27,26 @@ class ExtractedText {
   text string @description("The extracted text from the image")
 }
 
-// Define the Ollama client using OpenAI-compatible endpoint
+// Define the Ollama client using OpenAI-compatible endpoint.
+//
+// The endpoint is NOT hardcoded and has NO default. It comes from OLLAMA_BASE_URL,
+// which is the same variable pipeline/common/endpoint_guard.py names in
+// DEFAULT_ENV_VARS; an unset variable fails at client construction rather than
+// quietly reaching whatever address this file last carried. Until 2026-11-28 this
+// client hardcoded endpoint F and named endpoint E in a commented alternate. Both
+// are CLOSED (production and goatyardtest) per the GPU register, and the guard
+// refuses both in every spelling. Set OLLAMA_BASE_URL to an allowed endpoint by
+// address; the guard names which those are and refuses the rest.
+//
+// Named limit: this client and OllamaGPT below read the SAME variable, because they
+// have always addressed the same host. Splitting vision and text across two
+// endpoints (C and D differ only by port) needs a second variable, deliberately,
+// rather than one of them silently inheriting the other's box.
 client<llm> Ollama {
   provider openai
   options {
     model "qwen2.5vl:32b"
-    base_url "http://192.168.1.188:11434/v1"
-    //model "qwen3-vl-8k:32b"
-    //base_url "http://192.168.1.179:11434/v1"
+    base_url env.OLLAMA_BASE_URL
     api_key "ollama"
     temperature 0.1
     options: {
@@ -43,12 +55,14 @@ client<llm> Ollama {
   }
 }
 
-// Define the Ollama client for oss-gpt:20b (text normalization)
+// Define the Ollama client for oss-gpt:20b (text normalization).
+// Endpoint from OLLAMA_BASE_URL, no default, same reasoning as the Ollama client
+// above. Hardcoded endpoint F until 2026-11-28.
 client<llm> OllamaGPT {
   provider openai
   options {
     model "qwen3-8k:32b"
-    base_url "http://192.168.1.188:11434/v1"
+    base_url env.OLLAMA_BASE_URL
     api_key "ollama"
     temperature 0.1
   }

@@ -37,12 +37,22 @@ _CHART = os.path.join(_HERE, "goat-yard-archive")
 API_REPO = "ghcr.io/edgy-solutions/goat-yard-archive/backend"
 UI_REPO = "ghcr.io/edgy-solutions/goat-yard-archive/frontend"
 DIGEST = "sha256:ac37c84fed147f96fb14c276a8fb51869d6b6d765257959e578bc6366d0c7d8e"
-# What gya-test is pinned to as committed (release 0.3.3, smoked 2026-10-18).
-PINNED_TEST_DIGEST = "sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433"
-# What gya-test is ACTUALLY serving for the ui, read 2026-10-25. This one is
-# as-running rather than a smoked release artefact, and the pin says so; the
-# test below is still the same check -- that it has not drifted back to a tag.
-PINNED_TEST_UI_DIGEST = "sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4"
+# What LIVE (values-frontend.yaml) is pinned to: release 0.3.3, smoked
+# 2026-10-18. These were named PINNED_TEST_* while gya-test and live carried
+# the same pair; they are live's pins, and are named for it now.
+LIVE_API_DIGEST = "sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433"
+# Live's ui, recorded as-running from gya-test on 2026-10-25 rather than as a
+# smoked release artefact; the pin says so. The check is still that it has not
+# drifted back to a tag.
+LIVE_UI_DIGEST = "sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4"
+# What values-test.yaml pins: the CANDIDATE under gate, here the 0.3.4 build of
+# release-0.3.4 @ 155a381. A gate runs a candidate on test while live runs the
+# release it would replace, so these differ from LIVE_* by design; that the two
+# differ ONLY as a declared api+ui pair is test_gyatest_parity.py's check. A pin
+# commit moves these together with values-test.yaml and evals/accept_0_3_3.py's
+# TEST_*_DIGEST (evals/test_accept_0_3_3.py checks that half).
+CANDIDATE_API_DIGEST = "sha256:8e0a8132910e84fb7386208f5099c656444944ba021e0520da36b2b59bae6148"
+CANDIDATE_UI_DIGEST = "sha256:ab6f1292ba6c8ddd49b3810d4c4a34eb71d8816cc20a7330a4f7e233d77144bc"
 
 VALUES_FILES = ["values.yaml", "values-test.yaml",
                 "values-frontend.yaml", "values-backend.yaml"]
@@ -55,11 +65,31 @@ VALUES_FILES = ["values.yaml", "values-test.yaml",
 # testing anything the day that config changed.
 NO_DIGEST = ["api.image.digest=", "ui.image.digest="]
 
+# The stored-Secret precondition, stated. Since the credentials change
+# (docs/notes/CHART_PLACEHOLDER_CREDENTIALS.md) the chart refuses to render unless
+# the install names the stored Secrets: minio.existingSecret and
+# postgres.auth.existingSecret are empty in every committed values file and are
+# given at install time. _render() gives them here, as an install would, so these
+# checks keep testing the image helper and the checksums. The names are test-only
+# and match no live Secret. The refusal itself is checked in
+# test_chart_credentials.py, not here.
+STORED_SECRET_NAMES = ["minio.existingSecret=test-only-minio-root",
+                       "postgres.auth.existingSecret=test-only-postgres"]
 
-def _render(values="values-test.yaml", sets=(), expect_ok=True):
-    """Run `helm template` and return (rc, stdout, stderr)."""
+
+def _render(values="values-test.yaml", sets=(), expect_ok=True, extra_values=None,
+            show_only=None):
+    """Run `helm template` and return (rc, stdout, stderr).
+
+    extra_values, if given, is an absolute path added as a second -f after the
+    base file, so it overrides it. show_only, if given, is a template path
+    (e.g. templates/litellm-configmap.yaml) rendered alone."""
     cmd = ["helm", "template", "rel", _CHART, "-f", os.path.join(_CHART, values)]
-    for s in sets:
+    if extra_values:
+        cmd += ["-f", extra_values]
+    if show_only:
+        cmd += ["--show-only", show_only]
+    for s in list(STORED_SECRET_NAMES) + list(sets):
         cmd += ["--set", s]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if expect_ok and p.returncode != 0:
@@ -125,7 +155,8 @@ def test_missing_repository_fails_loud():
 
 def test_every_committed_values_file_still_renders():
     """The inert half: all four shipped values files must render cleanly with
-    no digest set, since that is what every current deploy does."""
+    no digest set, since that is what every current deploy does -- once the
+    install names the stored Secrets (STORED_SECRET_NAMES)."""
     for v in VALUES_FILES:
         rc, out, err = _render(values=v, expect_ok=False)
         assert rc == 0, "%s no longer renders: %s" % (v, err)
@@ -146,13 +177,13 @@ def test_no_rendered_image_reference_is_malformed():
 
 def test_values_test_is_still_pinned_by_digest():
     """The gya-test pin is itself a check. values-test.yaml must render the
-    smoked 0.3.3 artefact as repository@digest; if someone drops the digest the
+    candidate artefact as repository@digest; if someone drops the digest the
     file goes back to floating on `:latest`, which is no longer a deploy target
     (ruling, Chris 2026-10-18), and that must fail here rather than at deploy."""
     _, out, _ = _render(values="values-test.yaml")
     pinned = [l for l in _image_lines(out) if l.startswith('image: "%s@' % API_REPO)]
     assert pinned, _image_lines(out)
-    assert PINNED_TEST_DIGEST in pinned[0], pinned
+    assert CANDIDATE_API_DIGEST in pinned[0], pinned
 
 
 def test_values_test_ui_is_still_pinned_by_digest():
@@ -163,7 +194,7 @@ def test_values_test_ui_is_still_pinned_by_digest():
     _, out, _ = _render(values="values-test.yaml")
     pinned = [l for l in _image_lines(out) if l.startswith('image: "%s@' % UI_REPO)]
     assert pinned, _image_lines(out)
-    assert PINNED_TEST_UI_DIGEST in pinned[0], pinned
+    assert CANDIDATE_UI_DIGEST in pinned[0], pinned
 
 
 def _flag_lines(out):
@@ -186,7 +217,7 @@ def test_values_frontend_is_still_pinned_by_digest():
     _, out, _ = _render(values="values-frontend.yaml")
     pinned = [l for l in _image_lines(out) if l.startswith('image: "%s@' % API_REPO)]
     assert pinned, _image_lines(out)
-    assert PINNED_TEST_DIGEST in pinned[0], pinned
+    assert LIVE_API_DIGEST in pinned[0], pinned
 
 
 def test_values_frontend_ui_is_still_pinned_by_digest():
@@ -197,25 +228,34 @@ def test_values_frontend_ui_is_still_pinned_by_digest():
     _, out, _ = _render(values="values-frontend.yaml")
     pinned = [l for l in _image_lines(out) if l.startswith('image: "%s@' % UI_REPO)]
     assert pinned, _image_lines(out)
-    assert PINNED_TEST_UI_DIGEST in pinned[0], pinned
+    assert LIVE_UI_DIGEST in pinned[0], pinned
 
 
 def test_prod_ships_the_pairing_the_gate_actually_scored():
-    """Prod and gya-test must render the SAME two digests.
+    """The claim this test has guarded since ruling 2026-11-01 item 2 -- live
+    never runs an api/ui pairing no gate scored -- now lives in
+    test_gyatest_parity.py, which states it the way a gate actually runs:
 
-    Ruling 2026-11-01 item 2 ships "the gya-test pairing" -- the evidence for
-    the flag flip is a gate run against that exact pair of images. Bumping one
-    side and not the other would put prod on a pairing no gate has scored while
-    every other check in this file still passed, because each of those checks
-    only ever looks at one file. The claim being guarded is the correspondence,
-    so it needs its own assertion."""
-    _, prod, _ = _render(values="values-frontend.yaml")
-    _, test, _ = _render(values="values-test.yaml")
-    for repo in (API_REPO, UI_REPO):
-        p = [l for l in _image_lines(prod) if l.startswith('image: "%s@' % repo)]
-        t = [l for l in _image_lines(test) if l.startswith('image: "%s@' % repo)]
-        assert p and t, (repo, p, t)
-        assert p[0] == t[0], (repo, "prod=%s test=%s" % (p[0], t[0]))
+      - test runs the CANDIDATE pair and live the release it would replace, so
+        their api and ui images may differ, but only as the two `candidate`
+        entries of test-differences.yaml, and only together (a half-promoted
+        pair is refused: test_a_half_promoted_candidate_pair_fails);
+      - when live takes the candidate, both entries go stale and the promoting
+        commit must remove them (test_a_promoted_candidate_goes_stale);
+      - every other image, and every other field, renders the same on both
+        sites unless a listed difference says why.
+
+    The old body asserted prod == test images outright. That cannot hold while
+    a candidate is pinned on test, so it had failed on every release branch
+    since the 0.3.4 pin. This runs the parity suite whole, so RELEASE_PROCESS
+    step 3 stays one command."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    p = subprocess.run([sys.executable, "-B", os.path.join(here, "test_gyatest_parity.py")],
+                       capture_output=True, text=True)
+    tail = p.stdout.strip().splitlines()[-1:] or [""]
+    assert p.returncode == 0, "parity suite rc=%s, last line %r\n%s" % (
+        p.returncode, tail[0], "\n".join(l for l in p.stdout.splitlines() if "FAIL" in l)[:2000])
+    assert tail[0].endswith("passed") and tail[0].split("/")[0] == tail[0].split("/")[1].split()[0], tail
 
 
 def test_values_frontend_ships_the_flag_on():
@@ -335,7 +375,7 @@ def test_each_minio_guard_can_fail():
         "minio.resources.requests.memory=16Gi",
         "minio.deploymentUpdate.type=RollingUpdate",
         "minio.users[0].accessKey=console",
-        "minio.users[0].secretKey=console123",
+        "minio.users[0].secretKey=test-only-not-a-credential",
         "minio.users[0].policy=consoleAdmin",
     ))
     docs = _docs(out)
@@ -374,7 +414,12 @@ def test_values_frontend_renders_the_expected_object_set():
         "Deployment/litellm",
         "Ingress/gya-frontend",
         "PersistentVolumeClaim/gya-frontend-minio",
-        "Secret/gya-frontend-minio",
+        # No Secret/gya-frontend-minio: _render() sets minio.existingSecret (STORED_SECRET_NAMES), and
+        # the MinIO subchart then reads the stored Secret instead of rendering its own placeholder one.
+        "PodDisruptionBudget/gya-frontend-api",
+        "PodDisruptionBudget/gya-frontend-cloudflared",
+        "PodDisruptionBudget/gya-frontend-ui",
+        "PodDisruptionBudget/litellm",
         "Secret/gya-frontend-secrets",
         "Service/gya-frontend-api",
         "Service/gya-frontend-minio",
@@ -387,6 +432,136 @@ def test_values_frontend_renders_the_expected_object_set():
     assert got == expected, (
         "rendered object set moved.\n  only rendered: %s\n  only expected: %s"
         % (sorted(set(got) - set(expected)), sorted(set(expected) - set(got))))
+
+
+# --- LiteLLM image pin and master-key permit (ruling 20261220a) ---------------
+#
+# 18-20 Dec 2026: on restart the floating `main-latest` tag pulled a LiteLLM
+# build that refuses to start without a master key, and search was down. Live
+# and gya-test were fixed by hand to the digest below plus the permit variable.
+# A `helm upgrade` from a chart without both would bring the crash loop back,
+# so both are checked in every values file that renders LiteLLM.
+
+LITELLM_REPO = "ghcr.io/berriai/litellm"
+LITELLM_DIGEST = "sha256:1a9625b107f09f80f312ffaa3c7f7f3c0b2bf59a49ed0d5b8c3e90edcc30bb90"
+LITELLM_PERMIT = "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY"
+# The population, stated: which shipped values files render LiteLLM.
+# values-backend.yaml sets litellm.enabled: false.
+LITELLM_VALUES = ["values.yaml", "values-test.yaml", "values-frontend.yaml"]
+LITELLM_ABSENT = ["values-backend.yaml"]
+
+
+def _litellm_container(docs):
+    dep = _by_name(docs, "Deployment/litellm")
+    cs = [c for c in dep["spec"]["template"]["spec"]["containers"]
+          if c.get("name") == "litellm"]
+    assert len(cs) == 1, "expected one litellm container, found %d" % len(cs)
+    return cs[0]
+
+
+def test_litellm_is_pinned_by_digest_wherever_it_renders():
+    """Live (values-frontend), test (values-frontend + values-test), and the
+    base file all render LiteLLM as repository@digest, never on a tag. The
+    backend file must not render it at all: if it ever did, this check would
+    not cover it, so it fails instead."""
+    scored = 0
+    for v in LITELLM_VALUES:
+        _, out, _ = _render(values=v)
+        img = _litellm_container(_docs(out))["image"]
+        assert img == "%s@%s" % (LITELLM_REPO, LITELLM_DIGEST), (v, img)
+        scored += 1
+    for v in LITELLM_ABSENT:
+        _, out, _ = _render(values=v)
+        assert "Deployment/litellm" not in _kinds(_docs(out)), (
+            "%s now renders LiteLLM; add it to LITELLM_VALUES" % v)
+    assert scored == len(LITELLM_VALUES) == 3, scored
+
+
+def test_litellm_permit_variable_is_set_and_can_be_removed():
+    """The permit variable renders as "true" wherever LiteLLM renders, and
+    switching the value off removes it. The off branch is rendered here so that
+    this check can see a template that ignores the value."""
+    for v in LITELLM_VALUES:
+        _, out, _ = _render(values=v)
+        env = {e["name"]: e.get("value")
+               for e in _litellm_container(_docs(out)).get("env", [])}
+        assert env.get(LITELLM_PERMIT) == "true", (v, env.get(LITELLM_PERMIT))
+    _, out, _ = _render(values="values-frontend.yaml",
+                        sets=["litellm.permitWeakOrUnsetMasterKey=false"])
+    names = [e["name"] for e in _litellm_container(_docs(out)).get("env", [])]
+    assert LITELLM_PERMIT not in names, names
+    assert "LANGFUSE_HOST" in names, (
+        "the off render lost the rest of the env block too: %s" % names)
+
+
+def test_litellm_probes_use_the_process_checks_never_plain_health():
+    """Startup and liveness on /health/liveliness, readiness on
+    /health/readiness, all on port 4000. Plain /health is refused by name:
+    on LiteLLM it calls every configured model, so a probe on it would call the
+    Ollama servers every few seconds."""
+    want = {"startupProbe": "/health/liveliness",
+            "livenessProbe": "/health/liveliness",
+            "readinessProbe": "/health/readiness"}
+    for v in LITELLM_VALUES:
+        _, out, _ = _render(values=v)
+        c = _litellm_container(_docs(out))
+        for probe, path in want.items():
+            got = (c.get(probe) or {}).get("httpGet") or {}
+            assert got.get("path") == path, (v, probe, got)
+            assert got.get("path") != "/health", (v, probe, got)
+            assert got.get("port") == 4000, (v, probe, got)
+
+
+def test_litellm_runs_two_copies_on_different_nodes():
+    """values-frontend (live) and values-test render two copies, REQUIRED
+    anti-affinity on both the node hostname and the power-group label
+    (ruling 20261220h), each with a selector that matches the pod's own label,
+    a one-at-a-time rollout (no surge: two power groups leave no room for a
+    third pod), and a PodDisruptionBudget of one over the same label. A selector
+    that matched nothing would let both copies share a node, so the match is
+    checked against the pod template, not against a constant."""
+    for v in ("values-frontend.yaml", "values-test.yaml"):
+        _, out, _ = _render(values=v)
+        docs = _docs(out)
+        dep = _by_name(docs, "Deployment/litellm")
+        assert dep["spec"]["replicas"] == 2, (v, dep["spec"]["replicas"])
+        pod_labels = dep["spec"]["template"]["metadata"]["labels"]
+        terms = (dep["spec"]["template"]["spec"].get("affinity", {})
+                 .get("podAntiAffinity", {})
+                 .get("requiredDuringSchedulingIgnoredDuringExecution", []))
+        assert len(terms) == 2, (v, terms)
+        assert sorted(t["topologyKey"] for t in terms) == [
+            "kubernetes.io/hostname", "power-group"], (v, terms)
+        for t in terms:
+            sel = t["labelSelector"]["matchLabels"]
+            assert sel and all(pod_labels.get(k) == val for k, val in sel.items()), (
+                v, sel, pod_labels)
+        ru = (dep["spec"].get("strategy") or {}).get("rollingUpdate") or {}
+        assert dep["spec"]["strategy"]["type"] == "RollingUpdate", (v, dep["spec"])
+        assert ru.get("maxSurge") == 0 and ru.get("maxUnavailable") == 1, (v, ru)
+        pdb = _by_name(docs, "PodDisruptionBudget/litellm")
+        assert pdb["spec"]["minAvailable"] == 1, (v, pdb["spec"])
+        psel = pdb["spec"]["selector"]["matchLabels"]
+        assert psel and all(pod_labels.get(k) == val for k, val in psel.items()), (
+            v, psel, pod_labels)
+        tol = {t["key"]: t.get("tolerationSeconds")
+               for t in dep["spec"]["template"]["spec"].get("tolerations", [])}
+        assert tol.get("node.kubernetes.io/unreachable") == 30, (v, tol)
+        assert tol.get("node.kubernetes.io/not-ready") == 30, (v, tol)
+
+
+def test_litellm_single_copy_renders_no_budget_and_no_anti_affinity():
+    """With one copy a PodDisruptionBudget of one would block every node drain,
+    and the anti-affinity has nothing to separate. The one-copy branch is
+    rendered here so a template that always emits them fails."""
+    _, out, _ = _render(values="values-frontend.yaml", sets=["litellm.replicas=1"])
+    docs = _docs(out)
+    dep = _by_name(docs, "Deployment/litellm")
+    assert dep["spec"]["replicas"] == 1, dep["spec"]["replicas"]
+    assert "affinity" not in dep["spec"]["template"]["spec"], (
+        dep["spec"]["template"]["spec"].get("affinity"))
+    assert "strategy" not in dep["spec"], dep["spec"].get("strategy")
+    assert "PodDisruptionBudget/litellm" not in _kinds(docs), _kinds(docs)
 
 
 # --- D-007: a config-only upgrade must restart the pods that read the config --
@@ -591,12 +766,18 @@ def test_an_unrelated_change_moves_neither_checksum():
     for any edit at all. It would still fix the defect, and it would make every
     upgrade a restart and the annotation useless as a signal of what changed.
     """
+    # The knob was api.replicaCount until the daily limits became per copy
+    # (RULING_20261220o item 1): the ConfigMap now divides each total by the
+    # number of copies, so a replica change IS a config change and rightly rolls
+    # the pods. The pull policy touches neither the ConfigMap nor the Secret.
     _, a, _ = _render(values="values-frontend.yaml")
-    _, b, _ = _render(values="values-frontend.yaml", sets=["api.replicaCount=2"])
+    _, b, _ = _render(values="values-frontend.yaml", sets=["api.image.pullPolicy=IfNotPresent"])
     da, db = _docs(a), _docs(b)
-    ra = _by_name(da, "Deployment/gya-frontend-api")["spec"]["replicas"]
-    rb = _by_name(db, "Deployment/gya-frontend-api")["spec"]["replicas"]
-    assert ra != rb, "replicaCount did not take effect, so this control tests nothing"
+    def _policy(docs):
+        return (_by_name(docs, "Deployment/gya-frontend-api")["spec"]["template"]
+                ["spec"]["containers"][0]["imagePullPolicy"])
+    ra, rb = _policy(da), _policy(db)
+    assert ra != rb, "pullPolicy did not take effect, so this control tests nothing"
     for name in SHARED_CONSUMERS:
         aa = _pod_annotations(_by_name(da, name))
         bb = _pod_annotations(_by_name(db, name))
@@ -660,6 +841,93 @@ def test_every_overlay_renders_both_checksums_on_every_consumer():
         "breadth claim is over a set that moved" % scored)
 
 
+# --- litellm.ollamaNodes: round robin (strings) vs priority (map entries) ---
+# Base file: values.yaml itself, which renders LiteLLM and carries the default
+# list. (values-test.yaml also renders it but is an environment file; the
+# default list is a property of values.yaml.)
+NODE_E = "http://192.168.1.179:11434"
+NODE_F = "http://192.168.1.188:11434"
+NODE_B4 = "http://192.168.1.198:11434"
+B4_FIRST_NODES = [{"url": NODE_B4, "order": 1},
+                  {"url": NODE_E, "order": 2},
+                  {"url": NODE_F, "order": 2}]
+LITELLM_CONFIGMAP = "templates/litellm-configmap.yaml"
+NO_URL_REQUIRED = 'required "litellm.ollamaNodes: a map entry needs url"'
+
+
+def _litellm_config(out):
+    cms = [d for d in _docs(out) if d.get("kind") == "ConfigMap"
+           and d.get("metadata", {}).get("name") == "litellm-config"]
+    assert len(cms) == 1, "expected one litellm-config ConfigMap, got %d" % len(cms)
+    return yaml.safe_load(cms[0]["data"]["config.yaml"])
+
+
+def _entries(cfg, model_name):
+    return [m["litellm_params"] for m in cfg["model_list"]
+            if m["model_name"] == model_name]
+
+
+def _expected_timeouts():
+    with open(os.path.join(_CHART, "values.yaml")) as f:
+        r = yaml.safe_load(f)["litellm"]["router"]
+    return {"qwen3-embedding": r["embedTimeoutS"], "local-router": r["routerTimeoutS"]}
+
+
+def test_ollama_nodes_default_is_round_robin_over_e_and_f():
+    _, out, _ = _render(values="values.yaml")
+    cfg = _litellm_config(out)
+    for name in ("qwen3-embedding", "local-router"):
+        es = _entries(cfg, name)
+        assert [e["api_base"] for e in es] == [NODE_E, NODE_F], (name, es)
+        assert not any("order" in e for e in es), (name, es)
+    assert len(cfg["model_list"]) == 4, len(cfg["model_list"])
+
+
+def test_ollama_nodes_b4_first_orders_b4_and_adds_nothing_else():
+    import tempfile
+    _, base, _ = _render(values="values.yaml")
+    default = _litellm_config(base)
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "b4.yaml")
+        with open(p, "w") as f:
+            yaml.safe_dump({"litellm": {"ollamaNodes": B4_FIRST_NODES}}, f)
+        _, out, _ = _render(values="values.yaml", extra_values=p)
+    cfg = _litellm_config(out)
+    timeouts = _expected_timeouts()
+    for name in ("qwen3-embedding", "local-router"):
+        es = _entries(cfg, name)
+        assert len(es) == 3, (name, es)
+        for e in es:
+            want = 1 if e["api_base"] == NODE_B4 else 2
+            assert e.get("order") == want, (name, e)
+            assert e.get("timeout") == timeouts[name], (name, e, timeouts[name])
+        assert sorted(e["api_base"] for e in es) == sorted([NODE_B4, NODE_E, NODE_F])
+    assert cfg["router_settings"] == default["router_settings"]
+    # Strip what the B4 list adds; the rest must equal the default render.
+    stripped = []
+    for m in cfg["model_list"]:
+        if m["litellm_params"]["api_base"] == NODE_B4:
+            continue
+        lp = {k: v for k, v in m["litellm_params"].items() if k != "order"}
+        stripped.append({**m, "litellm_params": lp})
+    assert stripped == default["model_list"], "B4 list changed more than order and B4"
+
+
+def test_ollama_nodes_map_entry_without_url_fails_loud():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "nourl.yaml")
+        with open(p, "w") as f:
+            yaml.safe_dump({"litellm": {"ollamaNodes": [{"order": 1}]}}, f)
+        rc, _, err = _render(values="values.yaml", expect_ok=False, extra_values=p,
+                             show_only=LITELLM_CONFIGMAP)
+    assert rc != 0, "the LiteLLM ConfigMap rendered a map entry with no url"
+    assert "litellm.ollamaNodes: a map entry needs url" in err, err
+    with open(os.path.join(_CHART, LITELLM_CONFIGMAP)) as f:
+        n = f.read().count(NO_URL_REQUIRED)
+    assert n == 2, "expected the no-url check in both model blocks, found %d" % n
+
+
 if __name__ == "__main__":
     if shutil.which("helm") is None:
         print("UNRUN  helm is not on PATH -- these checks did not run")
@@ -672,7 +940,7 @@ if __name__ == "__main__":
         print("UNRUN  PyYAML absent -- the minio shape checks parse the render and did not run")
         sys.exit(2)
 
-    EXPECTED_TEST_COUNT = 31
+    EXPECTED_TEST_COUNT = 39
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:
         print("FAIL  expected %d tests, collected %d -- a test silently disappeared"

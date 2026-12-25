@@ -23,7 +23,7 @@ vectorizer:
 
   transformers:
     # Transformers deployment is handled natively by the Weaviate Helm chart.
-    # To configure transformers, pass values-transformers-cpu.yaml during the Weaviate helm install.
+    # Production Weaviate runs no vectorizer module; see docs/notes/WEAVIATE_NO_VECTORIZER_MODULE.md.
 
 ingress:
   enabled: false
@@ -48,6 +48,23 @@ ingress:
   #    hosts:
   #      - chart-example.local
 
+# Public-facing placement (RULING_20261220k). The DMZ network was planned and
+# never built: every node is on one network, so a network=dmz node restriction
+# protects nothing today. Off: the API, the pages and the tunnel may run on any
+# worker. Kept so it can be turned back on when the DMZ exists. Turning it on
+# with two copies needs a dmz node in EACH power group; today's dmz-labelled
+# nodes (worker4, worker5) are both in group b, so the second copy would stay
+# Pending (the first keeps serving).
+dmz:
+  enabled: false
+  nodeSelector:
+    network: dmz
+  tolerations:
+    - key: "network"
+      operator: "Equal"
+      value: "dmz"
+      effect: "NoSchedule"
+
 # Cloudflare Tunnel (Optional)
 cloudflared:
   enabled: false
@@ -56,7 +73,13 @@ cloudflared:
     tag: "latest"
     pullPolicy: IfNotPresent
   replicaCount: 2
-  token: "" # Set via --set cloudflared.token=...
+  # The tunnel token is read from a Secret that the operator creates and rotates (0.4.0).
+  # The chart never holds the token and never makes this Secret. When enabled, the chart
+  # refuses to render without existingSecret, and refuses a `token` value if one is passed.
+  # The pod will not start until that Secret and key exist.
+  tunnelToken:
+    existingSecret: ""
+    secretKey: TUNNEL_TOKEN
   # Inherits global nodeSelector/tolerations if not set, or specific:
   nodeSelector: {}
   tolerations: []
@@ -65,6 +88,31 @@ cloudflared:
 api:
   enabled: true
   replicaCount: 1
+  # The key for anonymous visitors' Langfuse user id (0.4.0; backend/trace_identity.py).
+  # It is read from a Secret that the operator creates and rotates. The chart never
+  # holds the key and never makes this Secret.
+  #   existingSecret empty: no key is set, and every anonymous trace carries "anon"
+  #   (the rc2 behaviour), with one start-up line saying so.
+  #   existingSecret set: the pod will not start until that Secret and key exist.
+  #   This failure is loud on purpose: a typo in the name must not silently fall back to "anon".
+  # Changing the key in the Secret does not restart the API; a restart is the operator's step.
+  langfuseUserIdKey:
+    existingSecret: ""
+    secretKey: LANGFUSE_USER_ID_KEY
+  # Daily search limits as TOTALS for the whole site, per visitor: anonymous
+  # visitors are counted by address, signed-in ones by account. Each search
+  # costs a hosted-model call, so these bound spending.
+  #
+  # Each api copy counts on its own (slowapi, in memory, no shared store), so
+  # the chart gives every copy total / replicaCount, rounded down, through
+  # RATE_LIMIT and AUTH_RATE_LIMIT in the ConfigMap. With two copies that is
+  # 5 and 50 a day per copy: a visitor can never get more than the total, but
+  # may be refused after as few as 5 (or 50) if every request lands on one
+  # copy. Exact counting needs a shared counter (proposed, not built).
+  # The render fails if a total is smaller than replicaCount.
+  dailyLimits:
+    anonymous: 10
+    signedIn: 100
   image:
     # Update this to your GitHub repository path:
     # ghcr.io/<USERNAME>/<REPO_NAME>/backend
@@ -88,8 +136,30 @@ api:
     WEAVIATE_GRPC_HOST: "weaviate.gya-backend.svc.cluster.local"
     WEAVIATE_PORT: "80"
     WEAVIATE_GRPC_PORT: "50051"
+    # Two Weaviate copies (ADR-0016 option 1, 0.4.0): an ordered list; the API uses the
+    # first that connects and retries once on the next when a copy cannot be reached.
+    # Empty: the one copy named above, as before. A list of {name, url, grpc}, e.g.
+    #   WEAVIATE_COPIES:
+    #     - {name: b, url: "http://weaviate.gya-backend.svc.cluster.local:80",
+    #        grpc: "weaviate-grpc.gya-backend.svc.cluster.local:50051"}
+    #     - {name: a, url: "http://weaviate.gya-weaviate-a.svc.cluster.local:80",
+    #        grpc: "weaviate-grpc.gya-weaviate-a.svc.cluster.local:50051"}
+    # Taking a copy out of service is removing it here and upgrading this release.
+    WEAVIATE_COPIES: []
+    # Per-copy deadline for one Weaviate call, seconds. PROVISIONAL until the drill.
+    WEAVIATE_COPY_DEADLINE_S: "10"
     APP_ENV: "production"
+    # Weaviate collection names; unset means the old names (CommentaryChunk, TheologicalEntity).
+    # GYA_CHUNK_COLLECTION: "CommentaryChunkV2"
+    # GYA_ENTITY_COLLECTION: "TheologicalEntityV2"
     LITELLM_PROXY_URL: "http://litellm-service:4000"
+    # Per-attempt limits on the API's own call to LiteLLM (ruling 20f). The
+    # SDK makes 3 attempts per call, so a search waits at most about 3x these.
+    # READ must exceed litellm.router.embedTimeoutS plus one normal embedding.
+    # Set from the B4 load leg (dv body_shadow/fullrun_20261116/scores/gpu20c_20261220/load_20261220T195802Z.json):
+    # READ = embedTimeoutS + 10.
+    LITELLM_EMBED_CONNECT_TIMEOUT_S: "3"
+    LITELLM_EMBED_READ_TIMEOUT_S: "20"
     # Per-stage debug captures: OFF in production. With this unset or "0", a
     # request with debug: true gets a 403 rather than a 200 carrying the bot's
     # unshown work. Set explicitly so the pod says which way it is configured.
@@ -111,7 +181,12 @@ postgres:
     pullPolicy: IfNotPresent
   auth:
     user: user
-    password: password
+    # The password comes ONLY from a stored Secret: name it here, and the key
+    # holding the password below. The chart refuses to render without it
+    # whenever Postgres or the API is enabled; there is no default. See
+    # docs/notes/CHART_PLACEHOLDER_CREDENTIALS.md.
+    existingSecret: ""
+    existingSecretPasswordKey: password
     database: vectors
     # Optional: OpenRouter Key (set via Secrets preferably, or here for dev)
     # OPENROUTER_API_KEY: "sk-..."
@@ -155,11 +230,15 @@ minio:
   enabled: true
   mode: standalone # Force standalone mode
   replicas: 1      # Force 1 replica
-  rootUser: "minio"
-  rootPassword: "minio123"
+  # Root credentials come ONLY from a stored Secret with keys `rootUser` and
+  # `rootPassword` (minio-5.3.0's existingSecret). The chart refuses to render
+  # when MinIO is enabled and this is empty; there is no default. The literal
+  # that used to sit here was a placeholder, never the live value: see
+  # docs/notes/CHART_PLACEHOLDER_CREDENTIALS.md.
+  existingSecret: ""
   buckets:
      - name: scans
-       policy: public # Official chart text-based policy or just creates bucket? 
+       policy: download # read-only
        # Official chart 'buckets' config often creates buckets. 
        # 'purge: false' to keep data?
        # Let's keep it simple for now and rely on setup script if buckets key isn't standard in 5.x
@@ -175,9 +254,86 @@ minio:
 
 litellm:
   enabled: true
+  # Pinned by digest after the 18-20 Dec 2026 outage: on restart the floating
+  # `main-latest` tag pulled a build that refuses to start without a master
+  # key. This is the digest live and gya-test were fixed to by hand on
+  # 2026-12-20. Move it only to a digest that has been started on gya-test.
+  # The digest wins over the tag (see the goat-yard-archive.image helper).
+  image:
+    repository: ghcr.io/berriai/litellm
+    tag: ""
+    digest: "sha256:1a9625b107f09f80f312ffaa3c7f7f3c0b2bf59a49ed0d5b8c3e90edcc30bb90"
+  # Sets LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY=true. Current
+  # LiteLLM builds will not start without a master key, and the site's API
+  # sends none (backend/gill_search.py and baml_src/main.baml both pass the
+  # placeholder "anything"). Remove this only after a real master key is
+  # configured AND the API sends it. Turning it off by itself stops the pod
+  # from starting.
+  permitWeakOrUnsetMasterKey: true
+  # Two copies, one in each power group and never on one node (required pod
+  # anti-affinity on power-group and on the hostname), replaced one at a time,
+  # with a PodDisruptionBudget of one. LiteLLM here keeps no database and no state
+  # between requests, so two copies behind the one Service are safe. With 1,
+  # no anti-affinity and no budget are rendered.
+  replicas: 2
+  # Seconds before a pod on an unreachable or not-ready node is evicted and
+  # replaced (Kubernetes' default is 300).
+  nodeLossTolerationSeconds: 30
+  # A plain string entry is round-robin, as before. A map entry
+  # {url: ..., order: N} sets a priority: the proxy sends every request to the
+  # lowest order that is not cooled down, and on failure moves to the next
+  # order within the same request (pinned build 1.102.0, router.py ORDER-BASED
+  # FALLBACKS). The live list below is unchanged by this chart change.
   ollamaNodes:
     - "http://192.168.1.179:11434"
     - "http://192.168.1.188:11434"
+  # Failure handling (ruling 20f). Timeouts are per attempt, in seconds.
+  # Measured in the B4 load leg (LOCK_GPU20C, dv body_shadow/fullrun_20261116/scores/gpu20c_20261220/),
+  # run twice: load_20261220T195802Z.json with no parallel setting, and
+  # load_20261220T213211Z.json after OLLAMA_NUM_PARALLEL=4 (ruling 20261220j).
+  # Embedding: 3 x the p99 at 16 simultaneous requests, floor 10 s. Measured
+  # p99 1.94 s, then 1.92 s (3x = 5.8), so the floor both times.
+  # Router: 60 s by ruling 20261220i, so a hung router fails over inside the
+  # page's own 90 s wait. (The published rule, 3 x p99 at 16, gave 254 s,
+  # then 205 s: above that wait both times.) In both runs no router call
+  # reached 60 s at up to 8 simultaneous requests (max 47.2 s, then 45.4 s).
+  # At 16, calls over 60 s fell from 34 of 45 to 4 of 45 with parallel 4
+  # (median 72 s -> 49 s). Those requests are only waiting; they time out
+  # and spill to the backup, which the same ruling accepts.
+  # Parallel 4 raised router throughput about 1.4x (0.21 -> 0.30 calls/s);
+  # embedding stayed about 10 calls/s. None of the values below changed.
+  router:
+    embedTimeoutS: 10
+    routerTimeoutS: 60
+    # Retry and cooldown, set from the same load leg (ruling 20261220h item 3).
+    # No retry of the same server inside one request. A retry would wait out
+    # the same server again (in the run, behind its own queue: router median
+    # 49 s at 16 waiting, with parallel 4). A failed server is left to failover (order, or
+    # weighted failover across a round-robin list).
+    numRetries: 0
+    # Cool a server down on its first failure (cooldown starts when fails in
+    # the minute EXCEED this number). Measured: 0 server errors in 2088 calls
+    # (soak 999 + load 1089), then 0 in a second load leg of 1089 with
+    # parallel 4. At up to 8 simultaneous router requests no
+    # healthy call reached either timeout (router max 47.2 s against 60,
+    # embedding max 2.0 s at 16 against 10). Above that, a busy server can be
+    # cooled down by its own queue; its requests then go to the backup for
+    # the cooldown below.
+    allowedFails: 0
+    # 9 x routerTimeoutS. With priority order, a hung first server takes every
+    # request again each time its cooldown ends, until one times out: a share
+    # of about T / (cooldown + T) of requests waits out the timeout. 9 x T
+    # keeps that to 1 in 10 during an outage. The 10% is a chosen budget, not
+    # a measurement. Also above the slowest queue drain measured (84.5 s).
+    # Cost: a server that recovers stays unused for up to this long.
+    # (Pinned build 1.102.0, router_utils/cooldown_handlers.py:223 and :243:
+    # a timeout (408) starts a cooldown; a connection error does not, so a
+    # server that refuses connections is skipped in milliseconds each time.)
+    cooldownTimeS: 540
+    # With num_retries 0, a failure on a round-robin (string) entry would
+    # otherwise end the request; this re-picks another server in the same
+    # request, skipping the one that failed and any in cooldown.
+    enableWeightedFailover: true
   langfuse:
     publicKey: ""
     secretKey: ""

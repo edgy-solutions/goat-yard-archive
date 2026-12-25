@@ -13,7 +13,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                 <h1 className="text-[#3E2723] font-serif font-bold text-xl uppercase tracking-wide">Privacy Policy</h1>
                 <button
                     onClick={onClose}
-                    className="text-[#8D6E63] hover:text-[#3E2723] flex items-center gap-2 font-bold px-3 py-1 rounded hover:bg-[#D7CCC8]/30 transition-colors"
+                    className="text-[#81645A] hover:text-[#3E2723] flex items-center gap-2 font-bold px-3 py-1 rounded hover:bg-[#D7CCC8]/30 transition-colors"
                     title="Close"
                 >
                     <span className="text-lg">✕</span>
@@ -25,7 +25,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
 
                 {/* Date Header */}
                 <div className="border-b border-[#D7CCC8] pb-6 mb-8">
-                    <p className="text-[#8D6E63] font-serif italic">Last updated: December 31, 2025</p>
+                    <p className="text-[#81645A] font-serif italic">Last updated: December 31, 2025</p>
                 </div>
 
                 {/* Main Content */}
@@ -42,7 +42,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">1. WHAT INFORMATION DO WE COLLECT?</h2>
                         <p className="mb-2"><strong>Personal information you disclose to us</strong></p>
                         <p className="mb-4">We collect personal information that you voluntarily provide to us when you register on the Services, express an interest in obtaining information about us or our products and Services, or otherwise when you contact us.</p>
-                        <ul className="list-disc pl-5 space-y-1 marker:text-[#8D6E63]">
+                        <ul className="list-disc pl-5 space-y-1 marker:text-[#81645A]">
                             <li>Usernames</li>
                             <li>Email addresses (Authentication Data)</li>
                             <li>Usage Data (Search queries, reading history)</li>
@@ -53,13 +53,13 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                     <div className="bg-[#EFEBE9] border-l-4 border-[#8D6E63] p-6 my-6 rounded-r shadow-inner">
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">2. THIRD-PARTY DATA PROCESSORS (The Tech Stack)</h2>
                         <p className="mb-4">We use trusted third-party services to operate and improve our application. By using the Service, you acknowledge the use of:</p>
-                        <ul className="list-disc pl-5 space-y-4 marker:text-[#8D6E63]">
+                        <ul className="list-disc pl-5 space-y-4 marker:text-[#81645A]">
                             <li>
                                 <strong>Identity & Authentication:</strong> We use Clerk to manage secure log-ins. Your email and identity data are processed by Clerk in accordance with their Privacy Policy.
                             </li>
                             <li>
                                 <strong>Visual Analytics:</strong> We use PostHog to analyze user behavior (clicks, navigation). This includes <strong>Session Replay</strong>, which creates a visual reconstruction of your interaction.
-                                <em className="block mt-1 text-[#8D6E63] border-l-2 border-[#D7CCC8] pl-2"> Note: To protect your privacy, we mask input fields in these video replays. We do not "watch" you type in real-time.</em>
+                                <em className="block mt-1 text-[#81645A] border-l-2 border-[#D7CCC8] pl-2"> Note: To protect your privacy, we mask input fields in these video replays. We do not "watch" you type in real-time.</em>
                             </li>
                             <li>
                                 <strong>AI Processing & Logging:</strong>
@@ -71,6 +71,9 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                                     <li>Debug errors (e.g., if the AI hallucinates a citation, we need to see the query to fix it).</li>
                                     <li>Improve the accuracy of the theological engine.</li>
                                 </ul>
+                            </li>
+                            <li>
+                                <strong>Messages to us:</strong> When you use "Write to us" or "Report a problem," we store what you write, the choice you picked, and the time. We also store where you were on the site: the page address (without any tracking or sign-in values), the passage on screen, and your search, if there are any. If you report a problem right after a search failed, we also store the error message that search returned. They are kept in a database we control on Cloudflare (D1). A copy is sent to our private Slack channel so we see it promptly. If you give an email address for a reply, it is stored with your message and shown in the same Slack channel; it is used only to answer you about that message and is never added to our email list. We do not store your IP address or account with a message.
                             </li>
                         </ul>
                     </div>
@@ -84,10 +87,11 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                     <section>
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">4. WHEN AND WITH WHOM DO WE SHARE YOUR PERSONAL INFORMATION?</h2>
                         <p>We may share information in specific situations and with specific categories of third parties, primarily:</p>
-                        <ul className="list-disc pl-5 space-y-1 marker:text-[#8D6E63]">
+                        <ul className="list-disc pl-5 space-y-1 marker:text-[#81645A]">
                             <li>AI Platforms (for generating content)</li>
                             <li>Performance Monitoring Tools (for debugging)</li>
                             <li>User Account Registration & Authentication Services (Clerk)</li>
+                            <li>Our message store and inbox, for messages you send us (Cloudflare D1 and Slack)</li>
                         </ul>
                     </section>
 

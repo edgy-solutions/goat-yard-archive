@@ -15,11 +15,12 @@ import os
 import sys
 import time
 import json
+import hashlib
 import logging
 import re
 from pathlib import Path
 from typing import List, Dict, Any, Tuple, Optional
-import nltk
+from sentence_splitter import ABBREVIATIONS, load_tokenizer, split_sentences
 from rapidfuzz import fuzz, process as fuzz_process
 import requests
 import weaviate
@@ -60,19 +61,441 @@ logging.basicConfig(
     ]
 )
 
-# Download NLTK data if not present
-try:
-    nltk.data.find('tokenizers/punkt')
-except LookupError:
-    logging.info("Downloading NLTK punkt tokenizer...")
-    nltk.download('punkt', quiet=True)
+
+_LINE_END_HYPHEN_RE = re.compile(
+    # A verse heading after the break is never closed up onto the word before it.
+    r'(?<=[^\W\d_])-[ \t]*\s*\n\s*(?=[^\W\d_])(?!(?i:ver(?:se)?)\.?\s*\d)'
+)
+
+
+def close_line_end_hyphens(text: str) -> Tuple[str, List[str]]:
+    """Close up a letter, one hyphen, a line break and a letter, keeping the hyphen.
+
+    The hyphen is never removed and the joined spelling is never chosen here.
+    Returns the new text and one "before-after" entry per place closed.
+    """
+    places: List[str] = []
+
+    def _close(match):
+        start = match.start()
+        before = re.search(r'[^\W\d_]+$', text[max(0, start - 200):start])
+        after = re.match(r'[^\W\d_]+', text[match.end():match.end() + 200])
+        places.append(
+            (before.group(0) if before else '') + '-' + (after.group(0) if after else '')
+        )
+        return '-'
+
+    return _LINE_END_HYPHEN_RE.sub(_close, text), places
+
+
+def _footnote_def_match(line: str):
+    """Match a footnote definition line: group 1 is the number, group 2 the first text."""
+    return re.match(r'^[ \t]*\[\^(\d+)\]:[ \t]*(.*)', line)
+
+
+def _footnote_block_stops(line: str) -> bool:
+    """True when `line` ends a footnote block and stays in the body: an HTML
+    comment, a bracketed marker with a colon (such as a star marker), a verse
+    heading, or a Markdown heading. (A definition line is checked separately.)
+
+    Stated limit, not solved here: a printer's signature or running head under a
+    definition (a short line of one or two letters) still joins the note.
+    """
+    return bool(
+        re.match(r'^\s*<!--', line)
+        or re.match(r'^\s*\[[^\]]*\]:', line)
+        or re.match(r'^\s*(\*\*)?ver(se)?\.?\s*\d', line, flags=re.IGNORECASE)
+        or re.match(r'^\s*#', line)
+    )
+
+
+def _strip_footnote_comments(text: str) -> str:
+    """Remove HTML comments from note text and tidy the spaces left behind."""
+    if "<!--" not in text:
+        return text
+    text = re.sub(r'<!--.*?-->', ' ', text, flags=re.DOTALL)
+    return re.sub(r' {2,}', ' ', text).strip()
+
+
+def _join_footnote_pieces(pieces: List[str]) -> str:
+    """Join stripped pieces with one space; a letter + '-' at the end of a piece
+    followed by a letter at the start of the next joins with no space."""
+    out = ""
+    for piece in pieces:
+        if not piece:
+            continue
+        if not out:
+            out = piece
+        elif len(out) >= 2 and out[-1] == "-" and out[-2].isalpha() and piece[0].isalpha():
+            out += piece
+        else:
+            out += " " + piece
+    return out
+
+
+def page_footnote_blocks(page_md: str) -> List[Tuple[str, str, List[str]]]:
+    """Footnote definitions of ONE page: (number, definition text, continuation lines).
+
+    A continuation line is a line directly after the definition line, up to the
+    first line that is blank (spaces, tabs, carriage returns only), is another
+    definition line, is a stop line (see _footnote_block_stops; it stays in the
+    body), or the end of the page. HTML comments inside the note text are removed.
+    """
+    lines = page_md.split("\n")
+    blocks: List[Tuple[str, str, List[str]]] = []
+    i = 0
+    while i < len(lines):
+        m = _footnote_def_match(lines[i])
+        if not m:
+            i += 1
+            continue
+        cont: List[str] = []
+        j = i + 1
+        while j < len(lines):
+            if (lines[j].strip(" \t\r") == "" or _footnote_def_match(lines[j])
+                    or _footnote_block_stops(lines[j])):
+                break
+            cont.append(lines[j])
+            j += 1
+        pieces = [m.group(2).strip(" \t\r")] + [c.strip(" \t\r") for c in cont]
+        blocks.append((m.group(1), _strip_footnote_comments(_join_footnote_pieces(pieces)), cont))
+        i = j
+    return blocks
+
+
+def strip_footnote_continuations(text: str, pages: Tuple[str, ...]) -> str:
+    """Remove continuation lines of footnote definitions from `text`.
+
+    After a definition line for number N, following lines are removed while each
+    one equals, in order, the continuation lines of a block for N on one of
+    `pages` (the block whose first continuation matches). Nothing else is removed.
+    """
+    candidates: Dict[str, List[List[str]]] = {}
+    for page in pages:
+        for num, _defn, cont in page_footnote_blocks(page):
+            if cont:
+                candidates.setdefault(num, []).append([c.strip() for c in cont])
+    if not candidates:
+        return text
+    lines = text.split("\n")
+    out: List[str] = []
+    i = 0
+    while i < len(lines):
+        out.append(lines[i])
+        m = _footnote_def_match(lines[i])
+        i += 1
+        if not m or m.group(1) not in candidates or i >= len(lines):
+            continue
+        for expected in candidates[m.group(1)]:
+            if lines[i].strip() == expected[0]:
+                k = 0
+                while k < len(expected) and i < len(lines) and lines[i].strip() == expected[k]:
+                    i += 1
+                    k += 1
+                break
+    return "\n".join(out)
+
+
+def split_lemma(full_text: str) -> Tuple[str, str]:
+    """Split the verse heading (lemma) from the text after it.
+
+    The lemma runs from the start of the first line up to the first "]" that is
+    not the closing bracket of a footnote mark [^N]. A whole mark is passed over
+    as a unit. Returns (lemma_text, rest).
+
+    If the first line has no such "]", the old rule is kept unchanged: the lemma
+    ends at the first "]" on the first line, even a mark's, and with none there is
+    no lemma. Only the proven fault (a mark before the heading's own "]") changes.
+    """
+    # A "[" that opens a whole mark [^N] can only be consumed as that mark.
+    match = re.match(r'^((?:\[\^\d+\]|(?!\[\^\d+\])[^\]\n])*?\])\s*', full_text)
+    if not match:
+        match = re.match(r'^(.*?\])\s*', full_text)
+    if not match:
+        return "", full_text
+    return match.group(1), full_text[match.end():]
+
+
+MAX_CONTINUATION_PAGES = 8
+
+
+def continuation_page_numbers(page_num, last_n):
+    """Page numbers P+2 .. P+last_n whose markdown joins the context (empty if last_n < 2)."""
+    return [page_num + k for k in range(2, last_n + 1)]
+
+
+def continuation_scan_entries(volume, page_num, continuation_pages):
+    """Scan-data entries for the pages after P; continuation_pages is [(n, boxes), ...]."""
+    entries = []
+    for cont_n, boxes in continuation_pages:
+        if not boxes:
+            continue
+        entries.append({"vol": volume, "page": page_num + cont_n, "boxes": boxes})
+    return entries
+
+
+def split_text_by_pages(text, page_texts):
+    """Cut text at the page boundaries of "\n".join(page_texts) (F27).
+
+    Returns [(page_index, segment), ...], non-empty segments only, in order;
+    page_index 0 is page P. The segments joined back give text exactly. The anchor
+    is the first 50 characters of text, as in extract_footnotes; if it is not
+    found, the whole text is taken to be on page 0.
+    """
+    context = "\n".join(page_texts)
+    pos = context.find(text[:50])
+    if pos == -1:
+        return [(0, text)]
+    starts = []
+    offset = 0
+    for page_text in page_texts:
+        starts.append(offset)
+        offset += len(page_text) + 1
+    cuts = [0]
+    for start in starts[1:]:
+        cuts.append(min(max(start - pos, 0), len(text)))
+    cuts.append(len(text))
+    segments = []
+    for index in range(len(page_texts)):
+        segment = text[cuts[index]:cuts[index + 1]]
+        if segment:
+            segments.append((index, segment))
+    return segments
+
+
+def footnotes_across_pages(extract_footnotes, text_segments, page_texts):
+    """Footnotes for a text that runs over three or more pages (F27).
+
+    text_segments comes from split_text_by_pages. The part on pages 0 and 1 goes to
+    extract_footnotes with those two pages, as before; each later segment is looked up
+    on its own page only, because footnote numbers restart on every page.
+    """
+    early_text = "".join(seg for idx, seg in text_segments if idx <= 1)
+    footnotes = list(extract_footnotes(early_text, page_texts[0], page_texts[1]))
+    for page_index, segment in text_segments:
+        if page_index >= 2:
+            footnotes += extract_footnotes(segment, page_texts[page_index], "")
+    return footnotes
+
+
+def sentence_pages(raw_text, text_segments, sentences):
+    """Page index (0 is page P) on which each sentence starts, or None (F45).
+
+    raw_text is the verse text before clean_text; text_segments is the return of
+    split_text_by_pages for it; sentences is process_sentences's list of dicts.
+    Returns a list the length of sentences. Every entry is None if the segments do
+    not join back to raw_text. Matching is on whitespace-collapsed text (clean_text
+    joins lines): a sentence is located by its first 30 characters, searched forward
+    from the end of the previous match; no shorter key is tried (None if not found).
+    """
+    if not text_segments or "".join(seg for _, seg in text_segments) != raw_text:
+        return [None] * len(sentences)
+    starts = []
+    offset = 0
+    for page_index, segment in text_segments:
+        starts.append((offset, page_index))
+        offset += len(segment)
+    collapsed_chars = []
+    raw_index = []  # collapsed position -> index in raw_text
+    previous_space = False
+    for i, ch in enumerate(raw_text):
+        if ch.isspace():
+            if previous_space:
+                continue
+            collapsed_chars.append(" ")
+            previous_space = True
+        else:
+            collapsed_chars.append(ch)
+            previous_space = False
+        raw_index.append(i)
+    collapsed = "".join(collapsed_chars)
+    result = []
+    cursor = 0
+    for sentence in sentences:
+        full = " ".join(sentence["text"].split())
+        key = full[:30]
+        if not key:
+            result.append(None)
+            continue
+        c = collapsed.find(key, cursor)
+        if c == -1:
+            result.append(None)
+            continue
+        cursor = c + len(full) if collapsed.startswith(full, c) else c + len(key)
+        pos = raw_index[c]
+        found = None
+        for start, page_index in starts:
+            if start <= pos:
+                found = page_index
+        result.append(found)
+    return result
+
+
+def split_is_sure(raw_text, page_texts):
+    """True only if the 50-character anchor of raw_text is in the joined page texts exactly once (F45).
+
+    split_text_by_pages cuts at the first place that anchor is found, and takes the
+    whole text to be on page 0 when it is not found. Neither is a place to stamp a page.
+    Overlapping occurrences count.
+    """
+    anchor = raw_text[:50]
+    if not anchor:
+        return False
+    context = "\n".join(page_texts)
+    first = context.find(anchor)
+    if first == -1:
+        return False
+    return context.find(anchor, first + 1) == -1
+
+
+def stamp_sentence_pages(sentence_data, ks, page_num, n_pages):
+    """Set s["page"] = page_num + k for each sentence whose k is an int in 0 <= k < n_pages (F45).
+
+    Returns (located, not_located). A sentence with any other k gets no "page" key.
+    """
+    located = 0
+    not_located = 0
+    for s, k in zip(sentence_data, ks):
+        if isinstance(k, int) and not isinstance(k, bool) and 0 <= k < n_pages:
+            s["page"] = page_num + k
+            located += 1
+        else:
+            not_located += 1
+    return located, not_located
+
+
+def plan_continuation(verse_ref, load_page_alignments, max_pages=MAX_CONTINUATION_PAGES, page_num=None):
+    """Walk the pages after page P to find where verse_ref ends (F27).
+
+    load_page_alignments(n) returns the alignment list of page P+n ([] if none).
+    Each page is read exactly as the old single-page loop read page P+1. The walk
+    moves on only when the page held a continuation record and no record of a
+    different verse (a whole-page continuation).
+    """
+    pages = []
+    stop_phrase = None
+    end_fallback = None
+    last_n = 0
+    truncated = False
+    for n in range(1, max_pages + 1):
+        page_alignments = load_page_alignments(n)
+        if not page_alignments:
+            break
+        page_boxes = None
+        held_continuation = False
+        held_other_verse = False
+        for next_align in page_alignments:
+            if next_align.get("verse_ref") == verse_ref:
+                held_continuation = True
+                nb = next_align.get("boxes") or next_align.get("highlight_box")
+                if nb:
+                    if isinstance(nb, list) and len(nb) > 0 and isinstance(nb[0], list):
+                        page_boxes = nb
+                    elif isinstance(nb, dict):
+                        page_boxes = [nb]
+                    elif isinstance(nb, list):
+                        page_boxes = nb
+                if next_align.get("end_phrase"):
+                    end_fallback = next_align.get("end_phrase")
+                    logging.info(f"  extended end_fallback for {verse_ref} to page +{n}")
+            if next_align.get("verse_ref") != verse_ref:
+                held_other_verse = True
+                if not stop_phrase:
+                    stop_phrase = next_align.get("start_phrase")
+                    if stop_phrase:
+                        last_n = n
+        if held_continuation:
+            pages.append((n, page_boxes))
+            last_n = n
+        if held_continuation and not held_other_verse:
+            if n == max_pages:
+                first_lost = (page_num + max_pages + 1) if page_num is not None else f"P+{max_pages + 1}"
+                logging.error(
+                    f"Verse {verse_ref} still continues after {max_pages} pages; "
+                    f"the text from page {first_lost} on will not be stored")
+                truncated = True
+                break
+            continue
+        break
+    return {"pages": pages, "stop_phrase": stop_phrase,
+            "end_fallback": end_fallback, "last_n": last_n, "truncated": truncated}
+
+
+def chunk_uuid_key(verse_ref, volume, page_number, index):
+    """Identity of one stored chunk: the verse label alone is not unique.
+
+    Two records can share a verse_ref on different pages, in different volumes,
+    or twice on one page (index is the record's position in the page's alignment list).
+    """
+    return {"verse_ref": verse_ref, "volume": volume, "page_number": page_number, "index": index}
+
+
+def _load_collection_names_module():
+    """Load backend/collection_names.py by path (standard library only; the
+    backend directory is not a package and is not on sys.path here)."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[2] / "backend" / "collection_names.py"
+    spec = importlib.util.spec_from_file_location("gya_collection_names", str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_collection_names_mod = _load_collection_names_module()
+CollectionSettingError = _collection_names_mod.CollectionSettingError
+collection_names = _collection_names_mod.collection_names
+CHUNK_ENV = _collection_names_mod.CHUNK_ENV
+ENTITY_ENV = _collection_names_mod.ENTITY_ENV
+
+
+def check_named_collections(client, chunk_name: str, entity_name: str) -> None:
+    """Refuse (CollectionSettingError) unless both collections exist and the
+    chunk collection's mentions_entity link targets exactly entity_name.
+    Read-only; called before any write, and only when a name was set."""
+    for name in (chunk_name, entity_name):
+        if not client.collections.exists(name):
+            raise CollectionSettingError(
+                "collection %r does not exist in Weaviate" % name)
+    cfg = client.collections.get(chunk_name).config.get()
+    targets = [list(ref.target_collections) for ref in cfg.references
+               if ref.name == "mentions_entity"]
+    if targets != [[entity_name]]:
+        raise CollectionSettingError(
+            "collection %r: its mentions_entity link aims at %r, but the entity "
+            "collection is %r (%s / %s); refusing to write"
+            % (chunk_name, targets, entity_name, CHUNK_ENV, ENTITY_ENV))
+
+def entity_cache_key(verse_ref: str, text: str) -> str:
+    """Cache key for a page's entity cache: the verse label plus the full SHA-256 of the text."""
+    h = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return f"{verse_ref}|sha256:{h}"
+
+
+def cached_entities(cache: dict, verse_ref: str, text: str):
+    """Return the cached entities for exactly this verse_ref and text, else None.
+
+    A bare legacy key (verse_ref alone, no "|sha256:") is never used.
+    """
+    key = entity_cache_key(verse_ref, text)
+    if key in cache:
+        return cache[key]
+    return None
+
+
+def recycled_entity_uuids(recycle_map: dict, verse_ref: str, content: str):
+    """Return the stored entity uuids for (verse_ref, content), or None if the text changed or is absent."""
+    return recycle_map.get((verse_ref, content))
 
 
 class GillIngestionEngine:
     """Orchestrates the ingestion of Gill Commentary into Weaviate."""
-    
+
     def __init__(self, weaviate_host: str = "localhost", weaviate_port: int = 80, ollama_url: str = "http://localhost:11434/api/embeddings", ollama_model: str = "qwen3-embedding"):
         """Initialize the ingestion engine."""
+        load_tokenizer()  # a missing or wrong punkt_tab stops here, before any connection to Weaviate
+        # Names first: a refused setting stops here, before any connection.
+        chunk_name, entity_name = collection_names(os.environ)
+        print(f"Weaviate collections: chunks={chunk_name} entities={entity_name}")
         # Connect to Weaviate with env var support
         weaviate_url = os.getenv("WEAVIATE_URL")
         weaviate_api_key = os.getenv("WEAVIATE_API_KEY")
@@ -116,10 +539,18 @@ class GillIngestionEngine:
             
         self.ollama_url = ollama_url
         self.ollama_model = ollama_model
+        self.sentences_located = 0  # F45 run totals
+        self.sentences_not_located = 0
             
         # Get collection references
-        self.entities = self.client.collections.get("TheologicalEntity")
-        self.chunks = self.client.collections.get("CommentaryChunk")
+        if CHUNK_ENV in os.environ or ENTITY_ENV in os.environ:
+            try:
+                check_named_collections(self.client, chunk_name, entity_name)
+            except Exception:
+                self.client.close()
+                raise
+        self.entities = self.client.collections.get(entity_name)
+        self.chunks = self.client.collections.get(chunk_name)
         
         # Cache for entity deduplication
         self.entity_cache: Dict[Tuple[str, str], str] = {}  # (name, category) -> UUID
@@ -284,57 +715,66 @@ class GillIngestionEngine:
         4. If ref appears in portion from next_md -> search next_md for definition
         """
         # Find refs like [^1], [^12] but NOT followed by a colon (which would indicate a definition)
-        refs = re.findall(r'\[\^(\d+)\](?!:)', text)
-        footnotes = []
-        unique_refs = sorted(list(set(refs)), key=lambda x: int(x))
-        
+        # Note numbers restart on each page, so one note is kept per (page, number).
         # Determine page boundary in the merged text
         # We search `text` against both pages to determine affinity
         current_boundary = len(current_md)
         merged_context = current_md + "\n" + next_md
-        
-        for ref in unique_refs:
-            ref_pattern = re.compile(rf'\[\^{ref}\](?!:)')
-            
-            # Find where this ref appears in the sliced text
-            # Then map that to the merged context to determine page affinity
-            ref_match_in_text = ref_pattern.search(text)
-            if not ref_match_in_text:
+
+        # Find this reference's position in the merged context
+        # Use fuzzy matching since text was sliced from merged context
+        ref_pos_in_merged = merged_context.find(text[:50])  # Use start of text as anchor
+        if ref_pos_in_merged == -1:
+            ref_pos_in_merged = 0
+
+        seen = set()
+        current_refs = []
+        next_refs = []
+        for ref_match in re.finditer(r'\[\^(\d+)\](?!:)', text):
+            ref = ref_match.group(1)
+            on_next = (ref_pos_in_merged + ref_match.start()) >= current_boundary
+            if (on_next, ref) in seen:
                 continue
-                
-            # Find this reference's position in the merged context
-            # Use fuzzy matching since text was sliced from merged context
-            ref_pos_in_merged = merged_context.find(text[:50])  # Use start of text as anchor
-            if ref_pos_in_merged == -1:
-                ref_pos_in_merged = 0
-            
-            actual_ref_pos = ref_pos_in_merged + ref_match_in_text.start()
-            
-            # Determine which page to search for definition
-            if actual_ref_pos < current_boundary:
-                # Reference is on current page, search current_md for definition
-                search_context = current_md
-                logging.debug(f"Footnote [{ref}] on current page")
-            else:
-                # Reference is on next page, search next_md for definition
-                search_context = next_md if next_md else current_md
-                logging.debug(f"Footnote [{ref}] on next page")
-            
-            # Search for definition [^ref]: ... at start of line
-            def_pattern = re.compile(rf"^\[\^{ref}\]:\s*(.*)", re.MULTILINE)
-            match = def_pattern.search(search_context)
-            if match:
-                defn = match.group(1).strip()
-                footnotes.append(f"[{ref}] {defn}")
-            else:
-                # Fallback: try the other page if not found
-                fallback_context = next_md if search_context == current_md else current_md
-                match = def_pattern.search(fallback_context)
-                if match:
-                    defn = match.group(1).strip()
+            seen.add((on_next, ref))
+            (next_refs if on_next else current_refs).append(ref)
+
+        blocks_cache: Dict[str, List[Tuple[str, str, List[str]]]] = {}
+
+        def find_definition(page_md: str, ref: str) -> Optional[str]:
+            if page_md not in blocks_cache:
+                blocks_cache[page_md] = page_footnote_blocks(page_md)
+            for num, defn, _cont in blocks_cache[page_md]:
+                if num == ref:
+                    return defn
+            return None
+
+        footnotes = []
+        for on_next, refs in ((False, current_refs), (True, next_refs)):
+            for ref in sorted(refs, key=lambda x: int(x)):
+                if on_next:
+                    # Reference is on next page, search next_md for definition
+                    search_context = next_md if next_md else current_md
+                else:
+                    # Reference is on current page, search current_md for definition
+                    search_context = current_md
+                defn = find_definition(search_context, ref)
+                if defn is None:
+                    # Numbers restart on each page: fall back to the other page's
+                    # note of this number only when the text has no reference of
+                    # that number on the other page itself.
+                    other_refs = current_refs if on_next else next_refs
+                    if ref in other_refs:
+                        logging.warning(
+                            f"Footnote [{ref}] has no definition on the "
+                            f"{'next' if on_next else 'current'} page; no fallback")
+                    else:
+                        fallback_context = next_md if search_context == current_md else current_md
+                        defn = find_definition(fallback_context, ref)
+                        if defn is not None:
+                            logging.debug(f"Footnote [{ref}] found in fallback context")
+                if defn:
                     footnotes.append(f"[{ref}] {defn}")
-                    logging.debug(f"Footnote [{ref}] found in fallback context")
-        
+
         return footnotes
 
     def process_sentences(self, verse_ref: str, full_text: str) -> Tuple[List[Dict[str, Any]], str]:
@@ -345,30 +785,13 @@ class GillIngestionEngine:
         # 1. Detect and Strip Lemma (Header Phrase ending in ']')
         # Regex: Start of string, non-greedy match until first ']', followed by optional whitespace
         # Example: "[Mat 5:1] And he said... ] Then he..." -> Lemma: "And he said... ]", Text: "Then he..."
-        match = re.match(r'^(.*?\])\s*', full_text)
-        if "]" in full_text and match:
-             lemma_text = match.group(1) # Capture the lemma
-             full_text = full_text[match.end():] # Slice after the match
+        if "]" in full_text:
+            lemma_text, full_text = split_lemma(full_text)
         
         # Configure Tokenizer with Custom Abbreviations
         # We load the default English tokenizer
-        try:
-            tokenizer = nltk.data.load('tokenizers/punkt/english.pickle')
-            # Add common biblical & theological abbreviations
-            abbrevs = {
-                'gen', 'exod', 'lev', 'num', 'deut', 'josh', 'judg', 'ruth', 'sam', 'kgs', 'chron', 'ezra', 'neh', 'esth', 'job', 'ps', 'prov', 'eccl', 'cant', 'isa', 'jer', 'lam', 'ezek', 'dan', 'hos', 'joel', 'amos', 'obad', 'jon', 'mic', 'nah', 'hab', 'zeph', 'hag', 'zech', 'mal',
-                'matt', 'rom', 'cor', 'gal', 'eph', 'phil', 'col', 'thess', 'tim', 'titus', 'phlm', 'heb', 'jas', 'pet', 'john', 'jude', 'rev',
-                'ver', 'vol', 'chap', 'sect', 'bk', 'lib', 'cap', 'ibid', 'id', 'vid', 'viz', 'sc', 'eq', 'cf', 'vs', 'mss', 'obj',
-                # Roman Numerals (Common in Gill for Chapters)
-                'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii', 'xviii', 'xix', 'xx',
-                'xxi', 'xxii', 'xxiii', 'xxiv', 'xxv', 'xxvi', 'xxvii', 'xxviii', 'xxix', 'xxx', 'xxxi', 'xxxii', 'xxxiii', 'xxxiv', 'xxxv', 
-                'xxxvi', 'xxxvii', 'xxxviii', 'xxxix', 'xl', 'xli', 'xlii', 'xliii', 'xliv', 'xlv', 'xlvi', 'xlvii', 'xlviii', 'xlix', 'l'
-            }
-            tokenizer._params.abbrev_types.update(abbrevs)
-            raw_sentences = tokenizer.tokenize(full_text)
-        except Exception as e:
-            logging.warning(f"Failed to configure custom tokenizer: {e}. Falling back to default.")
-            raw_sentences = nltk.sent_tokenize(full_text)
+        abbrevs = ABBREVIATIONS
+        raw_sentences = split_sentences(full_text)
 
         # Heuristic Post-Processing: Merge sentences starting with lowercase
         merged_sentences = []
@@ -721,27 +1144,32 @@ class GillIngestionEngine:
                 with open(cache_file, 'r', encoding='utf-8') as f:
                     page_entity_cache = json.load(f)
                 logging.info(f"Loaded entity cache for {page_name}")
+                legacy_keys = sum(1 for k in page_entity_cache if "|sha256:" not in k)
+                logging.info(f"Entity cache for {page_name}: {legacy_keys} legacy key(s) without a text hash present; they are not used.")
             except Exception as e:
                 logging.warning(f"Failed to load cache {cache_file}: {e}")
 
-        verse_entity_map = {}
+        recycle_map = {}
+        recycle_hits = 0
+        recycle_skipped_changed = 0
         if recycle_entities:
              logging.info("♻️ Recycling Entities: Fetching existing links...")
              try:
                 existing = self.chunks.query.fetch_objects(
-                    filters=(wvc.query.Filter.by_property("page_number").equal(page_num) & 
+                    filters=(wvc.query.Filter.by_property("page_number").equal(page_num) &
                             wvc.query.Filter.by_property("volume").equal(volume)),
                     limit=1000, # Max per page
-                    return_properties=["verse_ref"],
+                    return_properties=["verse_ref", "content"],
                     return_references=[wvc.query.QueryReference(link_on="mentions_entity")]
                 )
                 for obj in existing.objects:
                     ref = obj.properties.get("verse_ref")
+                    stored_content = obj.properties.get("content")
                     if obj.references.get("mentions_entity"):
-                         # Just need UUIDs
+                         # Just need UUIDs, keyed by (verse_ref, stored text)
                          uuids = [str(o.uuid) for o in obj.references["mentions_entity"].objects]
-                         verse_entity_map[ref] = uuids
-                logging.info(f"♻️ Found existing entities for {len(verse_entity_map)} verses.")
+                         recycle_map[(ref, stored_content)] = uuids
+                logging.info(f"♻️ Found existing entities for {len(recycle_map)} chunks.")
              except Exception as e:
                  logging.warning(f"Failed to fetch existing entities: {e}")
 
@@ -816,37 +1244,32 @@ class GillIngestionEngine:
                 
             # Determine Stop Phrase & Check Next Page for Spanning Boxes
             stop_phrase = None
-            next_page_boxes = None
-            
+            continuation_pages = []
+            context_text = full_context_text
+            page_texts = [current_md, next_md]
+            plan_last_n = 0
+
             if i + 1 < len(alignments):
                 stop_phrase = alignments[i+1].get("start_phrase")
             elif next_alignments:
-                # Check next page for continuation of THIS verse
-                for next_align in next_alignments:
-                    if next_align.get("verse_ref") == verse_ref:
-                         # Found continuation!
-                         nb = next_align.get("boxes") or next_align.get("highlight_box")
-                         if nb:
-                             if isinstance(nb, list) and len(nb) > 0 and isinstance(nb[0], list):
-                                  # Already list of lists?
-                                  next_page_boxes = nb
-                             elif isinstance(nb, dict):
-                                  next_page_boxes = [nb]
-                             elif isinstance(nb, list):
-                                  next_page_boxes = nb
-                         
-                         # CRITICAL FIX: Update end_fallback to the end of the NEXT page's chunk
-                         # This allows the slicer to capture the full text if "stop_phrase" (next verse) isn't found
-                         if next_align.get("end_phrase"):
-                             end_fallback = next_align.get("end_phrase")
-                             logging.info(f"  extended end_fallback for {verse_ref} to next page")
-                    
-                    if next_align.get("verse_ref") != verse_ref and not stop_phrase:
-                        # This is the start of the Next verse, so our stop phrase is its start
-                        stop_phrase = next_align.get("start_phrase")
-                        # Don't break immediately if we are looking for continuation, 
-                        # but typically continuation comes before next verse.
-                        
+                # F27: follow the verse over as many pages as it runs
+                plan = plan_continuation(
+                    verse_ref,
+                    lambda n: next_alignments if n == 1 else self.load_alignment_json(
+                        f"page{page_num + n}_image{file_volume}", alignment_dir),
+                    page_num=page_num)
+                continuation_pages = plan["pages"]
+                plan_last_n = plan["last_n"]
+                if not stop_phrase and plan["stop_phrase"]:
+                    stop_phrase = plan["stop_phrase"]
+                if plan["end_fallback"] is not None:
+                    end_fallback = plan["end_fallback"]
+                for cont_number in continuation_page_numbers(page_num, plan["last_n"]):
+                    page_texts.append(self.load_adjacent_markdown(
+                        f"page{cont_number}_image{file_volume}", qwen_dir)[1])
+                if plan["last_n"] >= 2:
+                    context_text = "\n".join(page_texts)
+
             # Construct Composite Scan Data
             # Format: [ { "vol": 1, "page": 100, "boxes": [...] }, ... ]
             
@@ -863,22 +1286,18 @@ class GillIngestionEngine:
                  })
             
             # Next Page (if spanning)
-            if next_page_boxes:
-                 # CRITICAL FIX: Use the 'volume' variable which respects the override!
-                 # Do NOT re-parse from filename as it might default to Vol 1 (legacy heuristic).
-                 final_scan_data.append({
-                     "vol": volume,
-                     "page": page_num + 1,
-                     "boxes": next_page_boxes
-                 })
-                 logging.info(f"Merged spanning boxes for {verse_ref} (Page {page_num} -> {page_num+1})")
+            # CRITICAL FIX: Use the 'volume' variable which respects the override!
+            # Do NOT re-parse from filename as it might default to Vol 1 (legacy heuristic).
+            for entry in continuation_scan_entries(volume, page_num, continuation_pages):
+                 final_scan_data.append(entry)
+                 logging.info(f"Merged spanning boxes for {verse_ref} (Page {page_num} -> {entry['page']})")
 
             # Update scan_data variable for insertion
             # If we have structured data, use it. If effectively empty, None.
             scan_data_to_store = final_scan_data if final_scan_data else None
             
             # Slice Text
-            commentary_text = self.slice_verse_text(full_context_text, start_phrase, stop_phrase, end_fallback)
+            commentary_text = self.slice_verse_text(context_text, start_phrase, stop_phrase, end_fallback)
             
             if not commentary_text:
                 logging.warning(f"Could not extract text for {verse_ref}")
@@ -886,11 +1305,17 @@ class GillIngestionEngine:
             
             # Extract Footnotes
             # Pass current_md and next_md separately so we can match refs to correct page definitions
-            footnotes = self.extract_footnotes(commentary_text, current_md, next_md)
-            
+            raw_commentary_text = commentary_text  # F45: before clean_text, as split_text_by_pages cuts it
+            text_segments = split_text_by_pages(raw_commentary_text, page_texts)  # both branches use it
+            if plan_last_n <= 1:
+                footnotes = self.extract_footnotes(commentary_text, current_md, next_md)
+            else:
+                # F27: footnote numbers restart on each page, so a mark is looked up on its own page only
+                footnotes = footnotes_across_pages(self.extract_footnotes, text_segments, page_texts)
+
             # Clean text (remove footnotes and next-verse headers)
-            commentary_text = self.clean_text(commentary_text)
-            
+            commentary_text = self.clean_text(commentary_text, pages=(current_md, next_md))
+
             # Blob Strategy: Append footnotes to the content so they are vector-searchable, 
             # while keeping the 'footnotes' array separate for UI display.
             vector_content = commentary_text
@@ -899,6 +1324,15 @@ class GillIngestionEngine:
             
             # Process sentences
             sentence_data, lemma = self.process_sentences(verse_ref, commentary_text)
+            # F45: the file page each sentence is printed on. page_texts[k] is the page k
+            # after page_num: [current_md, next_md] + continuation_page_numbers(page_num, last_n).
+            if split_is_sure(raw_commentary_text, page_texts):
+                page_ks = sentence_pages(raw_commentary_text, text_segments, sentence_data)
+            else:
+                page_ks = [None] * len(sentence_data)
+            located, not_located = stamp_sentence_pages(sentence_data, page_ks, page_num, len(page_texts))
+            self.sentences_located += located
+            self.sentences_not_located += not_located
             
             # Meta extraction
             # Meta extraction
@@ -938,13 +1372,21 @@ class GillIngestionEngine:
             entity_uuids = []
             serialized_ents = []
             
-            if recycle_entities and verse_ref in verse_entity_map:
-                entity_uuids = verse_entity_map[verse_ref]
+            recycled_uuids = None
+            if recycle_entities:
+                recycled_uuids = recycled_entity_uuids(recycle_map, verse_ref, vector_content)
+                if recycled_uuids is None:
+                    recycle_skipped_changed += 1
+                else:
+                    recycle_hits += 1
+
+            if recycled_uuids is not None:
+                entity_uuids = recycled_uuids
             else:
-                # Check Cache
-                if verse_ref in page_entity_cache:
+                # Check Cache (keyed by verse_ref AND a hash of the text)
+                raw_ents = cached_entities(page_entity_cache, verse_ref, commentary_text)
+                if raw_ents is not None:
                     logging.info(f"🟢 Cache HIT for {verse_ref}")
-                    raw_ents = page_entity_cache[verse_ref]
                     for ent_dict in raw_ents:
                         uuid = self.get_or_create_entity(
                             ent_dict.get("name"), 
@@ -1008,7 +1450,7 @@ class GillIngestionEngine:
                     # Trim buffer to last 10 explicit entities
                     recent_entities = recent_entities[-10:]
                     
-                    page_entity_cache[verse_ref] = serialized_ents
+                    page_entity_cache[entity_cache_key(verse_ref, commentary_text)] = serialized_ents
                     cache_dirty = True
             
             # Ingest with retry logic
@@ -1028,6 +1470,7 @@ class GillIngestionEngine:
                             "chapter": int(self.parse_verse_ref(verse_ref)[1].split(':')[0]) if self.parse_verse_ref(verse_ref)[1] else 0,
                             "volume": volume,
                             "page_number": page_num,
+                            "position_on_page": i, # 0-based position in the page's alignment list (reading order)
                             "lemma": lemma, # Store the extracted lemma for UI display
                             "scan_json": json.dumps(scan_data_to_store) if scan_data_to_store else None,
                             "sentence_data": json.dumps(sentence_data), # Serialized JSON blob
@@ -1036,7 +1479,7 @@ class GillIngestionEngine:
                             "needs_boundary_resolution": needs_resolution if 'needs_resolution' in locals() else False,
                             "entities": [ent['name'] for ent in serialized_ents if ent['name'] != "UNRESOLVED_PRONOUN"]
                         },
-                        "uuid": weaviate.util.generate_uuid5({"verse_ref": verse_ref}) # Explicit UUID ensures idempotent retries
+                        "uuid": weaviate.util.generate_uuid5(chunk_uuid_key(verse_ref, volume, page_num, i)) # Explicit UUID ensures idempotent retries
                     }
                     if entity_uuids:
                         insert_kwargs["references"] = {"mentions_entity": entity_uuids}
@@ -1049,6 +1492,7 @@ class GillIngestionEngine:
                     except weaviate.exceptions.UnexpectedStatusCodeError as e:
                         if e.status_code == 422:
                             # If 422 (already exists), update/replace it instead
+                            logging.warning(f"A chunk with this identity already existed and was replaced: verse_ref={verse_ref} volume={volume} page={page_num}")
                             self.chunks.data.replace(**insert_kwargs)
                             logging.debug(f"🔄 Updated {verse_ref}")
                         else:
@@ -1067,6 +1511,9 @@ class GillIngestionEngine:
                         logging.warning(f"Weaviate busy/timeout inserting {verse_ref}. Retrying in {delay}s... (Attempt {attempt+1}/{MAX_RETRIES}) (Error: {e})")
                         time.sleep(delay)
         
+        if recycle_entities:
+            logging.info(f"♻️ {page_name}: recycled {recycle_hits} chunk(s); not recycled (no stored chunk with entity links and this exact text: new verse, no links, or changed text): {recycle_skipped_changed}")
+
         if cache_dirty and cache_file:
              try:
                  with open(cache_file, 'w', encoding='utf-8') as f:
@@ -1117,15 +1564,19 @@ class GillIngestionEngine:
                 logging.error(f"Error processing {page_name}: {e}")
                 
         logging.info(f"✅ Ingestion complete: {processed_pages} pages, {total_chunks} chunks")
+        logging.info(f"F45 sentence pages: {self.sentences_located} located, {self.sentences_not_located} not located")
         return total_chunks
 
-    def clean_text(self, text: str) -> str:
+    def clean_text(self, text: str, pages: Tuple[str, ...] = ()) -> str:
         """
         Clean the commentary text:
-        1. Remove footnote definitions (e.g. [^1]: ...)
+        1. Remove footnote definitions (e.g. [^1]: ...) and, when `pages` are
+           given, their continuation lines
         2. Remove trailing 'Ver. N.' or 'Verse N.' headers that belong to the next section.
         """
         # 1. Remove footnote definitions
+        if pages:
+            text = strip_footnote_continuations(text, pages)
         cleaned = re.sub(r'^\s*\[\^\d+\]:.*$', '', text, flags=re.MULTILINE)
         
         # 2. Collapse excessive newlines (often left by footnote removal)
@@ -1153,6 +1604,10 @@ class GillIngestionEngine:
         # Using [^\.?!;:"\]] to match any char that is NOT a sentence ender. 
         # But we need to capture it to put it back.
         
+        cleaned, hyphen_places = close_line_end_hyphens(cleaned)
+        for place in hyphen_places:
+            logging.warning("HELD line-end hyphen closed up keeping the hyphen: %s", place)
+
         cleaned = re.sub(
             r'([^\.\?!;:"\]\)\s])\s*\n+\s*([a-zA-Z0-9])', 
             r'\1 \2', 
@@ -1266,7 +1721,7 @@ if __name__ == "__main__":
     parser.add_argument("--page", help="Process only a specific page")
     parser.add_argument("--visualize", action="store_true", help="Generate PDF graph of current data")
     parser.add_argument("--volume", type=int, help="Override volume number")
-    parser.add_argument("--recycle-entities", action="store_true", help="Reuse existing entities from DB (skips LLM)")
+    parser.add_argument("--recycle-entities", action="store_true", help="Reuse existing entity links from DB (skips LLM) only when the stored chunk's text is unchanged")
     parser.add_argument("--limit", type=int, help="Limit number of pages to process (for testing)")
     parser.add_argument("--entity-cache-dir", default=str(DEFAULT_ENTITY_DIR), help="Directory to cache entity extraction results")
     parser.add_argument("--ollama-url", default="http://localhost:11434/api/embeddings", help="Ollama embeddings API URL")

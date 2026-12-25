@@ -1,6 +1,7 @@
 
 import dspy
 import re
+import unicodedata
 from typing import List, Dict, Optional, Tuple
 
 # Define Signature
@@ -22,6 +23,20 @@ try:
     from . import structured_answer
 except ImportError:
     import structured_answer  # type: ignore
+
+# Ruling 20261220r: every model call in the answer stage ends by the search's
+# deadline, so none is left running after the page has given up.
+try:
+    from . import answer_deadline
+except ImportError:
+    import answer_deadline  # type: ignore
+
+# Scripture sentences in the context are marked by matching the KJV text of their
+# own verse, not by position (ruling 20261221h item 2; backend/scripture_marks.py).
+try:
+    from . import scripture_marks
+except ImportError:
+    import scripture_marks  # type: ignore
 
 
 # ---------------------------------------------------------------------------
@@ -75,9 +90,53 @@ except ImportError:
 # quotation in the MIDDLE of the span. There the capture stops at the inner mark
 # and the pair still forms on the tail fragment, so the citation is not lost --
 # the quote is just shorter than the model wrote it.
+#
+# F22: the citation may also be a comma-separated GROUP of labels, each with an optional
+# range suffix ("[A_S01, B_S02]", "[A_S01-S03]"), the shapes the page and evals/run_eval.py
+# already read as citations. group(2) is then the text between the brackets; read it with
+# expand_cite_labels(). For one plain label it is that label, as before.
+#
+# The prefix is mixed case ("[NUMBERS_10_End_S01]" is a stored chapter-end spelling); "_S" is upper case.
+# Optional white space just inside the brackets is allowed ("[ A_S01 ]") and is not part of group(2).
+_CITE_LABEL = r'[A-Za-z0-9_]+_S\d+(?:-S?\d+)?'
 QUOTE_WITH_CITE_RE = re.compile(
-    r'["“”]([^"“”]+)["“”]+[^"“”\n\[\]]{0,80}\[([A-Z0-9_]+_S\d+)\]'
+    r'["“”]([^"“”]+)["“”]+[^"“”\n\[\]]{0,80}\[\s*(' + _CITE_LABEL + r'(?:\s*,\s*' + _CITE_LABEL + r')*)\s*\]'
 )
+
+# One range may name at most this many labels; a larger one is read as unreadable.
+MAX_CITE_RANGE = 50
+# At most 9 digits per number, so int() below cannot meet a huge number; more digits do not match (unreadable).
+_CITE_LABEL_PARSE_RE = re.compile(r'^([A-Za-z0-9_]+)_S(\d{1,9})(?:-S?(\d{1,9}))?$')
+
+
+def expand_cite_labels(content: str) -> Optional[List[str]]:
+    """The labels named between one pair of brackets, ranges expanded; None if unreadable.
+
+    "A_S01" -> ["A_S01"]; "A_S01, B_S02" -> ["A_S01", "B_S02"]; "A_S02-S04" (or "A_S02-04") ->
+    ["A_S02", "A_S03", "A_S04"] (same book prefix, ascending, as evals/run_eval.py _expand_range,
+    at least two digits). A reversed range, one of more than MAX_CITE_RANGE labels, a number of more
+    than 9 digits, a malformed label, or an empty part gives None; it never raises. The prefix may be
+    mixed case ("NUMBERS_10_End_S01" is a label, checked by exact spelling like any other). A plain
+    label comes back exactly as written.
+    """
+    labels: List[str] = []
+    for part in (content or "").split(","):
+        m = _CITE_LABEL_PARSE_RE.match(part.strip())
+        if not m:
+            return None
+        prefix, first, last = m.group(1), m.group(2), m.group(3)
+        if last is None:
+            labels.append(f"{prefix}_S{first}")
+            continue
+        try:
+            lo, hi = int(first), int(last)
+        except ValueError:
+            return None
+        if hi < lo or hi - lo + 1 > MAX_CITE_RANGE:
+            return None
+        width = max(2, len(first))
+        labels.extend(f"{prefix}_S{i:0{width}d}" for i in range(lo, hi + 1))
+    return labels
 
 # Tokens we strip during normalization.
 _ITALICS_RE = re.compile(r"\*([^*]+)\*")
@@ -88,6 +147,31 @@ _WHITESPACE_RE = re.compile(r"\s+")
 # that "scape-goat" and "scapegoat" normalize the same way, and ":" vs ";" vs ","
 # stop being a verification failure.
 _NON_WORD_RE = re.compile(r"[^\w\s]", re.UNICODE)
+
+
+def _punctuation_to_space(text: str) -> str:
+    """Replace what _NON_WORD_RE matches with a space, except a combining mark attached to a letter.
+
+    F11: _NON_WORD_RE alone turns combining marks (Unicode category M: Hebrew points and cantillation, Greek
+    accents in decomposed text) into spaces, so a quote whose points differ from Gill's verified with no repair.
+    A mark is kept when the character before it was a kept letter, digit or mark. A mark after a space or
+    punctuation is dropped like punctuation. Every other character is treated exactly as _NON_WORD_RE treats it.
+    """
+    out = []
+    attached = False
+    for ch in text:
+        if ch.isalnum() or ch == "_":
+            out.append(ch)
+            attached = True
+        elif ch.isspace():
+            out.append(ch)
+            attached = False
+        elif unicodedata.category(ch).startswith("M"):
+            out.append(ch if attached else " ")
+        else:
+            out.append(" ")
+            attached = False
+    return "".join(out)
 
 
 def _normalize_for_quote_match(text: str) -> str:
@@ -107,6 +191,9 @@ def _normalize_for_quote_match(text: str) -> str:
       collapses `:`/`;`/`,`, `scape-goat`/`scapegoat`, and any KJV vs Gill
       punctuation variations. The model regularly switches between these
       without changing the words; word content is what we verify.
+    - Keep combining marks attached to a letter (F11): Hebrew points and
+      Greek accents are part of the word. Both sides are compared in NFD, so
+      a precomposed and a decomposed spelling of the same text still match.
     - Collapse whitespace runs to a single space and strip leading/trailing
       whitespace.
     """
@@ -117,13 +204,30 @@ def _normalize_for_quote_match(text: str) -> str:
     s = s.replace("_", " ")
     s = _FOOTNOTE_REF_RE.sub("", s)
     s = s.lower()
-    s = _NON_WORD_RE.sub(" ", s)
+    s = unicodedata.normalize("NFD", s)
+    s = _punctuation_to_space(s)
     s = _WHITESPACE_RE.sub(" ", s).strip()
     return s
 
 
-def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, str]]:
-    """Build {sentence_id_in_brackets: {"gill": ..., "kjv": ...}} from chunks.
+def _write_back_labels(answer: str, rewrites: Dict[str, str]) -> str:
+    """Replace each label in `rewrites` by its target spelling, as a whole label.
+
+    `rewrites` maps one label to another, both in brackets, e.g.
+    "[NUMBERS_10_End_S01]" -> "[NUMBERS_10_END_S01]". The bare label is replaced
+    wherever it stands as a whole label, alone in brackets or inside a group such
+    as "[A_S01, NUMBERS_10_END_S01]"; a longer label that merely contains it is
+    left alone. The match is case-sensitive. Nothing else in the text changes.
+    """
+    for cited, stored in rewrites.items():
+        bare_cited, bare_stored = cited.strip().strip("[]"), stored.strip().strip("[]")
+        answer = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(bare_cited) + r"(?![A-Za-z0-9_])",
+                        lambda _m: bare_stored, answer)
+    return answer
+
+
+def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, object]]:
+    """Build {sentence_id_in_brackets: {"gill": ..., "kjv": ..., "scripture": bool}}.
 
     Sources are kept separate so verification can track quote provenance:
 
@@ -143,8 +247,14 @@ def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, str]
     Why the chunk's full Gill text (not just one sentence):
     The model legitimately stitches quotes across consecutive sentences of
     the same chunk, so per-sentence verification produces false positives.
+
+    Scripture sentences (scripture_marks.is_scripture: the sentence is the
+    verse's own words, decided by content) are Gill's lemma, not Gill's
+    commentary. Their text goes to the "kjv" side, so quoting them verifies
+    as verbatim but never counts as quoting Gill, whichever SID it is
+    attached to. "scripture" is True on the SID of each such sentence.
     """
-    out: Dict[str, Dict[str, str]] = {}
+    out: Dict[str, Dict[str, object]] = {}
     for chunk in context_chunks:
         verse_ref = chunk.get("verse_ref", "")
         kjv = ""
@@ -156,28 +266,43 @@ def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, str]
             pass
 
         gill_parts: List[str] = []
+        scripture_parts: List[str] = []
         sentence_ids: List[str] = []
+        marked_sids: set = set()
         for sent in (chunk.get("sentence_data") or []):
             sid = sent.get("sentence_id")
             text = sent.get("text") or ""
+            marked = bool(text) and scripture_marks.is_scripture(text, kjv)
             if sid:
                 sentence_ids.append(f"[{sid}]")
+                if marked:
+                    marked_sids.add(f"[{sid}]")
             if text:
-                gill_parts.append(text)
+                (scripture_parts if marked else gill_parts).append(text)
         # Fallback to the chunk's combined `content` if sentence_data is missing.
         if not sentence_ids and chunk.get("content"):
             gill_parts.append(chunk["content"])
         gill = " ".join(gill_parts)
+        kjv_side = " \n ".join([kjv] + scripture_parts).strip() if scripture_parts else kjv
 
         for sid_bracketed in sentence_ids:
-            out[sid_bracketed] = {"gill": gill, "kjv": kjv}
+            out[sid_bracketed] = {
+                "gill": gill,
+                "kjv": kjv_side,
+                "scripture": sid_bracketed in marked_sids,
+            }
     return out
 
 
 # Permissive sid extractor used post-verification to find all Gill citations
 # in the answer text — including those NOT attached to a quote — so we can
 # enforce "every cited SID has at least one Gill quote attached."
-_ANY_CITE_RE = re.compile(r'\[([A-Z0-9_]+_S\d+)\]')
+#
+# F22: this is the shape the page treats as a citation (frontend answerFootnotes.ts CITATION_PART): any
+# bracket of letters, digits, "_", ",", " " and "-". group(1) is the text between the brackets; only
+# those containing "_S<digit>" are citations here (_CITE_SIGN_RE), and expand_cite_labels() reads them.
+_ANY_CITE_RE = re.compile(r'\[([A-Za-z0-9_, -]+)\]')
+_CITE_SIGN_RE = re.compile(r'_S\d')
 
 
 _ELLIPSIS_RE = re.compile(r"\.{3,}|…")
@@ -245,9 +370,13 @@ def _try_repair_quote_llm(quote_raw: str, source_text: str) -> Optional[str]:
     or None.
     """
     try:
-        # Local import to avoid circular import at module load.
-        from baml_client.sync_client import b
-        result = b.RepairQuote(model_quote=quote_raw, source_text=source_text)
+        # Local import to avoid circular import at module load. The async
+        # client, so the call can be cancelled at the search's deadline; an
+        # AnswerDeadlineExceeded lands in the except below like any failure.
+        from baml_client.async_client import b
+        result = answer_deadline.run_bounded(
+            lambda: b.RepairQuote(model_quote=quote_raw, source_text=source_text),
+            "RepairQuote (LocalRouter)")
         repaired = result.repaired_quote
         if not repaired:
             return None
@@ -262,7 +391,8 @@ def _try_repair_quote_llm(quote_raw: str, source_text: str) -> Optional[str]:
 
 
 def _repair_quotes_in_answer(
-    answer: str, chunks_by_sid: Dict[str, Dict[str, str]]
+    answer: str, chunks_by_sid: Dict[str, Dict[str, str]],
+    scripture_quote_sids: "frozenset[str]" = frozenset(),
 ) -> Tuple[str, List[dict], List[dict]]:
     """Hybrid quote repair + provenance-aware verification.
 
@@ -280,75 +410,123 @@ def _repair_quotes_in_answer(
     Gill SID must have at least one Gill-side quote attached. If not, emit
     a no_gill_quote_for_citation failure — Gill was summarized, not quoted.
 
+    A cited SID marked Scripture (sources["scripture"]) is the verse, not a
+    Gill citation: it carries no Gill-quote obligation, as a scripture_quote
+    in the structured renderer never enters the citation list. But an answer
+    whose every cited SID is Scripture has quoted no Gill at all, and emits
+    scripture_only_answer.
+
+    `scripture_quote_sids` (structured path only) are the SIDs the renderer
+    printed beside a typed scripture_quote phrase. Such a phrase never claims
+    a Gill citation, so its SID carries no Gill-quote obligation, provided
+    every quote attached to it verified verbatim with no repair; a repaired or
+    failed quote earns no exemption. Default empty: other callers unchanged.
+
     Returns (repaired_answer, repairs, failures).
     """
     repairs: List[dict] = []
     failures: List[dict] = []
     sids_with_gill_quote: set[str] = set()
+    sids_with_quote: set[str] = set()
+    sids_quote_tainted: set[str] = set()  # a quote on it was repaired or failed
+
+    unreadable_seen: set[str] = set()
+
+    def _note_unreadable(content: str, quote: str = "") -> None:
+        # F22 fail-safe: a bracket the page shows as a citation that this code cannot fully read
+        # (reversed or oversized range, huge number, malformed) must not pass as verified. Once per bracket text.
+        if content in unreadable_seen:
+            return
+        unreadable_seen.add(content)
+        failures.append({
+            "quote": quote[:120],
+            "sentence_id": content.strip(),
+            "reason": "unreadable_citation",
+        })
 
     def _replace(match: "re.Match[str]") -> str:
         quote_raw = match.group(1)
-        sid = f"[{match.group(2)}]"
-        sources = chunks_by_sid.get(sid)
-        if sources is None:
+        # F22: the citation may be a group or a range. A quote is checked against every label it
+        # cites, in order; one label behaves exactly as before.
+        labels = expand_cite_labels(match.group(2))
+        if labels is None:
+            _note_unreadable(match.group(2), quote_raw)
+            return match.group(0)
+        in_context: List[str] = []
+        for sid in dict.fromkeys(f"[{label}]" for label in labels):
+            sids_with_quote.add(sid)
+            if chunks_by_sid.get(sid) is None:
+                failures.append({
+                    "quote": quote_raw[:120],
+                    "sentence_id": sid,
+                    "reason": "cited_sid_not_in_context",
+                })
+            else:
+                in_context.append(sid)
+        if not in_context:
+            return match.group(0)
+
+        # 1) Direct Gill match in the Gill text of any label — satisfies the group's obligation
+        # (the quote is attached to every label of the group), leave text alone.
+        for sid in in_context:
+            if _quote_in_source(quote_raw, _normalize_for_quote_match(chunks_by_sid[sid].get("gill", ""))):
+                sids_with_gill_quote.update(in_context)
+                return match.group(0)
+
+        # 2) Direct KJV match — valid quote, doesn't satisfy Gill obligation.
+        for sid in in_context:
+            kjv_norm = _normalize_for_quote_match(chunks_by_sid[sid].get("kjv", ""))
+            if kjv_norm and _quote_in_source(quote_raw, kjv_norm):
+                return match.group(0)
+
+        # F7: the quote is repaired or fails from here on, so no label it cites earns the scripture_quote waiver.
+        sids_quote_tainted.update(in_context)
+
+        # 3) Repair against the combined source, label by label in order. Track which half the
+        # repaired span actually came from so we know whether to credit it
+        # toward the SID's Gill-quote obligation.
+        tried: set[str] = set()
+        for sid in in_context:
+            gill_src = chunks_by_sid[sid].get("gill", "")
+            kjv_src = chunks_by_sid[sid].get("kjv", "")
+            combined = (gill_src + " \n " + kjv_src).strip()
+            if combined in tried:
+                continue
+            tried.add(combined)
+            repaired = _try_repair_quote_difflib(quote_raw, combined)
+            repair_source = "difflib" if repaired else None
+            if not repaired:
+                repaired = _try_repair_quote_llm(quote_raw, combined)
+                repair_source = "llm" if repaired else None
+
+            if repaired:
+                # Flatten any internal whitespace runs (including newlines from
+                # the source chunk text) to a single space. Without this, splicing
+                # a repaired span containing a "\n" into the answer produces a
+                # stray paragraph break — the frontend splits on "\n" and renders
+                # each segment as its own div with margin-bottom, which displays
+                # as an orphaned period after a blank line.
+                repaired = _WHITESPACE_RE.sub(" ", repaired).strip()
+                # Determine provenance of the repaired span. Substring check
+                # against the gill source is enough — if the model was
+                # paraphrasing a Gill phrase, the repair lands in gill_src; if it
+                # was paraphrasing KJV, it lands in kjv_src.
+                if repaired and repaired in gill_src:
+                    sids_with_gill_quote.update(in_context)
+                repairs.append({
+                    "quote": quote_raw[:120],
+                    "repaired": repaired[:120],
+                    "sentence_id": sid,
+                    "source": repair_source,
+                })
+                return match.group(0).replace(quote_raw, repaired, 1)
+
+        for sid in in_context:
             failures.append({
                 "quote": quote_raw[:120],
                 "sentence_id": sid,
-                "reason": "cited_sid_not_in_context",
+                "reason": "quote_not_verbatim",
             })
-            return match.group(0)
-
-        gill_src = sources.get("gill", "")
-        kjv_src = sources.get("kjv", "")
-        gill_norm = _normalize_for_quote_match(gill_src)
-        kjv_norm = _normalize_for_quote_match(kjv_src)
-
-        # 1) Direct Gill match — satisfies the SID's obligation, leave text alone.
-        if _quote_in_source(quote_raw, gill_norm):
-            sids_with_gill_quote.add(sid)
-            return match.group(0)
-
-        # 2) Direct KJV match — valid quote, doesn't satisfy Gill obligation.
-        if kjv_norm and _quote_in_source(quote_raw, kjv_norm):
-            return match.group(0)
-
-        # 3) Repair against the combined source. Track which half the
-        # repaired span actually came from so we know whether to credit it
-        # toward the SID's Gill-quote obligation.
-        combined = (gill_src + " \n " + kjv_src).strip()
-        repaired = _try_repair_quote_difflib(quote_raw, combined)
-        repair_source = "difflib" if repaired else None
-        if not repaired:
-            repaired = _try_repair_quote_llm(quote_raw, combined)
-            repair_source = "llm" if repaired else None
-
-        if repaired:
-            # Flatten any internal whitespace runs (including newlines from
-            # the source chunk text) to a single space. Without this, splicing
-            # a repaired span containing a "\n" into the answer produces a
-            # stray paragraph break — the frontend splits on "\n" and renders
-            # each segment as its own div with margin-bottom, which displays
-            # as an orphaned period after a blank line.
-            repaired = _WHITESPACE_RE.sub(" ", repaired).strip()
-            # Determine provenance of the repaired span. Substring check
-            # against the gill source is enough — if the model was
-            # paraphrasing a Gill phrase, the repair lands in gill_src; if it
-            # was paraphrasing KJV, it lands in kjv_src.
-            if repaired and repaired in gill_src:
-                sids_with_gill_quote.add(sid)
-            repairs.append({
-                "quote": quote_raw[:120],
-                "repaired": repaired[:120],
-                "sentence_id": sid,
-                "source": repair_source,
-            })
-            return match.group(0).replace(quote_raw, repaired, 1)
-
-        failures.append({
-            "quote": quote_raw[:120],
-            "sentence_id": sid,
-            "reason": "quote_not_verbatim",
-        })
         return match.group(0)
 
     repaired_answer = QUOTE_WITH_CITE_RE.sub(_replace, answer)
@@ -357,7 +535,32 @@ def _repair_quotes_in_answer(
     # Catches the failure mode where the model attaches only KJV quotes — or
     # nothing at all — to a Gill citation, summarizing Gill rather than
     # quoting him.
-    cited_sids = {f"[{m.group(1)}]" for m in _ANY_CITE_RE.finditer(answer or "")}
+    # F22: every label of a group or range counts, and a bracket the page would show as a
+    # citation but this code cannot fully read is a failure (unreadable_citation), not silence.
+    cited_sids: set[str] = set()
+    for m in _ANY_CITE_RE.finditer(answer or ""):
+        if not _CITE_SIGN_RE.search(m.group(1)):
+            continue
+        labels = expand_cite_labels(m.group(1))
+        if labels is None:
+            _note_unreadable(m.group(1))
+            continue
+        cited_sids.update(f"[{label}]" for label in labels)
+    in_context = [s for s in sorted(cited_sids) if s in chunks_by_sid]
+    # Note: the scripture_only_answer test below counts a listed SID as Scripture even
+    # when its quote is tainted (repaired or failed). That can only add a failure
+    # (scripture_only_answer), never remove one: the per-SID loop still judges taint.
+    def _scripture_quote_only(s: str) -> bool:
+        return s in scripture_quote_sids and s not in sids_with_gill_quote
+
+    if in_context and all(
+        chunks_by_sid[s].get("scripture") or _scripture_quote_only(s) for s in in_context
+    ):
+        failures.append({
+            "quote": "",
+            "sentence_id": "",
+            "reason": "scripture_only_answer",
+        })
     for sid in sorted(cited_sids):
         if sid not in chunks_by_sid:
             # 'cited_sid_not_in_context' was already added above if a quote
@@ -365,6 +568,13 @@ def _repair_quotes_in_answer(
             # because the upstream citation validator already rejects them.
             continue
         if sid in sids_with_gill_quote:
+            continue
+        if chunks_by_sid[sid].get("scripture"):
+            # The verse, cited for the reader's navigation: no Gill obligation.
+            continue
+        if (_scripture_quote_only(sid) and sid in sids_with_quote
+                and sid not in sids_quote_tainted):
+            # A verbatim scripture_quote phrase: not a Gill citation (see docstring).
             continue
         failures.append({
             "quote": "",
@@ -995,16 +1205,33 @@ class GillSignature(dspy.Signature):
         desc="A list of Sentence IDs quoted in the answer, exactly matching the text, e.g. ['[GENESIS_46_06_S01]', '[MATTHEW_04_09_S03]']"
     )
 
+# Shown when the answer cites a passage that was not among those found
+# (prod report A4). It was "Verification Failed: Cited sources not found in
+# context. Missing: [LABEL]": the reader saw an internal label and an error.
+# main.py marks the answer unverified from Prediction.verification_failed,
+# never from this text.
+CITATION_CHECK_FAILED = (
+    "This answer is not shown because it could not be checked against Gill's "
+    "text: it cited a passage that was not among those found for your "
+    "question. Please ask again, or ask about a single verse."
+)
+
+
 class GroundedGillBot(dspy.Module):
     def __init__(self):
         super().__init__()
         self.generate_answer = dspy.ChainOfThought(GillSignature)
         
-    def forward(self, question: str, context_chunks: List[dict], available_books: str = "Genesis, Matthew"):
+    def forward(self, question: str, context_chunks: List[dict], available_books: str = "Genesis, Matthew",
+                signed_in: bool = False):
+        # signed_in picks the OpenRouter key of the structured answer (RULING_20261220y
+        # item 2). The default is the anonymous key: a caller that leaves it out
+        # spends the capped key, never the signed-in one.
         # 1. Format Context
         # We need to explicitly include the [Vol, Page] metadata in the text so the model can see it.
         formatted_context = ""
         valid_citations = set()
+        scripture_sids: set = set()
         
         for chunk in context_chunks:
             citation_tag = chunk.get("citation", "Unknown") # e.g. [Vol 1, p. 287]
@@ -1029,7 +1256,12 @@ class GroundedGillBot(dspy.Module):
                     s_id = sent.get("sentence_id", "")
                     # Use FULL ID to ensure global uniqueness across multiple verses
                     text = sent.get("text", "")
-                    formatted_context += f"[{s_id}] {text}\n"
+                    # A sentence that is the verse's own words is marked in its
+                    # line, decided by content (scripture_marks), not position.
+                    marked = scripture_marks.is_scripture(text, scripture_text)
+                    if marked:
+                        scripture_sids.add(f"[{s_id}]")
+                    formatted_context += scripture_marks.context_line(s_id, text, marked) + "\n"
                     valid_citations.add(f"[{s_id}]")
             else:
                  # Fallback to blob
@@ -1063,6 +1295,7 @@ class GroundedGillBot(dspy.Module):
                 context=formatted_context,
                 question=question,
                 available_books=available_books,
+                signed_in=signed_in,
             )
             structured_violations = structured_answer.check_structure(
                 gill_answer, valid_sids=valid_citations
@@ -1075,7 +1308,7 @@ class GroundedGillBot(dspy.Module):
                 for viol in structured_violations:
                     print(f"  {viol}")
             rendered, structured_citations, structured_meta = structured_answer.render(
-                gill_answer, available_books
+                gill_answer, available_books, scripture_sids=scripture_sids
             )
             structured_payload = structured_answer.to_payload(gill_answer)
             if structured_meta.get("zone3_notes"):
@@ -1092,7 +1325,13 @@ class GroundedGillBot(dspy.Module):
                 reasoning=gill_answer.reasoning or "",
             )
         else:
-            pred = self.generate_answer(context=formatted_context, question=question, available_books=available_books)
+            # The OpenRouter call. Run async and cancelled at the search's
+            # deadline (answer_deadline), so it cannot outlive the page.
+            pred = answer_deadline.run_bounded(
+                lambda: self.generate_answer.acall(
+                    context=formatted_context, question=question,
+                    available_books=available_books),
+                "OpenRouter answer (DSPy)")
         
         # 3. Assertions (The Critic)
         # Check 1: Format
@@ -1183,16 +1422,20 @@ class GroundedGillBot(dspy.Module):
                 # resort: it discards the informative content, so it must NOT be
                 # the primary path — the structural guarantee that informative
                 # refusals carry their SIDs is ADR-0009's typed-schema job.)
-                flat_refusal = (
-                    "I regret that the provided extracts from the Doctor's writings "
-                    "do not appear to address this specific inquiry. Could it be that "
-                    f"you are looking for something not in the library ({available_books})?"
-                )
+                flat_refusal = structured_answer.FLAT_REFUSAL_TEMPLATE.format(
+                    available_books=available_books)
                 return dspy.Prediction(answer=flat_refusal, citations=[], raw_answer=pred.answer)
 
             # No uncited verbatim assertion → a legitimate refusal (flat or
             # gap-statement informative). Pass it through verbatim as a Verified
             # Negative, regardless of prose wording.
+            # The one exception is the prompt's own fixed flat-refusal sentence,
+            # which is shown in the reader's wording (structured_answer).
+            if structured_answer.PROMPT_FLAT_REFUSAL_MARK in pred.answer:
+                return dspy.Prediction(
+                    answer=structured_answer.FLAT_REFUSAL_TEMPLATE.format(
+                        available_books=available_books),
+                    citations=[], raw_answer=pred.answer)
             return dspy.Prediction(answer=pred.answer, citations=[], raw_answer=pred.answer)
 
         # ---------------------------------------------------------
@@ -1233,24 +1476,81 @@ class GroundedGillBot(dspy.Module):
         # Pre-compute valid normalized set
         valid_norm = {normalize_id_for_cmp(v) for v in valid_citations}
         
+        # 3. Case. Chapter-end labels are stored in mixed case: align_verses names a
+        # chapter's tail "<BOOK> <c> End", so ingest stores NUMBERS_10_End_S01. The
+        # structured renderer upper-cases every label (_norm_sid) and the model may
+        # too, so the two rules above can never find it (ruling 20261221h). A label
+        # that fails them but matches exactly one stored label without regard to case
+        # is accepted. While the checks below run, the label is spelled in upper case and
+        # the context map gets that spelling as an alias. Since F22 the quote patterns
+        # (QUOTE_WITH_CITE_RE, _ANY_CITE_RE) read mixed case; _LAST_SID_RE (the
+        # trailing-prose cut) and _QUOTE_AFTER_MATCH_RE still read upper case only, so
+        # a label written back early would escape those (test_chapter_end_labels.py). After
+        # the checks, the label is WRITTEN BACK in its stored spelling in the answer
+        # text, the citation list and the quote records, because the page links a
+        # label to its evidence by exact equality. A key two stored labels share is
+        # not guessed between; it stays missing. Rule 1 is unchanged.
+        #
+        # 2, rewritten (F4). Rule 2 accepted a zero-padded label such as NUMBERS_10_05_S1
+        # but left it as written, so the quote checks, which look a label up by exact
+        # spelling, reported "cited_sid_not_in_context": a correct verbatim quote showed
+        # as unverified and its marker linked to nothing. Now a label rule 2 accepts is
+        # rewritten, exactly as rule 3's are, when exactly ONE stored label has the same
+        # padding-free key (case kept). If two stored labels share that key, nothing is
+        # guessed: the label is accepted but left as written, as before.
+        stored_by_case_key = {}
+        stored_by_pad_key = {}
+        for v in valid_citations:
+            stored_by_case_key.setdefault(normalize_id_for_cmp(v).upper(), []).append(v)
+            stored_by_pad_key.setdefault(normalize_id_for_cmp(v), []).append(v)
+        # cited spelling -> stored spelling, for rules 2 and 3 alike
+        case_rewrites = {}
+
         for cit in citations_list:
             clean_cit = cit.strip()
             # 1. Exact Match
             if clean_cit in valid_citations:
                 continue
             
-            # 2. Normalized Match (Zero-padding tolerance)
+            # 2. Normalized Match (Zero-padding tolerance), rewritten to the one stored label
             if normalize_id_for_cmp(clean_cit) in valid_norm:
+                pad_matches = stored_by_pad_key.get(normalize_id_for_cmp(clean_cit), [])
+                if len(pad_matches) == 1:
+                    case_rewrites[clean_cit] = pad_matches[0]
                 continue
                 
+            # 3. Case-insensitive match to exactly one stored label
+            stored = stored_by_case_key.get(normalize_id_for_cmp(clean_cit).upper(), [])
+            if len(stored) == 1:
+                case_rewrites[clean_cit] = stored[0]
+                continue
+
             # If neither, it's missing
             citation_found = False
             missing_cits.append(clean_cit)
         
+        checked_answer = pred.answer
+        # upper-case spelling used by the quote checks -> stored spelling, bracketed
+        label_write_back: Dict[str, str] = {}
+        if citation_found and case_rewrites:
+            for cited, stored in case_rewrites.items():
+                label_write_back["[" + stored.strip().strip("[]").upper() + "]"] = stored
+            checked_answer = _write_back_labels(
+                checked_answer,
+                {cited: "[" + stored.strip().strip("[]").upper() + "]"
+                 for cited, stored in case_rewrites.items()},
+            )
+            print(f"DEBUG: labels matched without regard to case: {case_rewrites}")
+
         if not citation_found:
+             # The labels go to the log and the debug capture, not to the reader.
+             print(f"DEBUG: citation check failed; labels not in context: {missing_cits}")
              return dspy.Prediction(
-                 answer=f"Verification Failed: Cited sources not found in context. Missing: {missing_cits}",
-                 citations=[]
+                 answer=CITATION_CHECK_FAILED,
+                 citations=[],
+                 verification_failed=True,
+                 missing_citations=list(missing_cits),
+                 raw_answer=pred.answer,
              )
 
         # ---------------------------------------------------------
@@ -1277,7 +1577,16 @@ class GroundedGillBot(dspy.Module):
         # spans for any successfully-repaired quotes — the user sees Gill's
         # actual words rather than the model's drift.
         chunks_by_sid = _build_chunks_by_sid(context_chunks)
-        repaired_answer, quote_repairs, quote_failures = _repair_quotes_in_answer(pred.answer, chunks_by_sid)
+        for verify_label, stored in label_write_back.items():
+            if stored in chunks_by_sid:
+                chunks_by_sid[verify_label] = chunks_by_sid[stored]
+        repaired_answer, quote_repairs, quote_failures = _repair_quotes_in_answer(
+            checked_answer, chunks_by_sid,
+            # Only the structured path knows which phrases were typed scripture_quote.
+            scripture_quote_sids=frozenset(
+                (structured_meta or {}).get("scripture_quote_sids") or ()
+            ),
+        )
 
         if quote_repairs:
             n_difflib = sum(1 for r in quote_repairs if r["source"] == "difflib")
@@ -1310,6 +1619,16 @@ class GroundedGillBot(dspy.Module):
             for rec in zone3_excisions:
                 print(f"  action={rec['action']} pattern={rec['pattern']} "
                       f"matched={rec['matched']!r}")
+
+        if label_write_back:
+            # Back to the stored spelling, everywhere the page or a trace reads a label.
+            repaired_answer = _write_back_labels(repaired_answer, label_write_back)
+            pre_sweep_answer = _write_back_labels(pre_sweep_answer, label_write_back)
+            citations_list = [case_rewrites.get(c.strip(), c) for c in citations_list]
+            for rec in list(quote_failures) + list(quote_repairs):
+                if rec.get("sentence_id") in label_write_back:
+                    rec["sentence_id"] = label_write_back[rec["sentence_id"]]
+            print(f"DEBUG: labels written back in stored spelling: {sorted(label_write_back.values())}")
 
         return dspy.Prediction(
             answer=repaired_answer,
