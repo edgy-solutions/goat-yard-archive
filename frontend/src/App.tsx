@@ -7,7 +7,8 @@ import { Toaster, toast } from 'sonner';
 import ReportModal, { type ReportContextKind, type ReportResult } from './components/ReportModal';
 import ResponseActions from './components/ResponseActions';
 import About from './pages/About';
-import Contact from './pages/Contact';
+import WhoWeAre from './pages/WhoWeAre';
+import Declaration from './pages/Declaration';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
 import Footer from './components/Footer';
@@ -145,7 +146,9 @@ function App() {
         const viewParam = params.get('view');
         if (viewParam === 'privacy') setView('privacy');
         if (viewParam === 'terms') setView('terms');
-        if (viewParam === 'contact') setView('contact');
+        // ?view=contact is kept so links to the old Contact page land on its replacement.
+        if (viewParam === 'contact' || viewParam === 'who-we-are') setView('who');
+        if (viewParam === 'declaration') setView('declaration');
     }, []);
 
     // User Feedback State
@@ -442,7 +445,7 @@ function App() {
     const [showMobileGallery, setShowMobileGallery] = useState(false);
 
     // Navigation State
-    const [view, setView] = useState<'chat' | 'about' | 'contact' | 'privacy' | 'terms'>('chat');
+    const [view, setView] = useState<'chat' | 'about' | 'who' | 'declaration' | 'privacy' | 'terms'>('chat');
 
     // Dynamic Book Availability
     const [availableBooks, setAvailableBooks] = useState<string[]>([]);
@@ -519,13 +522,20 @@ function App() {
             />
 
             {/* Modal Backdrop & Container */}
-            {(view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms') && (
+            {view !== 'chat' && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#2C241B]/40 backdrop-blur-sm p-4 animate-in fade-in duration-200">
                     <div className="w-full max-w-4xl max-h-[85vh] overflow-hidden rounded-xl shadow-2xl border border-[#D7CCC8] bg-[#FDFBF7] animate-in zoom-in-95 duration-200 flex flex-col">
                         <div className="flex-1 overflow-y-auto custom-scrollbar">
                             {view === 'about' && <About onClose={closeOverlay} />}
-                            {view === 'contact' && <Contact onClose={closeOverlay} onReport={() => handleReportOpen()} />}
-                            {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => setView('contact')} />}
+                            {view === 'who' && (
+                                <WhoWeAre
+                                    onClose={closeOverlay}
+                                    onOpenDeclaration={() => setView('declaration')}
+                                    onTellUs={() => { closeOverlay(); handleReportOpen(); }}
+                                />
+                            )}
+                            {view === 'declaration' && <Declaration onClose={closeOverlay} onBack={() => setView('who')} />}
+                            {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => setView('who')} />}
                             {view === 'terms' && <Terms onClose={closeOverlay} />}
                         </div>
                     </div>
@@ -540,7 +550,7 @@ function App() {
                 {/* Header - Minimalist */}
                 <Header
                     onOpenAbout={() => setView('about')}
-                    onOpenContact={() => setView('contact')}
+                    onOpenWhoWeAre={() => setView('who')}
                 />
 
                 {/* Main Content Area - 50/50 split, with padding for search bar */}
