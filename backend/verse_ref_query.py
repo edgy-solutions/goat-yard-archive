@@ -113,7 +113,7 @@ _DASH_CLASS = u"[" + DASHES + u"]"
 #   verse    digits, optionally a dash and either a verse or a chapter:verse
 _REF_RE = re.compile(
     u"\\s*"
-    u"((?:\\d\\s*)?[A-Za-z]+)\\.?\\s+"                 # 1 book
+    u"((?:\\d\\s*)?[A-Za-z]+(?:\\s+[A-Za-z]+){0,2})\\.?\\s+"  # 1 book, up to 3 words
     u"(\\d+)"                                          # 2 chapter
     u"(?:[:.]\\s*(\\d+)"                               # 3 first verse
     u"(?:\\s*" + _DASH_CLASS + u"\\s*"
@@ -123,6 +123,35 @@ _REF_RE = re.compile(
     u")?\\s*",
     re.IGNORECASE,
 )
+
+
+# Visitor spellings that BIBLE_BOOK_MAP does not carry. They live here and not
+# in bible_mapping.py because pipeline/reextract/entity_guard.py reads that map
+# too, and a new key there would change the pipeline. Applied only when the
+# target is a key of the map.
+QUERY_BOOK_ALIASES = {"canticles": "song of solomon", "revelations": "revelation"}
+
+# Numbered-book prefixes as a reader writes them: "I John", "First John",
+# "1st John". Applied only when the normalised name is a key of the map.
+_NUMBER_WORDS = {
+    "i": "1", "first": "1", "1st": "1",
+    "ii": "2", "second": "2", "2nd": "2",
+    "iii": "3", "third": "3", "3rd": "3",
+}
+
+
+def _normalise_book(raw_book):
+    """raw_book is lower-cased with single spaces. Return the form to look up:
+    a changed form only if it is a key of BIBLE_BOOK_MAP, else raw_book."""
+    parts = raw_book.split(" ", 1)
+    if len(parts) == 2 and parts[0] in _NUMBER_WORDS:
+        cand = _NUMBER_WORDS[parts[0]] + " " + parts[1]
+        if cand in BIBLE_BOOK_MAP:
+            return cand
+    alias = QUERY_BOOK_ALIASES.get(raw_book)
+    if alias is not None and alias in BIBLE_BOOK_MAP:
+        return alias
+    return raw_book
 
 
 class VerseQueryRefused(Exception):
@@ -189,11 +218,13 @@ def parse_verse_query(raw):
     if not raw or not raw.strip():
         return None
     cleaned = raw.strip().rstrip(u"?.!").strip()
+    if len(cleaned) >= 2 and cleaned[0] == '"' and cleaned[-1] == '"':
+        cleaned = cleaned[1:-1].strip()
     m = _REF_RE.fullmatch(cleaned)
     if not m:
         return None
 
-    raw_book = re.sub(r"\s+", " ", m.group(1).lower())
+    raw_book = _normalise_book(re.sub(r"\s+", " ", m.group(1).lower()))
     if raw_book not in BIBLE_BOOK_MAP:
         # Unknown book: not our reference to refuse. Hybrid retrieval may still
         # find something, and that is the pre-existing behaviour.
