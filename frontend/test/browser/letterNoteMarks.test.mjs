@@ -1,4 +1,6 @@
-// node --test frontend/test/letterNoteMarks.test.mjs
+// node --test frontend/test/browser/letterNoteMarks.test.mjs
+// It sits with the browser tests because, like them, it needs frontend/node_modules (esbuild, react,
+// react-dom); it starts no browser. The plain unit tests in frontend/test/ run without node_modules.
 // F47 (h): a letter note mark [^a] is rendered as a note by TextWithVerses; [^j] stays plain text;
 // a digit mark still works. The component is bundled with esbuild (in node_modules, no network) together
 // with react and react-dom/server (one copy of React), and rendered to static markup. One test-only
@@ -11,8 +13,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
-const SRC = process.env.F47_SRC || fileURLToPath(new URL('../src/components/TextWithVerses.tsx', import.meta.url)); // F47_SRC: a mutant copy
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const SRC = process.env.F47_SRC || fileURLToPath(new URL('../../src/components/TextWithVerses.tsx', import.meta.url)); // F47_SRC: a mutant copy
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const MARK_SPAN = 'className="cursor-pointer align-super';
 let applied = 0;
 const result = await esbuild.build({
