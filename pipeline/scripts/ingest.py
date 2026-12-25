@@ -1235,19 +1235,21 @@ class GillIngestionEngine:
              except Exception as e:
                  logging.warning(f"Failed to fetch existing entities: {e}")
 
-        # Delete existing chunks
-        try:
-             self.chunks.data.delete_many(
-                where=wvc.query.Filter.by_property("page_number").equal(page_num) & 
-                      wvc.query.Filter.by_property("volume").equal(volume)
-            )
-             logging.info(f"Deleted existing chunks for Vol {volume} Page {page_num}")
-        except Exception as e:
-             logging.warning(f"Failed to delete existing chunks: {e}")
-        
+        def delete_existing_chunks():
+            # Delete existing chunks
+            try:
+                 self.chunks.data.delete_many(
+                    where=wvc.query.Filter.by_property("page_number").equal(page_num) &
+                          wvc.query.Filter.by_property("volume").equal(volume)
+                )
+                 logging.info(f"Deleted existing chunks for Vol {volume} Page {page_num}")
+            except Exception as e:
+                 logging.warning(f"Failed to delete existing chunks: {e}")
+
         # Load metadata
         metadata_path = data_dir / f"{page_name}_metadata.json"
         if not metadata_path.exists():
+            delete_existing_chunks()
             logging.warning(f"Metadata not found: {metadata_path}")
             return 0
         
@@ -1257,6 +1259,7 @@ class GillIngestionEngine:
         # Load alignments
         alignments = self.load_alignment_json(page_name, alignment_dir)
         if not alignments:
+             delete_existing_chunks()
              logging.warning(f"No alignments found for {page_name}")
              return 0
 
@@ -1279,7 +1282,9 @@ class GillIngestionEngine:
         
         chunks_ingested = 0
         recent_entities = []
-        
+
+        # Pass 1 (prepare): no database or entity side effect; a refused label raises here.
+        prepared = {}
         for i, alignment in enumerate(alignments):
             verse_ref = alignment.get("verse_ref")
             
@@ -1378,6 +1383,32 @@ class GillIngestionEngine:
             except NoteLabelRefused as refused:
                 # A repeated or mixed letter label is refused, not chosen (Lane A1, F47; Lane B's form 20261225, guards 1-2)
                 raise NoteLabelRefused(f"Vol {volume} file page {page_num}, {verse_ref}: {refused}") from refused
+
+            prepared[i] = {
+                "verse_ref": verse_ref,
+                "commentary_text": commentary_text,
+                "raw_commentary_text": raw_commentary_text,
+                "text_segments": text_segments,
+                "page_texts": page_texts,
+                "footnotes": footnotes,
+                "scan_data_to_store": scan_data_to_store,
+            }
+
+        # F47: every label check for the page runs before anything is deleted or written.
+        delete_existing_chunks()
+
+        # Pass 2 (write): same order as the alignments.
+        for i, alignment in enumerate(alignments):
+            item = prepared.get(i)
+            if item is None:
+                continue  # skipped or not prepared in pass 1
+            verse_ref = item["verse_ref"]
+            commentary_text = item["commentary_text"]
+            raw_commentary_text = item["raw_commentary_text"]
+            text_segments = item["text_segments"]
+            page_texts = item["page_texts"]
+            footnotes = item["footnotes"]
+            scan_data_to_store = item["scan_data_to_store"]
 
             # Clean text (remove footnotes and next-verse headers)
             commentary_text = self.clean_text(commentary_text, pages=(current_md, next_md))

@@ -21,7 +21,7 @@ import typing
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "ingest.py")
-EXPECTED_CHECKS = 41
+EXPECTED_CHECKS = 52
 
 checks = 0
 failures = 0
@@ -55,7 +55,7 @@ def load(path):
             exec(compile(ast.get_source_segment(src, node), "<NoteLabelRefused>", "exec"), ns)
         elif isinstance(node, ast.ClassDef) and node.name == "GillIngestionEngine":
             for sub in node.body:
-                if isinstance(sub, ast.FunctionDef) and sub.name in ("extract_footnotes", "clean_text", "run_batch"):
+                if isinstance(sub, ast.FunctionDef) and sub.name in ("extract_footnotes", "clean_text", "run_batch", "process_page"):
                     seg = ast.get_source_segment(src, sub)
                     first, _, rest = seg.partition("\n")
                     code = textwrap.dedent(" " * sub.col_offset + first + "\n" + rest)
@@ -235,6 +235,166 @@ check(len(eng.note_label_refusals) == 1 and "defined twice" in eng.note_label_re
       "g7: run_batch counts one refused page", eng.note_label_refusals)
 check(eng.has_failures is True, "g8: run_batch marks the run failed after a refusal", eng.has_failures)
 check(total == 1, "g9: run_batch goes on to the next page and returns its chunks", total)
+
+# ---- h: a refused page changes nothing. The real process_page runs on a fake engine and fake collections;
+# every database and entity call goes into one event list, so the order can be asserted.
+import json as _json
+
+
+class _Filter:
+    def __init__(self, text="f"):
+        self.text = text
+
+    def __and__(self, other):
+        return _Filter(self.text + "&" + other.text)
+
+    def equal(self, value):
+        return _Filter(f"{self.text}={value}")
+
+    @staticmethod
+    def by_property(name):
+        return _Filter(name)
+
+
+ns["wvc"] = types.SimpleNamespace(query=types.SimpleNamespace(Filter=_Filter))
+ns["weaviate"] = types.SimpleNamespace(
+    util=types.SimpleNamespace(generate_uuid5=lambda key: f"uuid:{key}"),
+    exceptions=types.SimpleNamespace(UnexpectedStatusCodeError=type("UnexpectedStatusCodeError", (Exception,), {})))
+ns["json"] = _json
+ns["hashlib"] = __import__("hashlib")
+ns["os"] = os
+ns["time"] = types.SimpleNamespace(sleep=lambda s: None)
+ns["get_ollama_embedding"] = lambda *a, **k: None
+os.environ["USE_CLIENT_SIDE_VECTORIZATION"] = "false"
+
+PAGE_H = ("Alpha opens the first verse here.\n\n"
+          "Beta opens the second verse[^a] here.\n\n"
+          "Gamma opens the third verse here.\n\n"
+          "[^a]: A note on the second verse.")
+PAGE_H_BAD = PAGE_H.replace("second verse[^a] here", "second verse[^a] here and[^a] again")
+STARTS_H = ["Alpha opens", "Beta opens", "Gamma opens"]
+
+
+class _Data:
+    def __init__(self, events):
+        self.events = events
+        self.inserted = []
+
+    def delete_many(self, **kw):
+        self.events.append("delete")
+
+    def insert(self, **kw):
+        self.events.append("insert")
+        self.inserted.append(kw)
+
+    def replace(self, **kw):
+        self.events.append("replace")
+
+
+class _Engine:
+    sentences_located = 0
+    sentences_not_located = 0
+    has_failures = False
+
+    def __init__(self, md):
+        self.events = []
+        self.md = md
+        self.chunks = types.SimpleNamespace(data=_Data(self.events))
+
+    def parse_page_info(self, name, override=None):
+        return 1, 10
+
+    def load_alignment_json(self, name, adir):
+        path = adir / f"{name}_alignment.json"
+        return _json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+    def load_adjacent_markdown(self, name, qdir):
+        return "", self.md, ""
+
+    def slice_verse_text(self, context, start, stop, fallback):
+        at = context.find(start)
+        if at == -1:
+            return None
+        end = context.find(stop, at) if stop else -1
+        return context[at:end if end != -1 else len(context)].strip()
+
+    def extract_footnotes(self, text, cur, nxt=""):
+        return M["extract_footnotes"](None, text, cur, nxt)
+
+    def clean_text(self, text, pages=()):
+        return M["clean_text"](None, text, pages)
+
+    def process_sentences(self, verse_ref, text):
+        return [{"text": text}], "lemma"
+
+    def extract_verse_number(self, ref):
+        return ref.split(":")[-1]
+
+    def parse_verse_ref(self, ref):
+        parts = ref.split(" ", 1)
+        return parts[0], parts[1] if len(parts) > 1 else None
+
+    def is_citation_mistake(self, name):
+        return False
+
+    def get_or_create_entity(self, *a):
+        self.events.append("entity")
+        return "e1"
+
+    def extract_entities(self, text, previous_entities=None):
+        self.events.append("extract")
+        return [], []
+
+
+def run_page(md, with_metadata=True, with_alignments=True):
+    """Run the real process_page on one page; return (engine, result or the exception raised)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tp = pathlib.Path(tmp)
+        if with_metadata:
+            (tp / "page10_image1_metadata.json").write_text("{}", encoding="utf-8")
+        if with_alignments:
+            rows = [{"verse_ref": f"GENESIS 1:{n + 1}", "start_phrase": s} for n, s in enumerate(STARTS_H)]
+            (tp / "page10_image1_alignment.json").write_text(_json.dumps(rows), encoding="utf-8")
+        eng = _Engine(md)
+        logging.disable(logging.CRITICAL)
+        try:
+            try:
+                out = ns["process_page"](eng, "page10_image1", tp, tp, tp)
+            except Exception as exc:
+                out = exc
+        finally:
+            logging.disable(logging.NOTSET)
+    return eng, out
+
+
+eng_h, out_h = run_page(PAGE_H_BAD)
+check(isinstance(out_h, Refused) and "GENESIS 1:2" in str(out_h),
+      "h1: a page whose second verse has [^a] twice raises NoteLabelRefused naming that verse", out_h)
+check(eng_h.events.count("delete") == 0, "h2: the refused page deleted nothing", eng_h.events)
+check(eng_h.events.count("insert") == 0 and eng_h.events.count("replace") == 0,
+      "h3: the refused page wrote no chunk (0 inserts, 0 replaces)", eng_h.events)
+check(eng_h.events.count("entity") == 0 and eng_h.events.count("extract") == 0,
+      "h4: the refused page created and extracted no entity", eng_h.events)
+
+eng_i, out_i = run_page(PAGE_H)
+check(out_i == 3 and eng_i.events.count("delete") == 1,
+      "h5: the same page without the fault returns 3 and deletes exactly once", (out_i, eng_i.events))
+check("insert" in eng_i.events and eng_i.events.index("delete") < eng_i.events.index("insert"),
+      "h6: the delete comes before the first insert", eng_i.events)
+check([k["properties"]["position_on_page"] for k in eng_i.chunks.data.inserted] == [0, 1, 2]
+      and [k["properties"]["verse_ref"] for k in eng_i.chunks.data.inserted]
+      == ["GENESIS 1:1", "GENESIS 1:2", "GENESIS 1:3"],
+      "h7: three inserts in alignment order, position_on_page 0, 1, 2",
+      [(k["properties"]["position_on_page"], k["properties"]["verse_ref"]) for k in eng_i.chunks.data.inserted])
+
+eng_j, out_j = run_page(PAGE_H, with_metadata=False)
+check(out_j == 0 and eng_j.events == ["delete"], "h8: a missing metadata file still deletes once and returns 0",
+      (out_j, eng_j.events))
+check(out_j == 0, "h9: a missing metadata file returns 0", out_j)
+eng_k, out_k = run_page(PAGE_H, with_alignments=False)
+check(out_k == 0 and eng_k.events == ["delete"], "h10: no alignments still deletes once and returns 0",
+      (out_k, eng_k.events))
+check(out_k == 0, "h11: no alignments returns 0", out_k)
 
 print(f"checks {checks}, failures {failures}")
 if checks != EXPECTED_CHECKS:
