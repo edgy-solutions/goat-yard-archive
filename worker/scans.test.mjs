@@ -64,6 +64,8 @@ const OTHER = [
   "/scans/xvol1_page1_image1.png",
   "/scans/vol_page1_image1.png",
   "/scans/vol1_page1_image1.png%0a",
+  "/scans/x%00.png",
+  "/scans/a%2F..%2F..%2Fapi%2Ffeedback",
 ];
 
 async function assertNotFound(res, label, body = "Not found") {

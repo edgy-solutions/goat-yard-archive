@@ -51,7 +51,7 @@ export const CONTEXTS = ["answer", "before_search", "after_failure", "who_we_are
 const POSITIVE = "positive_feedback";
 const TRACE_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
-function reply(status, obj) {
+export function reply(status, obj) {
   return new Response(JSON.stringify(obj), {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
@@ -124,7 +124,7 @@ export function validate(raw) {
 export function slackPayload(id, report) {
   const lines = [
     `*Write to us:* ${ISSUE_LABELS[report.issue_type]} (${report.context}) — ${id}`,
-    report.comment.trim() ? "> " + escapeSlack(report.comment).replace(/\n/g, "\n> ") : "_(no details given)_",
+    report.comment.trim() ? "> " + escapeSlack(report.comment.replace(/\r\n/g, "\n").replace(/\r/g, "\n")).replace(/\n/g, "\n> ") : "_(no details given)_",
   ];
   if (report.page_url || report.page_view)
     lines.push("Page: " + escapeSlack(report.page_url || "(no address)") +
@@ -150,21 +150,26 @@ async function forward(env, id, report, receivedAt) {
     } catch {
       slack = "failed_network";
     }
+    // Fixed words, the report id and a status only: never the visitor's text.
+    if (slack !== "sent") console.error(`feedback ${id}: slack ${slack}`);
   }
   try {
     await env.FEEDBACK_DB.prepare("UPDATE feedback SET slack_status = ?1 WHERE id = ?2").bind(slack, id).run();
   } catch {
     // The report itself is stored; only its forward status is missing.
+    console.error(`feedback ${id}: slack_status not saved`);
   }
   if (report.trace_id && env.TUNNEL_HOST) {
+    // Langfuse scoring is an extra; it never changes what the visitor was told.
     try {
-      await fetch(`https://${env.TUNNEL_HOST}/api/feedback`, {
+      const r = await fetch(`https://${env.TUNNEL_HOST}/api/feedback`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ trace_id: report.trace_id, score: 0, issue_type: report.issue_type, comment: report.comment }),
       });
+      if (!r.ok) console.error(`feedback ${id}: langfuse score failed ${r.status}`);
     } catch {
-      // Langfuse scoring is an extra; it never changes what the visitor was told.
+      console.error(`feedback ${id}: langfuse score failed network`);
     }
   }
   return { slack, receivedAt };
@@ -172,6 +177,10 @@ async function forward(env, id, report, receivedAt) {
 
 export async function handleFeedback(request, env, ctx) {
   if (request.method !== "POST") return reply(405, { error: "method_not_allowed" });
+  // A cross-site page can only send a JSON content type after a CORS preflight, which this Worker does
+  // not grant, so this also stops cross-site form posts.  No Origin check is added.
+  const mediaType = (request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+  if (mediaType !== "application/json") return reply(415, { error: "unsupported_media_type" });
 
   const declared = Number(request.headers.get("Content-Length") || "0");
   if (declared > LIMITS.bodyBytes) return reply(413, { error: "too_long" });
@@ -188,26 +197,40 @@ export async function handleFeedback(request, env, ctx) {
   } catch {
     return reply(400, { error: "invalid" });
   }
-  // The answer's "Helpful" button is a Langfuse score, not a report: it goes on to the backend exactly as
-  // before this endpoint existed, and is not stored or sent to Slack.
+  // Keyed on the visitor's network address: the only key an anonymous visitor has.  It is not stored.
+  const key = request.headers.get("CF-Connecting-IP") || "unknown";
+  // The answer's "Helpful" button is a Langfuse score, not a report: it is not stored or sent to Slack.
+  // It is checked and limited like a report, and only a body built here goes to the backend.
   if (raw && typeof raw === "object" && raw.issue_type === POSITIVE) {
-    if (!env.TUNNEL_HOST) return reply(503, { error: "not_configured" });
+    if (!env.FEEDBACK_LIMITER || !env.TUNNEL_HOST) return reply(503, { error: "not_configured" });
+    if (typeof raw.trace_id !== "string" || !TRACE_ID.test(raw.trace_id)) return reply(400, { error: "invalid" });
+    let ok;
     try {
-      return await fetch(`https://${env.TUNNEL_HOST}/api/feedback`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: text,
-      });
+      ({ success: ok } = await env.FEEDBACK_LIMITER.limit({ key }));
     } catch {
-      return reply(502, { error: "unavailable" });
+      return reply(503, { error: "not_configured" });
     }
+    if (!ok) return reply(429, { error: "slow_down" });
+    const body = JSON.stringify({ trace_id: raw.trace_id, score: 1, issue_type: POSITIVE, comment: "" });
+    const sent = (async () => {
+      try {
+        const r = await fetch(`https://${env.TUNNEL_HOST}/api/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+        });
+        if (!r.ok) console.error(`positive feedback: langfuse score failed ${r.status}`);
+      } catch {
+        console.error("positive feedback: langfuse score failed network");
+      }
+    })();
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(sent);
+    return reply(202, { status: "received" });
   }
   if (!env.FEEDBACK_DB || !env.FEEDBACK_LIMITER) return reply(503, { error: "not_configured" });
   const v = validate(raw);
   if (!v.ok) return reply(v.status, { error: v.error });
 
-  // Keyed on the visitor's network address: the only key an anonymous visitor has.  It is not stored.
-  const key = request.headers.get("CF-Connecting-IP") || "unknown";
   let allowed;
   try {
     ({ success: allowed } = await env.FEEDBACK_LIMITER.limit({ key }));

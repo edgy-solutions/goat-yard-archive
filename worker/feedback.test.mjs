@@ -200,15 +200,53 @@ test("routing: /api/feedback is answered by the Worker, other /api/ goes to the 
   assert.equal(await r3.text(), "asset");
 });
 
-test("Helpful (positive_feedback) goes on to the backend unchanged, not stored, even with no store", async () => {
-  delete env.FEEDBACK_DB;
-  delete env.FEEDBACK_LIMITER;
-  const body = { trace_id: "t-1", score: 1, issue_type: "positive_feedback", comment: "" };
+test("Helpful (positive_feedback): 202 at once, a fresh body goes to the backend, nothing stored", async () => {
+  const body = { trace_id: "t-1", score: 99, issue_type: "positive_feedback", comment: "hello", reply_email: "a@b.example", extra: 1 };
   const r = await handleFeedback(req(body), env, ctx);
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 202);
+  assert.deepEqual(await r.json(), { status: "received" });
+  await Promise.all(waits);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://backend.example.invalid/api/feedback");
-  assert.deepEqual(JSON.parse(calls[0].init.body), body);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { trace_id: "t-1", score: 1, issue_type: "positive_feedback", comment: "" });
+  assert.equal(env.FEEDBACK_DB.rows.length, 0);
+});
+
+test("Helpful: limiter refusal 429 with no forward; missing or throwing limiter 503", async () => {
+  env.FEEDBACK_LIMITER = { limit: async () => ({ success: false }) };
+  const p = { trace_id: "t-1", score: 1, issue_type: "positive_feedback", comment: "" };
+  const r = await handleFeedback(req(p), env, ctx);
+  assert.equal(r.status, 429);
+  delete env.FEEDBACK_LIMITER;
+  assert.equal((await handleFeedback(req(p), env, ctx)).status, 503);
+  env.FEEDBACK_LIMITER = { limit: async () => { throw new Error("x"); } };
+  assert.equal((await handleFeedback(req(p), env, ctx)).status, 503);
+  await Promise.all(waits);
+  assert.equal(calls.length, 0);
+});
+
+test("Helpful: bad or missing trace_id is 400, nothing forwarded", async () => {
+  for (const t of [undefined, null, 5, "", "a b", "x".repeat(101), "a/../b"]) {
+    const r = await handleFeedback(req({ trace_id: t, issue_type: "positive_feedback" }), env, ctx);
+    assert.equal(r.status, 400, String(t));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("Helpful: the reply is 202 received even when the backend answers 500 with text; the failure is logged", async () => {
+  const errs = [];
+  const realErr = console.error;
+  console.error = (...a) => errs.push(a.join(" "));
+  try {
+    globalThis.fetch = async () => new Response("SECRET backend text", { status: 500 });
+    const r = await handleFeedback(req({ trace_id: "t-1", issue_type: "positive_feedback" }), env, ctx);
+    assert.equal(r.status, 202);
+    assert.deepEqual(await r.json(), { status: "received" });
+    await Promise.all(waits);
+  } finally {
+    console.error = realErr;
+  }
+  assert.deepEqual(errs, ["positive feedback: langfuse score failed 500"]);
 });
 
 test("Helpful with no backend setting: 503, nothing sent", async () => {
@@ -392,4 +430,116 @@ test("error detail refused: not a string 400, over the limit 413; the limit itse
   assert.equal(LIMITS.errorDetail, 500, "matches ERROR_DETAIL_MAX in frontend/src/visibleText.ts");
   const ok = await handleFeedback(req({ ...good, error_detail: "x".repeat(LIMITS.errorDetail) }), env, ctx);
   assert.equal(ok.status, 202);
+});
+
+test("route guard: non-canonical spellings of /api/feedback are 404 and never forwarded", async () => {
+  const e = { ...env, ASSETS: { fetch: async () => new Response("asset") } };
+  for (const p of ["/api/feedback/", "/api/%66eedback", "/api/feedback;x", "/api//feedback", "/api/feedback/x", "/scans/../api/feedback/", "/api/%2Ffeedback", "/api/feedbackx", "/api/feedback.json", "/api/feedback%20"]) {
+    const r = await worker.fetch(new Request("https://site.example.invalid" + p, { method: "POST", body: "{}" }), e, ctx);
+    assert.equal(r.status, 404, p);
+    assert.deepEqual(await r.json(), { error: "not_found" }, p);
+    assert.equal(r.headers.get("Cache-Control"), "no-store");
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("route guard: control characters in a path are 400 and never forwarded", async () => {
+  const e = { ...env, ASSETS: { fetch: async () => new Response("asset") } };
+  for (const p of ["/api/feedback%0A", "/api/feedback%0D", "/api/feedback%0D%0A", "/api/feedback%09",
+                   "/api/feedback%00", "/api/feedback%E2%80%A8", "/api/books%0A",
+                   "/api/verse/%C2%85", "/api/verse/%C2%9F", "/api/verse/%7F"]) {
+    const r = await worker.fetch(new Request("https://site.example.invalid" + p, { method: "POST", body: "{}" }), e, ctx);
+    assert.equal(r.status, 400, p);
+    assert.deepEqual(await r.json(), { error: "invalid" }, p);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("route guard: double encoding and encoded dot segments are 400 and never forwarded", async () => {
+  const e = { ...env, ASSETS: { fetch: async () => new Response("asset") } };
+  for (const p of ["/api/%2566eedback", "/api/%2566eedback/", "/api/books%2500", "/api/x%2F..%2Ffeedback",
+                   "/api/x%2F.%2Ffeedback", "/api/verse/Genesis%25201%253A1",
+                   "/api/x%25aa", "/api/x%25AA", "/api/x%25eF"]) {
+    const r = await worker.fetch(new Request("https://site.example.invalid" + p, { method: "POST", body: "{}" }), e, ctx);
+    assert.equal(r.status, 400, p);
+    assert.deepEqual(await r.json(), { error: "invalid" }, p);
+  }
+  assert.equal(calls.length, 0);
+  // A dot inside a segment is not a dot segment: still forwarded.
+  await worker.fetch(new Request("https://site.example.invalid/api/verse/" + encodeURIComponent("Gen. 1:1")), e, ctx);
+  await worker.fetch(new Request("https://site.example.invalid/scans/vol1_page100_image1.png"), e, ctx);
+  assert.equal(calls.length, 2, calls.map((c) => c.url).join("|"));
+});
+
+test("route guard: exact path reaches handleFeedback; other /api/ and served /scans/ paths are still forwarded; bad encoding is 400", async () => {
+  const e = { ...env, ASSETS: { fetch: async () => new Response("asset") } };
+  assert.equal((await worker.fetch(req(good), e, ctx)).status, 202);
+  await worker.fetch(new Request("https://site.example.invalid/api/books"), e, ctx);
+  await worker.fetch(new Request("https://site.example.invalid/scans/gill1.png"), e, ctx);
+  assert.ok(calls.some((c) => c.url === "https://backend.example.invalid/api/books"));
+  assert.ok(calls.some((c) => c.url === "https://backend.example.invalid/scans/gill1.png"));
+  // The verse lookup (frontend TextWithVerses) puts a reference with spaces and a colon in the path.
+  await worker.fetch(new Request("https://site.example.invalid/api/verse/" + encodeURIComponent("Genesis 1:1")), e, ctx);
+  assert.ok(calls.some((c) => c.url === "https://backend.example.invalid/api/verse/Genesis%201%3A1"), calls.map((c) => c.url).join("|"));
+  const n = calls.length;
+  const r = await worker.fetch(new Request("https://site.example.invalid/api/%E0%A4%A"), e, ctx);
+  assert.equal(r.status, 400);
+  assert.deepEqual(await r.json(), { error: "invalid" });
+  assert.equal(calls.length, n);
+});
+
+test("report: the score forwarded to Langfuse is 0", async () => {
+  await handleFeedback(req({ ...good, trace_id: "t-9" }), env, ctx);
+  await Promise.all(waits);
+  const c = calls.find((x) => x.url === "https://backend.example.invalid/api/feedback");
+  assert.equal(JSON.parse(c.init.body).score, 0);
+});
+
+test("Content-Type: text/plain is 415; application/json with parameters is accepted", async () => {
+  const r = await handleFeedback(req(good, { headers: { "Content-Type": "text/plain" } }), env, ctx);
+  assert.equal(r.status, 415);
+  assert.deepEqual(await r.json(), { error: "unsupported_media_type" });
+  assert.equal(env.FEEDBACK_DB.rows.length, 0);
+  const ok = await handleFeedback(req(good, { headers: { "Content-Type": " Application/JSON ; charset=utf-8" } }), env, ctx);
+  assert.equal(ok.status, 202);
+});
+
+test("Slack: a lone CR and CRLF each quote as two lines", () => {
+  for (const c of ["a\rb", "a\r\nb"]) {
+    const t = slackPayload("id1", { issue_type: "other", context: "answer", comment: c, reply_email: null }).text;
+    assert.equal(t.split("\n").filter((l) => l.startsWith("> ")).length, 2, JSON.stringify(c));
+    assert.ok(!t.includes("\r"));
+  }
+});
+
+test("the insert names the 12 report columns (plus slack_status) and binds 12 values in order", async () => {
+  let sql, bound;
+  env.FEEDBACK_DB = { prepare: (q) => ({ bind: (...a) => { if (q.startsWith("INSERT")) { sql = q; bound = a; } return { run: async () => ({}) }; } }) };
+  const full = { ...good, query: "q", trace_id: "t-1", reply_email: "a@b.example", page_url: "https://site.example.invalid/?view=x&t=1",
+                 page_view: "x", passage: "P", error_detail: "E" };
+  const r = await handleFeedback(req(full), env, ctx);
+  const { id } = await r.json();
+  const cols = sql.slice(sql.indexOf("(") + 1, sql.indexOf(")")).split(",").map((c) => c.trim());
+  assert.deepEqual(cols, ["id", "received_at", "issue_type", "comment", "query", "trace_id", "context", "reply_email",
+    "page_url", "page_view", "passage", "error_detail", "slack_status"]); // slack_status is the literal 'pending', not bound
+  assert.equal(bound.length, 12);
+  assert.equal(bound[0], id);
+  assert.deepEqual(bound.slice(2), ["site_problem", good.comment, "q", "t-1", "after_failure", "a@b.example",
+    "https://site.example.invalid/?view=x", "x", "P", "E"]);
+});
+
+test("console.error is called on a Slack 500 and on a Langfuse 500, without visitor text", async () => {
+  const errs = [];
+  const realErr = console.error;
+  console.error = (...a) => errs.push(a.join(" "));
+  try {
+    globalThis.fetch = async () => new Response("boom", { status: 500 });
+    await handleFeedback(req({ ...good, comment: "PRIVATE words", trace_id: "t-1" }), env, ctx);
+    await Promise.all(waits);
+  } finally {
+    console.error = realErr;
+  }
+  assert.ok(errs.some((e) => /^feedback \S+: slack failed_500$/.test(e)), errs.join("|"));
+  assert.ok(errs.some((e) => /^feedback \S+: langfuse score failed 500$/.test(e)), errs.join("|"));
+  assert.ok(!errs.join("").includes("PRIVATE"));
 });
