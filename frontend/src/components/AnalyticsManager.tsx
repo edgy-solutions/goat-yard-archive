@@ -38,6 +38,11 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
                 setSubmitting(false);
                 signOutAttempt.current += 1;
                 saveAttempt.current += 1;
+                // And so does the old account's analytics identity (ruling 24m: an account switch must clear it).
+                // Without this, has_opted_in_capturing() stays true, identify() is skipped below, and the new
+                // account's events go out under the old account's id.
+                if (posthog.has_opted_in_capturing()) posthog.opt_out_capturing();
+                posthog.reset();
             }
             lastUserId.current = user.id;
 
@@ -51,6 +56,14 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
                 // ✅ They signed the contract -> Turn on Tracking
                 if (!posthog.has_opted_in_capturing()) {
                     posthog.opt_in_capturing();
+
+                    // A page that loads signed in as this account can still hold the previous account's id in
+                    // PostHog's storage.  Only a Clerk id (user_...) counts as an old identity: PostHog's own
+                    // anonymous ids never start with "user_", and those are kept.
+                    const stored = posthog.get_distinct_id();
+                    if (typeof stored === 'string' && stored.startsWith('user_') && stored !== user.id) {
+                        posthog.reset();
+                    }
 
                     // Identify them now that it is safe
                     posthog.identify(user.id, {
