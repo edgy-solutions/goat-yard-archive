@@ -49,6 +49,10 @@ src = open(SRC_PATH, encoding="utf-8").read()
 tree = ast.parse(src)
 ns = {"re": re, "logging": logging, "List": typing.List, "Dict": typing.Dict,
       "Any": typing.Any, "Tuple": typing.Tuple, "Optional": typing.Optional}
+# F47: split_lemma reads the mark-label fragment defined at module level
+for _node in tree.body:
+    if isinstance(_node, ast.Assign) and len(_node.targets) == 1 and getattr(_node.targets[0], "id", "") == "_MARK_LABEL":
+        exec(compile(ast.get_source_segment(src, _node), "<_MARK_LABEL>", "exec"), ns)
 for name in FUNCS:
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
     if len(nodes) != 1:
@@ -80,7 +84,8 @@ check(split_lemma("Ver. 3. Lo, he came]\n\nNext para."),
       ("Ver. 3. Lo, he came]", "Next para."), "whitespace incl. newlines after bracket dropped")
 check(split_lemma("No bracket at all"), ("", "No bracket at all"), "no bracket")
 check(split_lemma("a] b] c"), ("a]", "b] c"), "second bracket stays in rest")
-check(split_lemma("[^x] odd] t"), ("[^x]", "odd] t"), "caret with non-digit is not a mark")
+# F47: a lowercase letter such as x is now a mark, so this test's old input [^x] is replaced by [^X] (not a label)
+check(split_lemma("[^X] odd] t"), ("[^X]", "odd] t"), "caret with an upper-case letter is not a mark")
 
 # --- process_sentences must use split_lemma (source-level witness) ---
 cls = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "GillIngestionEngine"]

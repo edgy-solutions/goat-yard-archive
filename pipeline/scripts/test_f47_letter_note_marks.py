@@ -1,0 +1,189 @@
+"""F47: letter note marks [^a] in ingest.py (read, kept per page, refused when repeated or mixed).
+
+Plain script (no pytest). Does not import ingest.py (it needs packages and generated code):
+every module-level function, the label string, the re.compile constants and NoteLabelRefused are
+read with ast and exec'd into one namespace; the methods extract_footnotes and clean_text are
+called as plain functions with self=None.
+
+Run:  .venv/bin/python -B -I pipeline/scripts/test_f47_letter_note_marks.py [path/to/ingest.py]
+Invented English text only. The check count is asserted.
+"""
+import ast
+import logging
+import os
+import re
+import sys
+import textwrap
+import typing
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "ingest.py")
+EXPECTED_CHECKS = 32
+
+checks = 0
+failures = 0
+
+
+def check(ok, label, got=None):
+    global checks, failures
+    checks += 1
+    if ok:
+        print(f"PASS {label}")
+    else:
+        failures += 1
+        print(f"FAIL {label}: got {got!r}")
+
+
+def load(path):
+    src = open(path, encoding="utf-8").read()
+    tree = ast.parse(src)
+    ns = {"re": re, "logging": logging, "List": typing.List, "Dict": typing.Dict, "Any": typing.Any,
+          "Tuple": typing.Tuple, "Optional": typing.Optional, "Iterable": typing.Iterable}
+    methods = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            exec(compile(ast.get_source_segment(src, node), f"<{node.name}>", "exec"), ns)
+        elif (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+              and (isinstance(node.value, ast.Constant)
+                   or (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
+                       and getattr(node.value.func.value, "id", "") == "re" and node.value.func.attr == "compile"))):
+            exec(compile(ast.get_source_segment(src, node), "<const>", "exec"), ns)
+        elif isinstance(node, ast.ClassDef) and node.name == "NoteLabelRefused":
+            exec(compile(ast.get_source_segment(src, node), "<NoteLabelRefused>", "exec"), ns)
+        elif isinstance(node, ast.ClassDef) and node.name == "GillIngestionEngine":
+            for sub in node.body:
+                if isinstance(sub, ast.FunctionDef) and sub.name in ("extract_footnotes", "clean_text"):
+                    seg = ast.get_source_segment(src, sub)
+                    first, _, rest = seg.partition("\n")
+                    code = textwrap.dedent(" " * sub.col_offset + first + "\n" + rest)
+                    exec(compile(code, f"<{sub.name}>", "exec"), ns)
+                    methods[sub.name] = ns[sub.name]
+    return ns, methods
+
+
+ns, M = load(SRC)
+Refused = ns["NoteLabelRefused"]
+extract = lambda text, cur, nxt="": M["extract_footnotes"](None, text, cur, nxt)
+
+
+def xs(*args):
+    """extract, but an exception becomes a value, so a check fails instead of the script aborting."""
+    try:
+        return extract(*args)
+    except Exception as exc:
+        return f"EXC {type(exc).__name__}: {exc}"
+
+clean = lambda t, pages=(): M["clean_text"](None, t, pages)
+split_lemma = ns["split_lemma"]
+def_match = ns["_footnote_def_match"]
+
+
+def refused(fn, *words):
+    try:
+        fn()
+    except Refused as exc:
+        return all(w in str(exc) for w in words), str(exc)
+    except Exception as exc:  # any other exception is not the refusal
+        return False, f"{type(exc).__name__}: {exc}"
+    return False, "no exception"
+
+
+class Capture(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+# ---- (a) a letter mark and its definition
+PAGE_A = "The river ran slowly[^a] by the mill.\n\n[^a]: A note about the river."
+check(xs("The river ran slowly[^a] by the mill.", PAGE_A) == ["[a] A note about the river."],
+      "a: [^a] with '[^a]: note' gives '[a] note'", xs("The river ran slowly[^a] by the mill.", PAGE_A))
+check(def_match("[^a]: note").group(1) == "a" and def_match("[^12]: note").group(1) == "12",
+      "a: the definition match gives the label as a string")
+check(xs("Text[^q] here.", "Text[^q] here.\n\n[^q]: Second page of notes.") == ["[q] Second page of notes."],
+      "a: the letter q works as well")
+
+# ---- (b) a mark before the heading's closing bracket is passed over
+check(split_lemma("[^b] Lo, the heading] and the rest") == ("[^b] Lo, the heading]", "and the rest"),
+      "b: [^b] before the heading's ']' is passed over", split_lemma("[^b] Lo, the heading] and the rest"))
+check(split_lemma("The head[^a]] rest") == ("The head[^a]]", "rest"), "b: a mark right before the closing bracket",
+      split_lemma("The head[^a]] rest"))
+check(split_lemma("[^3] Lo, the heading] and") == ("[^3] Lo, the heading]", "and"), "b: a digit mark still passed over")
+
+# ---- (c) definition lines are cleaned out of the chunk text
+cleaned = clean("First line.\n[^a]: a note\nSecond line.\n[^12]: another\nThird line.")
+check("[^a]" not in cleaned and "[^12]" not in cleaned and "a note" not in cleaned, "c: letter and digit definition lines cleaned", cleaned)
+check("First line." in cleaned and "Second line." in cleaned, "c: the text lines stay", cleaned)
+check("[^j]: kept" in clean("[^j]: kept"), "c: [^j]: is not a definition line, kept")
+
+# ---- (d) a letter defined twice on a page: refused, names the label
+PAGE_D = "Body[^a] text.\n\n[^a]: first note\n\n[^a]: second note"
+ok, msg = refused(lambda: extract("Body[^a] text.", PAGE_D), "a", "current page")
+check(ok, "d: [^a] defined twice on the page raises NoteLabelRefused naming a and the page", msg)
+ok, msg = refused(lambda: extract("Body text.[^b]", "Body text.[^b]\n\n[^b]: one", "Next[^a]\n\n[^a]: x\n\n[^a]: y"), "a", "next page")
+check(ok, "d: the same on the next page names the next page", msg)
+check(issubclass(Refused, ValueError), "d: NoteLabelRefused is a ValueError")
+
+# ---- d2: a chunk crossing two pages with [^a] on each
+cur2 = "First page text[^a] goes on.\n\n[^a]: note on page one."
+nxt2 = "Second page text[^a] ends.\n\n[^a]: note on page two."
+ok, msg = refused(lambda: extract(cur2 + "\n" + nxt2, cur2, nxt2), "a")
+check(ok, "d2: [^a] on each of two pages raises NoteLabelRefused", msg)
+ok, msg = refused(lambda: extract("Same page[^a] twice[^a].", "Same page[^a] twice[^a].\n\n[^a]: one note."), "a")
+check(ok, "d2: [^a] twice in the text on ONE page raises", msg)
+# three-page path
+pages3 = ["P0 text[^a] here.\n\n[^a]: n0", "P1 text.", "P2 text[^a] here.\n\n[^a]: n2"]
+segs = [(0, "P0 text[^a] here."), (1, "P1 text."), (2, "P2 text[^a] here.")]
+ok, msg = refused(lambda: ns["footnotes_across_pages"](lambda t, c, n="": M["extract_footnotes"](None, t, c, n), segs, pages3), "a")
+check(ok, "d2: footnotes_across_pages with [^a] on pages 0 and 2 raises", msg)
+
+# ---- d3: digits and letters on one page
+mixed = "Body[^1] and[^a] more.\n\n[^1]: one\n\n[^a]: letter"
+ok, msg = refused(lambda: extract("Body[^1] and[^a] more.", mixed), "mixed", "current page")
+check(ok, "d3: a page with [^1] and [^a] raises", msg)
+ok, msg = refused(lambda: extract("Body[^1] more.", "Body[^1] more.\n\n[^1]: one\n\n[^b]: stray letter definition"), "mixed")
+check(ok, "d3: a digit mark with a letter definition on the page raises", msg)
+
+# ---- d4: digits keep their old behaviour across two pages
+cur4 = "First page text[^1] goes on.\n\n[^1]: note on page one."
+nxt4 = "Second page text[^1] ends.\n\n[^1]: note on page two."
+got4 = xs(cur4 + "\n" + nxt4, cur4, nxt4)
+check(got4 == ["[1] note on page one.", "[1] note on page two."], "d4: [^1] on each page still gives both pages' notes", got4)
+got4b = xs("Alpha[^2] beta[^10] gamma[^1].", "Alpha[^2] beta[^10] gamma[^1].\n\n[^1]: one\n\n[^2]: two\n\n[^10]: ten")
+check(got4b == ["[1] one", "[2] two", "[10] ten"], "d4: digits still sort by number", got4b)
+dup = "Body[^1] text.\n\n[^1]: first one\n\n[^1]: second one"
+check(xs("Body[^1] text.", dup) == ["[1] first one"], "d4: a digit defined twice still gives the first")
+
+# ---- (e) mixed refs never raise anything but the refusal; (e2) letters in text order
+try:
+    out = extract("Body[^b] and[^a] and[^c].", "Body[^b] and[^a] and[^c].\n\n[^a]: A\n\n[^b]: B\n\n[^c]: C")
+    check(out == ["[b] B", "[a] A", "[c] C"], "e: letter refs come out in text order", out)
+except Exception as exc:
+    check(False, "e: letters never raise a plain error", exc)
+for text, page in (("X[^2] Y[^a].", "X[^2] Y[^a].\n\n[^2]: t\n\n[^a]: u"),):
+    try:
+        extract(text, page)
+        check(False, "e: mixed refs are refused", "no exception")
+    except Refused:
+        check(True, "e: mixed digit and letter refs raise only NoteLabelRefused (never ValueError from int)")
+    except Exception as exc:
+        check(False, "e: mixed refs raise only NoteLabelRefused", exc)
+out = xs("Wrap[^z] then[^a].", "Wrap[^z] then[^a].\n\n[^a]: A note\n\n[^z]: Z note")
+check(out == ["[z] Z note", "[a] A note"], "e2: marks z then a, definitions a and z, give [z] then [a]", out)
+
+# ---- (f) j, v, A, ab are not marks
+for odd in ("[^j]", "[^v]", "[^A]", "[^ab]"):
+    page = f"Text{odd} here.\n\n{odd}: not a note"
+    check(extract(f"Text{odd} here.", page) == [], f"f: {odd} gives no note")
+    check(clean(f"Text{odd} here.") == f"Text{odd} here.", f"f: {odd} text unchanged")
+check(def_match("[^j]: x") is None and def_match("[^ab]: x") is None and def_match("[^A]: x") is None,
+      "f: the definition match refuses j, ab, A")
+
+print(f"checks {checks}, failures {failures}")
+if checks != EXPECTED_CHECKS:
+    print(f"FAIL check count: ran {checks}, wrote {EXPECTED_CHECKS}")
+    sys.exit(1)
+sys.exit(1 if failures else 0)

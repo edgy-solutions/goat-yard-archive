@@ -20,7 +20,7 @@ export const CITATION_PART = /^\[[A-Za-z0-9_, -]+\]$/;
 
 /** The number a footnote definition starts with: "[4] Text" -> "4". */
 export function footnoteNumber(def: string): string | null {
-    const m = def.match(/^\[(\d+)\]/);
+    const m = def.match(/^\[(\d+|[a-ik-uw-z])\]/);
     return m ? m[1] : null;
 }
 
