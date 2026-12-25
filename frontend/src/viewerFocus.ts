@@ -255,6 +255,19 @@ export function captionTarget(
     return { page: mostVisible, basis: 'reader-scrolled-away', citedPage };
 }
 
+/**
+ * The most-visible page the gallery reported, but only for the evidence it was reported for. The gallery reports
+ * on scroll; until it reports again for a new verse, the stored page belongs to the previous verse and must not
+ * caption this one. Identity, not equality: two items with equal fields are still two items. Null when nothing
+ * was reported for `current`.
+ */
+export function visiblePageFor<E>(
+    stored: { ev: E; page: number } | null,
+    current: E | null,
+): number | null {
+    return stored !== null && stored.ev === current ? stored.page : null;
+}
+
 /** One leaf in the gallery, as far as the scroll decision is concerned. */
 export interface GalleryLeaf {
     /** The scan FILE page. */

@@ -28,9 +28,9 @@ import { citedAfter, footnotesForProse } from './answerFootnotes.ts';
 // ... (Inside App function component)
 
 
-import { pageLabel, viewerBadgeLabel, type PageMappings } from './printedPages';
-import { captionTarget } from './viewerFocus';
-import { columnWideBoxes } from './highlightBoxes';
+import { viewerBadgeLabel, type PageMappings } from './printedPages';
+import { captionTarget, visiblePageFor } from './viewerFocus';
+import { galleryPages as galleryPagesFor } from './galleryPages.ts';
 import { expandSentenceIdRange } from './citationRange';
 import { shownCitation } from './sentenceCitation';
 
@@ -174,7 +174,12 @@ function App() {
     const [citationClicks, setCitationClicks] = useState(0);
     const activeIds = useMemo(() => (focusedSentenceId ? [focusedSentenceId] : []),
         [focusedSentenceId, citationClicks]); // citationClicks: a new array per click
-    const [visiblePage, setVisiblePage] = useState<number | null>(null);
+    // The page the gallery last reported, with the evidence it was reported for: a page reported for one verse
+    // must not caption the next (visiblePageFor in viewerFocus.ts).
+    const [visibleState, setVisibleState] = useState<{ ev: EvidenceItem | null; page: number } | null>(null);
+    const activeEvidenceRef = useRef<EvidenceItem | null>(null);
+    activeEvidenceRef.current = activeEvidence;
+    const visiblePage = visiblePageFor(visibleState, activeEvidence);
 
     // Handle Deep Linking (e.g. ?view=privacy)
     useEffect(() => {
@@ -418,68 +423,6 @@ function App() {
         }
     };
 
-    // Prepare Pages for Gallery (Prev + Highlighted + Next)
-    const getGalleryPages = (ev: EvidenceItem | null, mappings?: PageMappings) => {
-        if (!ev) return [];
-
-        let pages: { vol: number; page: number; url: string; boxes: Rect[]; printedLabel: string }[] = [];
-        let minPage = ev.page;
-        let maxPage = ev.page;
-        let vol = ev.vol;
-        let highlights: ScanPageHighlight[] = [];
-
-        // Normalize Scan Data
-        if (ev.scan) {
-            if (Array.isArray(ev.scan) && ev.scan.length > 0 && 'page' in ev.scan[0]) {
-                // New Format
-                highlights = ev.scan as ScanPageHighlight[];
-            } else if (Array.isArray(ev.scan)) {
-                // Old Format (Rect[]) - assume current page
-                highlights = [{ vol: ev.vol, page: ev.page, boxes: ev.scan as Rect[] }];
-            } else {
-                // Single Object Rect
-                highlights = [{ vol: ev.vol, page: ev.page, boxes: [ev.scan as Rect] }];
-            }
-        }
-
-        if (highlights.length > 0) {
-            minPage = Math.min(...highlights.map(h => h.page));
-            maxPage = Math.max(...highlights.map(h => h.page));
-            vol = highlights[0].vol; // Assume single volume for now
-        }
-
-        // Add Context Pages (One before, One after)
-        const startPage = Math.max(1, minPage - 1);
-        const endPage = maxPage + 1; // Limit logic?
-
-        for (let p = startPage; p <= endPage; p++) {
-            // Find boxes for this page
-            const h = highlights.find(x => x.page === p && x.vol === vol);
-            pages.push({
-                vol: vol,
-                page: p,
-                // Suffix is the volume number, not an image index — extract_images.py
-                // writes page{N}_image{volume}.png, which setup_minio.py uploads as
-                // vol{volume}_page{N}_image{volume}.png. Hardcoding _image1 only ever
-                // worked while volume 1 was the sole volume.
-                url: `/scans/vol${vol}_page${p}_image${vol}.png`,
-                // Only column-wide rectangles are drawn and scrolled to: the
-                // stored set also carries stray narrow tokens (a running-head
-                // ";" for Luke 8:11). Filtered HERE, once, so the drawing, the
-                // scroll target, the badge's claimed leaves and the load wait all
-                // see the same set. See highlightBoxes.ts. RULING_20261220p.
-                boxes: h ? columnWideBoxes(h.boxes) : [],
-                // The label is resolved per leaf, not per row: a context page
-                // one either side of the citation is not in the evidence list,
-                // and a leaf with no printed number gets the name of its state
-                // rather than a substituted file page.
-                printedLabel: pageLabel(vol, p, mappings)
-            });
-        }
-
-        return pages;
-    };
-
     // No fixed scan size. The highlight boxes are in the scan's own pixels,
     // and the scans are served as they were measured (setup_minio.py uploads
     // the page PNGs unchanged). Their widths differ by volume (3360, 3424,
@@ -631,7 +574,7 @@ function App() {
     // relabel. Leaving it out would keep one volume's labels on another
     // volume's answer until the evidence object happened to change.
     const galleryPages = useMemo(
-        () => getGalleryPages(activeEvidence, response?.page_mappings),
+        () => galleryPagesFor(activeEvidence, response?.page_mappings),
         [activeEvidence, response?.page_mappings]);
 
     // Memoize dimensions to avoid recreating object on every render
@@ -654,7 +597,7 @@ function App() {
     // Stable handler for visibility changes
     // useCallback ensures this function reference doesn't change unless dependencies do
     const handleVisiblePageChange = useCallback((p: number) => {
-        setVisiblePage(p);
+        setVisibleState({ ev: activeEvidenceRef.current, page: p });
     }, []);
 
     return (
