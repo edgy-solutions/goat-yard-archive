@@ -238,7 +238,7 @@ minio:
   existingSecret: ""
   buckets:
      - name: scans
-       policy: public # Official chart text-based policy or just creates bucket? 
+       policy: download # read-only
        # Official chart 'buckets' config often creates buckets. 
        # 'purge: false' to keep data?
        # Let's keep it simple for now and rely on setup script if buckets key isn't standard in 5.x

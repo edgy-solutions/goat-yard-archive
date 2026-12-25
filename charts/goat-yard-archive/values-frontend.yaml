@@ -182,7 +182,7 @@ minio:
   # incidental. That job failed the 0.3.2 upgrade
   # (revision 31: ImagePullBackOff on the mc image, BackOff x109 over 25m,
   # helm recorded the release `failed` on hook timeout) and failed the same way
-  # at revision 25 in June. The `scans` bucket and its `public` policy already
+  # at revision 25 in June. The `scans` bucket and its read-only policy already
   # exist on the live MinIO, so on prod the job is redundant.
   #
   # Deleting the block here is not sufficient on its own, for two reasons found
