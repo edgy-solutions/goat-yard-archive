@@ -33,6 +33,7 @@ import { captionTarget } from './viewerFocus';
 import { columnWideBoxes } from './highlightBoxes';
 import { expandSentenceIdRange } from './citationRange';
 import { shownCitation } from './sentenceCitation';
+import { initialEvidence } from './initialEvidence';
 
 interface Rect { x: number; y: number; w: number; h: number; }
 
@@ -386,7 +387,7 @@ function App() {
                         (s: { sentence_id: string }) => s.sentence_id && citedSids.has(s.sentence_id)
                     )
                 );
-                setActiveEvidence(firstCited || data.evidence[0]);
+                setActiveEvidence(initialEvidence<EvidenceItem>(data, firstCited));
             } else {
                 setActiveEvidence(null);
             }
