@@ -978,8 +978,10 @@ async def search(request: Request, req: SearchRequest):
             # entry. "No relevant commentary found." is true and useless: for
             # a reference query the reader already knows what they asked for
             # and needs to know whether Gill is silent or the lookup missed.
+            # The site cannot tell an absent verse from a volume not loaded,
+            # so the sentence does not claim Gill is silent.
             answer=("No relevant commentary found." if not _ref_order else
-                    "Gill's commentary has no entry for %s."
+                    "No commentary on %s was found in the volumes on this site."
                     % ", ".join(_ref_order)),
             citations=[],
             evidence=[],
