@@ -8,10 +8,11 @@ What is checked, on `helm template` output:
   LANGFUSE_SECRET_KEY at all, rather than an empty literal.
 - With a Secret named, the LiteLLM container reads LANGFUSE_SECRET_KEY from that
   Secret and key; the reference is not optional; no env entry whose name says
-  SECRET carries a literal value.
+  SECRET carries a literal value. A Secret name and key name found nowhere in
+  the chart are used as given.
 - With a Secret named and an empty key name, the chart refuses to render.
 - A `litellm.langfuse.secretKey` value is refused, with LiteLLM on and off, and
-  the refusal does not echo the value.
+  the refusal does not echo the value. A value that is not truthy (0) is refused too.
 - The prod overlays (values-frontend.yaml, values-backend.yaml) render.
 - The chart renders no Secret holding the key, in any state.
 The check count is asserted at the end.
@@ -28,7 +29,7 @@ except ImportError:
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHART = os.path.join(HERE, "goat-yard-archive")
-EXPECTED_CHECKS = 13
+EXPECTED_CHECKS = 15
 # A made-up marker, not a key: the refusal must not repeat what was passed.
 PROBE_VALUE = "probe-not-a-key-41c9"
 checks, failures = 0, []
@@ -107,6 +108,16 @@ check("LANGFUSE_SECRET_KEY comes from the named Secret and key, not optional",
 check("no env entry whose name says SECRET carries a literal value",
       bool(c) and not any("SECRET" in e.get("name", "").upper() and "value" in e
                           for e in c.get("env", [])), c.get("env"))
+# A Secret name and key name that occur nowhere in the chart: a template that
+# hard-codes either one fails here.
+rc, docs_odd, err = render(sets=["litellm.langfuse.secretKeyFrom.existingSecret=probe-secret-name-5e1",
+                                 "litellm.langfuse.secretKeyFrom.secretKey=PROBE_KEY_NAME_5E1"])
+lc = litellm_containers(docs_odd)
+env = key_env(lc[0]) if len(lc) == 1 else []
+ref = env[0].get("valueFrom", {}).get("secretKeyRef", {}) if len(env) == 1 else {}
+check("a non-default Secret name and key name are used as given",
+      rc == 0 and ref.get("name") == "probe-secret-name-5e1" and ref.get("key") == "PROBE_KEY_NAME_5E1",
+      err or env)
 
 # --- refusals ---------------------------------------------------------------------------------
 rc, _, err = render(sets=NAMED + ["litellm.langfuse.secretKeyFrom.secretKey="])
@@ -120,6 +131,9 @@ rc, _, err = render(sets=["litellm.enabled=false", "litellm.langfuse.secretKey="
 check("the value is refused with LiteLLM off too, without echo",
       rc != 0 and "litellm.langfuse.secretKey is no longer read" in err
       and PROBE_VALUE not in err, err)
+rc, _, err = render(sets=["litellm.langfuse.secretKey=0"])
+check("a value that is not truthy (0) is refused too",
+      rc != 0 and "litellm.langfuse.secretKey is no longer read" in err, err)
 
 # --- prod overlays ----------------------------------------------------------------------------
 rc_f, docs_f, err_f = render(values="values-frontend.yaml")

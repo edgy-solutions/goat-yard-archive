@@ -1,8 +1,9 @@
 {{- /* The Langfuse secret key is read from a Secret the operator creates (0.4.0). The
      chart never holds it: a key passed as a value would be stored in the release
      history and printed by `helm get values`. Refused even with LiteLLM off, for the
-     same reason. The message below never echoes the value. */}}
-{{- if (.Values.litellm.langfuse | default dict).secretKey }}
+     same reason. Any value present is refused (an empty string, 0 or false too);
+     the message below never echoes it. */}}
+{{- if hasKey (.Values.litellm.langfuse | default dict) "secretKey" }}
 {{- fail "litellm.langfuse.secretKey is no longer read: put the Langfuse secret key in a Secret and name it in litellm.langfuse.secretKeyFrom.existingSecret" }}
 {{- end }}
 {{- if .Values.litellm.enabled }}
