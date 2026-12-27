@@ -3,7 +3,7 @@ import { useUser } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
 import { RECORDING_SENTENCE, TERMS_VERSION } from '../recordingTerms';
 import { consentState } from '../consentState';
-import { startPostHog, isPostHogStarted } from '../posthogStart';
+import { startPostHog, isPostHogStarted, clearPostHogStorage } from '../posthogStart';
 
 // When this page load began: an account created after it was created through this build's sign-up.
 const PAGE_LOADED_AT = performance.timeOrigin;
@@ -57,6 +57,8 @@ export default function AnalyticsManager() {
                 if (isPostHogStarted() && posthog.has_opted_in_capturing()) {
                     posthog.opt_out_capturing();
                 }
+                // Storage an earlier build left (see posthogStart.ts): the Privacy page says no PostHog ID is kept.
+                if (!isPostHogStarted()) clearPostHogStorage();
                 setShowConsentModal(true);
             }
         }
@@ -65,6 +67,9 @@ export default function AnalyticsManager() {
         else if (!isSignedIn) {
             // PostHog is not started for a visitor who is not signed in. If it was started earlier in this page
             // load (a sign-out), opt out and clear the identity; the loaded instance stays loaded until reload.
+            // If it is not started, clear storage an earlier build left behind: the Privacy page says the site
+            // "keeps no PostHog ID in your browser" while you are not signed in.
+            if (!isPostHogStarted()) clearPostHogStorage();
             if (isPostHogStarted() && (posthog.has_opted_in_capturing() || posthog.get_property('$user_state') === 'identified')) {
                 posthog.opt_out_capturing();
                 posthog.reset(true); // Clear any old data, the device id included

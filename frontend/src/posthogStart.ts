@@ -11,6 +11,51 @@ export function isPostHogStarted(): boolean {
     return started
 }
 
+// Storage an earlier build left behind: it started PostHog at page load, so a browser that visited then holds
+// ph_<token>_posthog, ph_<token>_primary_window_exists, __ph_opt_in_out_<token> and maybe cookies. The Privacy page
+// says the site "keeps no PostHog ID in your browser" while you are not signed in; for those browsers that is
+// untrue until this runs. It touches only storage and never calls posthog. Does nothing once started.
+const PH_PREFIXES = ['ph_', '__ph_opt_in_out_']
+const isPhName = (n: string) => PH_PREFIXES.some((p) => n.startsWith(p))
+
+export function clearPostHogStorage(): void {
+    if (started) return
+    for (const getStore of [() => window.localStorage, () => window.sessionStorage]) {
+        try {
+            const store = getStore()
+            const names: string[] = []
+            for (let i = 0; i < store.length; i++) {
+                const k = store.key(i)
+                if (k !== null && isPhName(k)) names.push(k)
+            }
+            for (const k of names) store.removeItem(k)
+        } catch {
+            // storage may be blocked
+        }
+    }
+    try {
+        const host = location.hostname
+        const isIp = /^[0-9.]+$/.test(host) || host.includes(':')
+        const labels = host.split('.')
+        const domains: (string | null)[] = [null]
+        if (!isIp) {
+            // for a.b.c.example.com: .b.c.example.com, .c.example.com, .example.com
+            for (let i = 1; i <= labels.length - 2; i++) domains.push('.' + labels.slice(i).join('.'))
+        }
+        const names = document.cookie
+            .split(';')
+            .map((c) => c.split('=')[0].trim())
+            .filter((n) => n && isPhName(n))
+        for (const n of names) {
+            for (const d of domains) {
+                document.cookie = `${n}=; path=/; max-age=0` + (d ? `; domain=${d}` : '')
+            }
+        }
+    } catch {
+        // cookies may be blocked
+    }
+}
+
 // Idempotent. Does nothing when no key is configured.
 export function startPostHog(): void {
     if (started || !POSTHOG_KEY) return
