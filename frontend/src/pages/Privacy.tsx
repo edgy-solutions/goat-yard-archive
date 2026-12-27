@@ -80,8 +80,8 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                                 If you use "Write to us" or "Report a problem" while signed in, PostHog also gets what you wrote, the question on screen if there was one, and which passages were found for it.
                                 <span className="block mt-1">
                                     If you are not signed in, nothing you do is recorded.
-                                    But each page asks PostHog for its settings when it loads.
-                                    PostHog then sees your IP address and an anonymous ID that it keeps in your browser.
+                                    While you are not signed in, this site makes no contact with PostHog and keeps no PostHog ID in your browser.
+                                    PostHog starts only after you sign in and accept our terms.
                                 </span>
                             </li>
                             <li>
@@ -111,7 +111,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
 
                     <section>
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">5. DO WE USE COOKIES AND OTHER TRACKING TECHNOLOGIES?</h2>
-                        <p>Analytics (PostHog) record nothing until you sign in and accept our terms. PostHog keeps an anonymous ID in your browser even before that. See section 2.</p>
+                        <p>Analytics (PostHog) record nothing until you sign in and accept our terms. While you are not signed in, this site makes no contact with PostHog and keeps no PostHog ID in your browser. See section 2.</p>
                     </section>
 
                     <section>

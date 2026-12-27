@@ -3,6 +3,7 @@ import ScanGallery from './components/ScanGallery';
 import Header from './components/Header';
 import { useAuth } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
+import { isPostHogStarted } from './posthogStart';
 import { Toaster, toast } from 'sonner';
 import ReportModal, { type ReportContextKind, type ReportResult } from './components/ReportModal';
 import ResponseActions from './components/ResponseActions';
@@ -182,7 +183,7 @@ function App() {
     // The reply address goes only to /api/feedback, never to analytics (Chris, choice 4: used only to
     // answer that person).
     const handleReportSubmit = async (issueType: string, description: string, replyEmail: string): Promise<ReportResult> => {
-        posthog.capture('user_feedback_submitted', {
+        if (isPostHogStarted()) posthog.capture('user_feedback_submitted', {
             issue_type: issueType,
             description: description,
             user_query: reportContext?.query,
@@ -259,7 +260,7 @@ function App() {
 
         try {
             // Track Search Event (inside the try, so nothing here can leave the dots running)
-            posthog.capture('search_performed', {
+            if (isPostHogStarted()) posthog.capture('search_performed', {
                 query_length: asked.length,
                 is_paid_user: false // TODO: Check actual status if available
             });

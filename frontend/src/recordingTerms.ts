@@ -24,3 +24,6 @@ export const clerkLocalization = {
         },
     },
 };
+
+// The version of the terms an account has accepted. An account is asked once, and again whenever this changes.
+export const TERMS_VERSION = '2026-12-27';

@@ -1,5 +1,6 @@
 import React from 'react';
 import { usePostHog } from 'posthog-js/react';
+import { isPostHogStarted } from '../posthogStart';
 import { toast } from 'sonner';
 
 interface ResponseActionsProps {
@@ -12,7 +13,7 @@ const ResponseActions: React.FC<ResponseActionsProps> = ({ responseId, traceId, 
     const posthog = usePostHog();
 
     const handlePositive = async () => {
-        posthog.capture('feedback_positive', { responseId });
+        if (isPostHogStarted()) posthog.capture('feedback_positive', { responseId });
         toast.success("Thanks for the feedback!");
 
         // Also send to backend feedback endpoint

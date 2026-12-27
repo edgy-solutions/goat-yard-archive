@@ -1,13 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useUser } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
-import { RECORDING_SENTENCE } from '../recordingTerms';
+import { RECORDING_SENTENCE, TERMS_VERSION } from '../recordingTerms';
+import { consentState } from '../consentState';
+import { startPostHog, isPostHogStarted } from '../posthogStart';
+
+// When this page load began: an account created after it was created through this build's sign-up.
+const PAGE_LOADED_AT = performance.timeOrigin;
 
 export default function AnalyticsManager() {
     const { user, isSignedIn, isLoaded } = useUser();
     const posthog = usePostHog();
     const [showConsentModal, setShowConsentModal] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const recordedFor = useRef<string | null>(null);
 
     useEffect(() => {
         // 1. Wait for Clerk to load
@@ -15,16 +21,25 @@ export default function AnalyticsManager() {
 
         // 2. LOGGED IN STRATEGY (The "Partner")
         if (isSignedIn && user) {
-            // Check if they actually agreed (Clerk's Native Field or our Backfill)
-            // Note: casting user to any because legalAcceptedAt might not be in the strict type yet
-            const nativeConsent = (user as any).legalAcceptedAt;
-            // Backfill check for existing users
-            const backfillConsent = (user.unsafeMetadata as any)?.legalConsentDate;
+            // Consent is valid only for this version of the terms (consentState.ts). An account that signed up
+            // in this page load through this build's sign-up has accepted them there: record that once.
+            const state = consentState(user as any, PAGE_LOADED_AT, TERMS_VERSION);
+            if (state === 'record' && !recordedFor.current) {
+                recordedFor.current = user.id;
+                const now = new Date().toISOString();
+                user.update({
+                    unsafeMetadata: { ...user.unsafeMetadata, legalTermsVersion: TERMS_VERSION, legalConsentDate: now }
+                }).catch((err) => {
+                    recordedFor.current = null;
+                    console.error("Failed to save consent:", err);
+                });
+            }
 
-            if (nativeConsent || backfillConsent) {
-                // ✅ They signed the contract -> Turn on Tracking
-                if (!posthog.has_opted_in_capturing()) {
-                    // Every visit starts opted out (main.tsx), so this runs once per visit: no $opt_in event each time.
+            if (state !== 'ask') {
+                // They accepted the terms -> start PostHog (first time only) and turn on tracking
+                startPostHog();
+                if (isPostHogStarted() && !posthog.has_opted_in_capturing()) {
+                    // Every visit starts opted out (posthogStart.ts), so this runs once per visit: no $opt_in event each time.
                     posthog.opt_in_capturing({ captureEventName: false });
 
                     // Identify them now that it is safe
@@ -36,11 +51,10 @@ export default function AnalyticsManager() {
                 // Ensure modal is closed if they have consented
                 setShowConsentModal(false);
             } else {
-                // ⚠️ Edge Case: Old user (you) who created account BEFORE you enabled the setting.
-                // Option B: Show a modal forcing them to accept.
-                console.warn("User logged in but has no legal acceptance date. Requesting consent.");
+                // Signed in, but has not accepted this version of the terms: ask once. PostHog is not started.
+                console.warn("User logged in but has not accepted the current terms. Requesting consent.");
                 // Ensure tracking is off until they consent
-                if (posthog.has_opted_in_capturing()) {
+                if (isPostHogStarted() && posthog.has_opted_in_capturing()) {
                     posthog.opt_out_capturing();
                 }
                 setShowConsentModal(true);
@@ -49,10 +63,9 @@ export default function AnalyticsManager() {
 
         // 3. ANONYMOUS STRATEGY (The "Visitor")
         else if (!isSignedIn) {
-            // Ensure we are NOT tracking anonymous users (as per your compromise)
-            // Every visit starts opted out (main.tsx), so the saved opt-in is gone by now; clear the identity
-            // left from an earlier signed-in visit, too.
-            if (posthog.has_opted_in_capturing() || posthog.get_property('$user_state') === 'identified') {
+            // PostHog is not started for a visitor who is not signed in. If it was started earlier in this page
+            // load (a sign-out), opt out and clear the identity; the loaded instance stays loaded until reload.
+            if (isPostHogStarted() && (posthog.has_opted_in_capturing() || posthog.get_property('$user_state') === 'identified')) {
                 posthog.opt_out_capturing();
                 posthog.reset(true); // Clear any old data, the device id included
             }
@@ -67,6 +80,7 @@ export default function AnalyticsManager() {
             await user.update({
                 unsafeMetadata: {
                     ...user.unsafeMetadata,
+                    legalTermsVersion: TERMS_VERSION,
                     legalConsentDate: new Date().toISOString()
                 }
             });
