@@ -1,3 +1,10 @@
+{{- /* The Langfuse secret key is read from a Secret the operator creates (0.4.0). The
+     chart never holds it: a key passed as a value would be stored in the release
+     history and printed by `helm get values`. Refused even with LiteLLM off, for the
+     same reason. The message below never echoes the value. */}}
+{{- if (.Values.litellm.langfuse | default dict).secretKey }}
+{{- fail "litellm.langfuse.secretKey is no longer read: put the Langfuse secret key in a Secret and name it in litellm.langfuse.secretKeyFrom.existingSecret" }}
+{{- end }}
 {{- if .Values.litellm.enabled }}
 apiVersion: apps/v1
 kind: Deployment
@@ -106,8 +113,16 @@ spec:
           env:
             - name: LANGFUSE_PUBLIC_KEY
               value: {{ .Values.litellm.langfuse.publicKey | quote }}
+            {{- with .Values.litellm.langfuse.secretKeyFrom }}
+            {{- if .existingSecret }}
+            # Not optional: a missing Secret or key stops the pod.
             - name: LANGFUSE_SECRET_KEY
-              value: {{ .Values.litellm.langfuse.secretKey | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret | quote }}
+                  key: {{ required "litellm.langfuse.secretKeyFrom.secretKey must be set when existingSecret is" .secretKey | quote }}
+            {{- end }}
+            {{- end }}
             - name: LANGFUSE_HOST
               value: {{ .Values.litellm.langfuse.host | quote }}
             {{- if .Values.litellm.permitWeakOrUnsetMasterKey }}
