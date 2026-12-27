@@ -3,13 +3,13 @@
     python backend/test_baml_retry_policy.py
 
 The policy is a deterministic property of a text file, so an assertion owns it
-rather than a reviewer's memory. Two things it watches:
+rather than a reviewer's memory. What it watches:
 
   * the BOUND. "retry" without a ceiling is the same defect under a new name,
     so the four numbers are pinned here, not just the policy's existence;
   * the EXCEPTION. The visitor's answer is not retried automatically
-    (24u), so its client must name no retry_policy, in the source and in
-    the shipped client;
+    (24u), so its client must name no retry_policy and must not be a
+    fallback or round-robin client, in the source and in the shipped client;
   * the GENERATE step. baml_client/ is committed and the runtime parses the
     INLINED copy of main.baml, not main.baml itself. Editing the source and
     forgetting `baml-cli generate` (AGENTS.md step 3) leaves a source file
@@ -52,11 +52,16 @@ assert os.path.exists(_INLINED), _INLINED
 _MAIN_TEXT = io.open(_MAIN_BAML, encoding="utf-8").read()
 
 
+_COMMENT = re.compile(r"(^|\s)//.*$")
+
+
 def _strip_comments(text):
     """Drop // comments. The policy's own rationale comment names every token
     this suite looks for, so a probe over the raw text could be satisfied by
-    the explanation of the thing instead of the thing."""
-    return "\n".join(line.split("//")[0] for line in text.splitlines())
+    the explanation of the thing instead of the thing. A `//` starts a comment
+    only at the start of a line or after whitespace, so the `https://` of a
+    base_url line is not cut off."""
+    return "\n".join(_COMMENT.sub(r"\1", line) for line in text.splitlines())
 
 
 def _blocks(text, kind):
@@ -103,6 +108,13 @@ def _inlined_all():
         r'"([A-Za-z0-9_./-]+\.baml)":\s*("(?:[^"\\]|\\.)*")', text)}
     assert "main.baml" in found, ("liveness: no main.baml entry in "
                                   "baml_client/inlinedbaml.py", sorted(found))
+    # The pattern reads only double-quoted one-line literals. An entry written
+    # another way, or a file added without `baml-cli generate`, would be
+    # silently absent, so the shipped set must equal the source set.
+    src = sorted(f for f in os.listdir(_SRC_DIR) if f.endswith(".baml"))
+    assert sorted(found) == src, (
+        "the shipped client's .baml entries differ from baml_src/ (not "
+        "regenerated, or an entry this pattern cannot read)", sorted(found), src)
     return "\n".join(found[k] for k in sorted(found))
 
 
@@ -156,43 +168,112 @@ def test_EVERY_retry_policy_a_client_NAMES_is_actually_defined():
 NO_RETRY = frozenset({"GenerateGillAnswer"})
 
 
-def _baml_aliases(tree):
-    """The names a module binds to the generated client object `b`:
-    `from baml_client[.<module>] import b [as <alias>]`. The first scan read
-    only the literal `b.`, so structured_answer.py's `baml_async.` calls (the
-    visitor's answer) were outside it. Module-wide, not per scope: a different
-    object that shares an alias name is over-counted, never missed."""
-    out = set()
+def _root_name(node):
+    """The plain name an expression hangs from: `ac.b.stream.X` -> "ac",
+    `b.with_options(..).X` -> "b". None when it hangs from no plain name."""
+    while True:
+        if isinstance(node, ast.Attribute):
+            node = node.value
+        elif isinstance(node, ast.Call):
+            node = node.func
+        elif isinstance(node, ast.Subscript):
+            node = node.value
+        else:
+            break
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _baml_roots(tree):
+    """(names bound to the generated client object `b`, every name bound by
+    any baml_client import) in one module. The first scan read only the
+    literal `b.`, so structured_answer.py's `baml_async.` calls (the visitor's
+    answer) were outside it. Covers `from baml_client[.m] import X [as Y]`
+    (including `*`, which binds `b`), `import baml_client[.m] [as Y]`, and a
+    plain rebind `y = <root>` or `y = <root>.b`, to a fixed point.
+    Module-wide, not per scope: a different object that shares a name is
+    over-counted, never missed. Not covered: a client passed in as a
+    parameter, or reached through getattr with a name that is not a literal."""
+    clients, roots = set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "baml_client":
             for a in node.names:
+                if a.name == "*":
+                    clients.add("b")
+                    roots.add("b")
+                    continue
+                roots.add(a.asname or a.name)
                 if a.name == "b":
-                    out.add(a.asname or "b")
-    return out
-
-
-def _backend_baml_calls():
-    """({function name: {"module:alias", ..}}, every alias seen) for each
-    `<alias>.<Name>(..)` call in the backend's own modules, where <alias> is
-    bound to baml_client's `b` in that module. Read with ast, so a string or a
-    comment that looks like a call is not one."""
-    calls, seen = {}, set()
-    # Population: the backend's own modules. Test files and mutation harnesses
-    # (mutate_*.py) are excluded: a harness holds mutant SOURCE as strings, and
-    # one such string (".b.GenerateGillAnswer(") was once read here as a call.
-    for fn in sorted(f for f in os.listdir(_HERE)
-                     if f.endswith(".py") and not f.startswith(("test_", "mutate_"))):
-        text = io.open(os.path.join(_HERE, fn), encoding="utf-8").read()
-        tree = ast.parse(text, fn)
-        aliases = _baml_aliases(tree)
-        seen |= aliases
+                    clients.add(a.asname or "b")
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.split(".")[0] == "baml_client":
+                    roots.add(a.asname or "baml_client")
+    changed = True
+    while changed:
+        changed = False
         for node in ast.walk(tree):
-            f = getattr(node, "func", None)
-            if (isinstance(node, ast.Call) and isinstance(f, ast.Attribute)
-                    and isinstance(f.value, ast.Name) and f.value.id in aliases
-                    and f.attr[:1].isupper()):
-                calls.setdefault(f.attr, set()).add("%s:%s" % (fn, f.value.id))
-    return calls, seen
+            if not (isinstance(node, ast.Assign)
+                    and isinstance(node.value, (ast.Name, ast.Attribute))
+                    and _root_name(node.value) in roots):
+                continue
+            is_client = ((isinstance(node.value, ast.Name) and node.value.id in clients)
+                         or (isinstance(node.value, ast.Attribute) and node.value.attr == "b"))
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    if t.id not in roots:
+                        roots.add(t.id)
+                        changed = True
+                    if is_client and t.id not in clients:
+                        clients.add(t.id)
+                        changed = True
+    return clients, roots
+
+
+def _backend_modules():
+    """The backend's own modules, every folder under backend/ included.
+    Test files and mutation harnesses (mutate_*.py) are excluded: a harness
+    holds mutant SOURCE as strings, and one such string
+    (".b.GenerateGillAnswer(") was once read here as a call."""
+    for d, dirs, files in os.walk(_HERE):
+        dirs[:] = sorted(x for x in dirs
+                         if not x.startswith(".") and x not in ("__pycache__", "node_modules"))
+        for f in sorted(files):
+            if f.endswith(".py") and not f.startswith(("test_", "mutate_")):
+                yield os.path.join(d, f)
+
+
+def _backend_baml_calls(funcs):
+    """({function name: {"module:root", ..}}, every client alias seen,
+    {name: {module, ..}} unresolved) over the backend's own modules.
+
+    A use is any attribute named after a baml_src function (`funcs`) that
+    hangs from a baml_client name: a call, `b.stream.X(..)`,
+    `b.with_options(..).X(..)`, `b.request.X(..)`, an uncalled reference such
+    as `to_thread(b.X, ..)`, or `getattr(b, "X")` with a literal name.
+    Unresolved: `<client>.<Capitalised>` where the name is no baml_src
+    function, such as a call left behind when a BAML function was renamed.
+    Read with ast, so a string or a comment that looks like a call is not one."""
+    calls, seen, unresolved = {}, set(), {}
+    for path in _backend_modules():
+        rel = os.path.relpath(path, _HERE)
+        tree = ast.parse(io.open(path, encoding="utf-8").read(), rel)
+        clients, roots = _baml_roots(tree)
+        seen |= clients
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                root = _root_name(node.value)
+                if root in roots and node.attr in funcs:
+                    calls.setdefault(node.attr, set()).add("%s:%s" % (rel, root))
+                elif (isinstance(node.value, ast.Name) and node.value.id in clients
+                      and node.attr[:1].isupper()):
+                    unresolved.setdefault(node.attr, set()).add(rel)
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                  and node.func.id == "getattr" and len(node.args) >= 2
+                  and _root_name(node.args[0]) in roots
+                  and isinstance(node.args[1], ast.Constant)
+                  and node.args[1].value in funcs):
+                calls.setdefault(node.args[1].value, set()).add("%s:getattr" % rel)
+    return calls, seen, unresolved
 
 
 def _functions_and_retrying_clients(text):
@@ -217,22 +298,24 @@ def _baml_src_text():
 
 
 def test_the_BACKENDs_OWN_baml_functions_resolve_to_a_RETRYING_client():
-    # Derived, not a literal list: find the functions backend/*.py calls through
-    # any alias of baml_client's `b`, look up each one's `client`, require that
-    # client to carry a defined policy. A function moved to a client with no
-    # policy fails here even though nothing in main.baml changed.
-    calls, aliases = _backend_baml_calls()
+    # Derived, not a literal list: find the functions backend/ uses through
+    # any baml_client name, look up each one's `client`, require that client
+    # to carry a defined policy. A function moved to a client with no policy
+    # fails here even though nothing in main.baml changed.
+    funcs, _clients, retrying = _functions_and_retrying_clients(_baml_src_text())
+    calls, aliases, unresolved = _backend_baml_calls(funcs)
     assert calls, "liveness: found no calls through baml_client's b in backend/"
     # The alias the first scan could not see. If it is renamed, update this line.
     assert "baml_async" in aliases, ("liveness: the widened scan did not see "
                                      "structured_answer.py's alias", sorted(aliases))
+    # A renamed BAML function would otherwise drop out of the check silently.
+    assert not unresolved, (
+        "the backend calls these through baml_client's b, but baml_src defines "
+        "no such function: %r" % unresolved)
 
-    funcs, _clients, retrying = _functions_and_retrying_clients(_baml_src_text())
     resolved, unretried = {}, {}
     for name in sorted(calls):
-        body = funcs.get(name)
-        if body is None:
-            continue  # not a baml_src function (a dspy helper, a stub): not this claim
+        body = funcs[name]
         client = _client_of(body)
         assert client, "baml function %s binds no client" % name
         resolved[name] = client
@@ -249,7 +332,8 @@ def test_the_BACKENDs_OWN_baml_functions_resolve_to_a_RETRYING_client():
 
 
 def test_the_visitors_ANSWER_is_NOT_retried_in_source_or_shipped_client():
-    calls, _aliases = _backend_baml_calls()
+    calls, _aliases, _unresolved = _backend_baml_calls(
+        _functions_and_retrying_clients(_baml_src_text())[0])
     stale = sorted(NO_RETRY - set(calls))
     assert not stale, ("NO_RETRY names a function the backend does not call, so "
                        "the exemption is stale: %r" % stale)
@@ -267,6 +351,15 @@ def test_the_visitors_ANSWER_is_NOT_retried_in_source_or_shipped_client():
                 "%s: %s's client %s names retry_policy %s, but the answer is not "
                 "retried automatically (24u)" % (label, name, client,
                                                  _policy_of(clients[client])))
+            # A fallback or round-robin client retries through its children's
+            # policies while naming none itself.
+            assert not re.search(r"\bprovider\s+\"?(fallback|round-robin)\b",
+                                 clients[client]), (
+                "%s: %s's client %s is a fallback or round-robin client, which "
+                "retries through its children" % (label, name, client))
+            assert not re.search(r"\bstrategy\s*\[", clients[client]), (
+                "%s: %s's client %s lists a strategy of other clients" % (
+                    label, name, client))
 
 
 def test_the_GENERATED_client_was_REGENERATED_after_the_source_edit():
