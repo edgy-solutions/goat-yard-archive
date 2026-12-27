@@ -66,6 +66,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                             <li>
                                 <strong>Langfuse</strong> keeps a record of each search that gets an answer (your question, the answer, and technical details), so we can find and fix mistakes.
                                 It does not get your IP address.
+                                Langfuse keeps these records in the EU.
                                 If you are signed in, it gets your account ID, not your name or email address.
                                 If you rate an answer or report a problem with it, that is added to the record.
                                 <span className="block mt-1 text-sm text-[#5D4037]/80">Records made before this change also hold the IP address of visitors who were not signed in.</span>
