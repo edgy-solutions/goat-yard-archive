@@ -39,8 +39,9 @@ export function clearPostHogStorage(): void {
         const labels = host.split('.')
         const domains: (string | null)[] = [null]
         if (!isIp) {
-            // for a.b.c.example.com: .b.c.example.com, .c.example.com, .example.com
-            for (let i = 1; i <= labels.length - 2; i++) domains.push('.' + labels.slice(i).join('.'))
+            // posthog-js tries domain=.<suffix> for every suffix, the full host included (an apex such as
+            // example.com gets domain=.example.com). So for a.example.com: .a.example.com, .example.com.
+            for (let i = 0; i <= labels.length - 2; i++) domains.push('.' + labels.slice(i).join('.'))
         }
         const names = document.cookie
             .split(';')
@@ -63,6 +64,10 @@ export function startPostHog(): void {
     posthog.init(POSTHOG_KEY, {
         api_host: POSTHOG_HOST,
         opt_out_capturing_by_default: true, // Strict Privacy: Defauts to OFF
+        // While opted out, posthog-js keeps nothing in the browser and removes what it kept (posthog-js 1.311:
+        // opt_out_capturing() re-checks persistence and calls remove()). So a sign-out later in the same page
+        // load clears the PostHog ID, as the Privacy page says. Only the opt-out flag itself stays.
+        opt_out_persistence_by_default: true,
         person_profiles: 'identified_only',
         // What a visitor types is hidden in session replays (Chris, ruling 16b1a0111da5adfe). Set here, in the
         // client: posthog-js lets the client's maskAllInputs win over the project setting in PostHog.
