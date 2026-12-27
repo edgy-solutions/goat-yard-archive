@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { galleryPages } from '../src/galleryPages.ts';
+import { galleryPages, emptyViewerMessage, NO_SCAN_PAGE_MESSAGE } from '../src/galleryPages.ts';
 import { visiblePageFor } from '../src/viewerFocus.ts';
 
 // Column-wide: MIN_HIGHLIGHT_WIDTH is 1024 (highlightBoxes.ts); this box is 1100 wide.
@@ -69,4 +69,31 @@ test('PRECONDITION: App.tsx imports galleryPages and visiblePageFor', () => {
     const src = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf8');
     assert.match(src, /import\s*\{[^}]*\bgalleryPages\b[^}]*\}\s*from\s*'\.\/galleryPages\.ts'/);
     assert.match(src, /import\s*\{[^}]*\bvisiblePageFor\b[^}]*\}\s*from\s*'\.\/viewerFocus'/);
+});
+
+test('the empty-viewer words are the approved ones (ruling 24u)', () => {
+    assert.equal(NO_SCAN_PAGE_MESSAGE, 'No scan page is recorded for this passage.');
+});
+
+test('emptyViewerMessage: a chosen passage with no leaf gets the message', () => {
+    const e = ev(null, 1, null);
+    assert.equal(emptyViewerMessage(e, galleryPages(e)), NO_SCAN_PAGE_MESSAGE);
+    const e2 = ev(null, 1, [WIDE]);
+    assert.equal(emptyViewerMessage(e2, galleryPages(e2)), NO_SCAN_PAGE_MESSAGE);
+});
+
+test('emptyViewerMessage: no message with leaves, or with no passage chosen', () => {
+    const e = ev(5, 7, null);
+    assert.equal(galleryPages(e).length, 3);
+    assert.equal(emptyViewerMessage(e, galleryPages(e)), null);
+    assert.equal(emptyViewerMessage(null, []), null);
+});
+
+test('App passes the message to the gallery, and the gallery shows it only with no leaves', () => {
+    const app = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf8');
+    assert.match(app, /import\s*\{[^}]*\bemptyViewerMessage\b[^}]*\}\s*from\s*'\.\/galleryPages\.ts'/);
+    assert.match(app, /emptyMessage=\{emptyViewerMessage\(activeEvidence, galleryPages\)\}/);
+    const gal = readFileSync(fileURLToPath(new URL('../src/components/ScanGallery.tsx', import.meta.url)), 'utf8');
+    assert.match(gal, /\{pages\.length === 0 && emptyMessage && \(/);
+    assert.match(gal, /\{emptyMessage\}<\/p>/);
 });

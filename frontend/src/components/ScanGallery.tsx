@@ -37,6 +37,9 @@ interface ScanGalleryProps {
     // was the first leaf in the list, which is the leaf BEFORE the
     // citation -- D-008's witnessed failure exactly.
     citedPage: number | null;
+    // Shown in place of the leaves when a passage is chosen but none of its leaves can be shown
+    // (see emptyViewerMessage in galleryPages.ts). Null or absent: nothing is shown.
+    emptyMessage?: string | null;
 }
 
 const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: number } | null; shouldFocus?: boolean; onLoaded?: () => void }> = ({ page, originalDims, shouldFocus, onLoaded }) => {
@@ -180,7 +183,7 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
 };
 
 
-const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultImage, onVisiblePageChange, citedPage }) => {
+const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultImage, onVisiblePageChange, citedPage, emptyMessage }) => {
     const containerRef = useRef<HTMLDivElement>(null);
     // Keyed by the scan's URL, not its page number: another volume's page with the same number is a different scan.
     const [imagesLoaded, setImagesLoaded] = useState<Record<string, boolean>>({});
@@ -393,6 +396,9 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
             {/* 2. Scrollable Content Layer */}
             <div className="relative z-10 w-full h-full overflow-y-auto p-4 custom-scrollbar" ref={containerRef}>
                 <div className="w-full mx-auto space-y-12 pb-32 pt-4">
+                    {pages.length === 0 && emptyMessage && (
+                        <p role="status" className="mt-24 text-center font-serif italic text-[#E6D5B8]">{emptyMessage}</p>
+                    )}
                     {pages.map((page) => (
                         <div id={`gallery-page-${page.page}`} key={page.page} className="flex justify-center relative">
                             <div className="max-w-full">

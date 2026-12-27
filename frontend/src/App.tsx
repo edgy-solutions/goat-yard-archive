@@ -30,7 +30,7 @@ import { citedAfter, footnotesForProse } from './answerFootnotes.ts';
 
 import { viewerBadgeLabel, type PageMappings } from './printedPages';
 import { captionTarget, visiblePageFor } from './viewerFocus';
-import { galleryPages as galleryPagesFor } from './galleryPages.ts';
+import { galleryPages as galleryPagesFor, emptyViewerMessage } from './galleryPages.ts';
 import { expandSentenceIdRange } from './citationRange';
 import { shownCitation } from './sentenceCitation';
 
@@ -1106,6 +1106,7 @@ function App() {
                         originalDims={originalDims}
                         onVisiblePageChange={handleVisiblePageChange}
                         citedPage={shown ? shown.page : null}
+                        emptyMessage={emptyViewerMessage(activeEvidence, galleryPages)}
                     />
 
                     {/* Minimalist Overlay Label (Splash Only) */}

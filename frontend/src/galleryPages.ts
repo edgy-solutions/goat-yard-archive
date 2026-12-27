@@ -93,3 +93,11 @@ export function galleryPages(ev: GalleryEvidence | null, mappings?: PageMappings
 
     return pages;
 }
+
+// The words the viewer shows when a passage is chosen but has no leaf to show (ruling 24u, approved wording).
+export const NO_SCAN_PAGE_MESSAGE = 'No scan page is recorded for this passage.';
+
+/** The viewer's empty-state message: only when a passage is chosen and none of its leaves can be shown. */
+export function emptyViewerMessage(ev: GalleryEvidence | null, pages: readonly GalleryPage[]): string | null {
+    return ev && pages.length === 0 ? NO_SCAN_PAGE_MESSAGE : null;
+}
