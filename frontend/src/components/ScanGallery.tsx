@@ -397,7 +397,8 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
             <div className="relative z-10 w-full h-full overflow-y-auto p-4 custom-scrollbar" ref={containerRef}>
                 <div className="w-full mx-auto space-y-12 pb-32 pt-4">
                     {pages.length === 0 && emptyMessage && (
-                        <p role="status" className="mt-24 text-center font-serif italic text-[#E6D5B8]">{emptyMessage}</p>
+                        // With no pages the background picture is at full strength, so the words sit on their own dark panel.
+                        <p role="status" className="mx-auto mt-24 w-fit max-w-md rounded-lg bg-[#1A1410]/85 px-5 py-3 text-center font-serif italic text-[#F5EBDD]">{emptyMessage}</p>
                     )}
                     {pages.map((page) => (
                         <div id={`gallery-page-${page.page}`} key={page.page} className="flex justify-center relative">
