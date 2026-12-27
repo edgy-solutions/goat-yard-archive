@@ -70,9 +70,6 @@ const Terms: React.FC<TermsProps> = ({ onClose }) => {
                             <li>
                                 <strong>No Theological Authority:</strong> This tool is for research assistance only and does not constitute pastoral advice, doctrinal authority, or absolute truth. Edgy Solutions is not liable for any theological errors or misunderstandings resulting from the use of this Service.
                             </li>
-                            <li>
-                                <strong>Feedback Ownership:</strong> Any feedback, error reports, or theological corrections you provide to us shall be the intellectual property of Edgy Solutions, which we may use to train our models without compensation to you.
-                            </li>
                         </ul>
                     </div>
                     {/* ------------------------------------------------ */}
