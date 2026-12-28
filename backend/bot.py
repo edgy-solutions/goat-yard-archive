@@ -30,6 +30,13 @@ try:
 except ImportError:
     import answer_deadline  # type: ignore
 
+# Scripture sentences in the context are marked by matching the KJV text of their
+# own verse, not by position (ruling 20261221h item 2; backend/scripture_marks.py).
+try:
+    from . import scripture_marks
+except ImportError:
+    import scripture_marks  # type: ignore
+
 
 # ---------------------------------------------------------------------------
 # Verbatim quote verification (see ADR-0006).
@@ -145,8 +152,8 @@ def _write_back_labels(answer: str, rewrites: Dict[str, str]) -> str:
     return answer
 
 
-def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, str]]:
-    """Build {sentence_id_in_brackets: {"gill": ..., "kjv": ...}} from chunks.
+def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, object]]:
+    """Build {sentence_id_in_brackets: {"gill": ..., "kjv": ..., "scripture": bool}}.
 
     Sources are kept separate so verification can track quote provenance:
 
@@ -166,8 +173,14 @@ def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, str]
     Why the chunk's full Gill text (not just one sentence):
     The model legitimately stitches quotes across consecutive sentences of
     the same chunk, so per-sentence verification produces false positives.
+
+    Scripture sentences (scripture_marks.is_scripture: the sentence is the
+    verse's own words, decided by content) are Gill's lemma, not Gill's
+    commentary. Their text goes to the "kjv" side, so quoting them verifies
+    as verbatim but never counts as quoting Gill, whichever SID it is
+    attached to. "scripture" is True on the SID of each such sentence.
     """
-    out: Dict[str, Dict[str, str]] = {}
+    out: Dict[str, Dict[str, object]] = {}
     for chunk in context_chunks:
         verse_ref = chunk.get("verse_ref", "")
         kjv = ""
@@ -179,21 +192,31 @@ def _build_chunks_by_sid(context_chunks: List[dict]) -> Dict[str, Dict[str, str]
             pass
 
         gill_parts: List[str] = []
+        scripture_parts: List[str] = []
         sentence_ids: List[str] = []
+        marked_sids: set = set()
         for sent in (chunk.get("sentence_data") or []):
             sid = sent.get("sentence_id")
             text = sent.get("text") or ""
+            marked = bool(text) and scripture_marks.is_scripture(text, kjv)
             if sid:
                 sentence_ids.append(f"[{sid}]")
+                if marked:
+                    marked_sids.add(f"[{sid}]")
             if text:
-                gill_parts.append(text)
+                (scripture_parts if marked else gill_parts).append(text)
         # Fallback to the chunk's combined `content` if sentence_data is missing.
         if not sentence_ids and chunk.get("content"):
             gill_parts.append(chunk["content"])
         gill = " ".join(gill_parts)
+        kjv_side = " \n ".join([kjv] + scripture_parts).strip() if scripture_parts else kjv
 
         for sid_bracketed in sentence_ids:
-            out[sid_bracketed] = {"gill": gill, "kjv": kjv}
+            out[sid_bracketed] = {
+                "gill": gill,
+                "kjv": kjv_side,
+                "scripture": sid_bracketed in marked_sids,
+            }
     return out
 
 
@@ -307,6 +330,12 @@ def _repair_quotes_in_answer(
     Gill SID must have at least one Gill-side quote attached. If not, emit
     a no_gill_quote_for_citation failure — Gill was summarized, not quoted.
 
+    A cited SID marked Scripture (sources["scripture"]) is the verse, not a
+    Gill citation: it carries no Gill-quote obligation, as a scripture_quote
+    in the structured renderer never enters the citation list. But an answer
+    whose every cited SID is Scripture has quoted no Gill at all, and emits
+    scripture_only_answer.
+
     Returns (repaired_answer, repairs, failures).
     """
     repairs: List[dict] = []
@@ -385,6 +414,13 @@ def _repair_quotes_in_answer(
     # nothing at all — to a Gill citation, summarizing Gill rather than
     # quoting him.
     cited_sids = {f"[{m.group(1)}]" for m in _ANY_CITE_RE.finditer(answer or "")}
+    in_context = [s for s in sorted(cited_sids) if s in chunks_by_sid]
+    if in_context and all(chunks_by_sid[s].get("scripture") for s in in_context):
+        failures.append({
+            "quote": "",
+            "sentence_id": "",
+            "reason": "scripture_only_answer",
+        })
     for sid in sorted(cited_sids):
         if sid not in chunks_by_sid:
             # 'cited_sid_not_in_context' was already added above if a quote
@@ -392,6 +428,9 @@ def _repair_quotes_in_answer(
             # because the upstream citation validator already rejects them.
             continue
         if sid in sids_with_gill_quote:
+            continue
+        if chunks_by_sid[sid].get("scripture"):
+            # The verse, cited for the reader's navigation: no Gill obligation.
             continue
         failures.append({
             "quote": "",
@@ -1032,6 +1071,7 @@ class GroundedGillBot(dspy.Module):
         # We need to explicitly include the [Vol, Page] metadata in the text so the model can see it.
         formatted_context = ""
         valid_citations = set()
+        scripture_sids: set = set()
         
         for chunk in context_chunks:
             citation_tag = chunk.get("citation", "Unknown") # e.g. [Vol 1, p. 287]
@@ -1056,7 +1096,12 @@ class GroundedGillBot(dspy.Module):
                     s_id = sent.get("sentence_id", "")
                     # Use FULL ID to ensure global uniqueness across multiple verses
                     text = sent.get("text", "")
-                    formatted_context += f"[{s_id}] {text}\n"
+                    # A sentence that is the verse's own words is marked in its
+                    # line, decided by content (scripture_marks), not position.
+                    marked = scripture_marks.is_scripture(text, scripture_text)
+                    if marked:
+                        scripture_sids.add(f"[{s_id}]")
+                    formatted_context += scripture_marks.context_line(s_id, text, marked) + "\n"
                     valid_citations.add(f"[{s_id}]")
             else:
                  # Fallback to blob
@@ -1102,7 +1147,7 @@ class GroundedGillBot(dspy.Module):
                 for viol in structured_violations:
                     print(f"  {viol}")
             rendered, structured_citations, structured_meta = structured_answer.render(
-                gill_answer, available_books
+                gill_answer, available_books, scripture_sids=scripture_sids
             )
             structured_payload = structured_answer.to_payload(gill_answer)
             if structured_meta.get("zone3_notes"):
