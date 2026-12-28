@@ -146,6 +146,33 @@ test("a trace id also goes to the backend's Langfuse score", async () => {
   assert.equal(JSON.parse(back[0].init.body).trace_id, "abc-123");
 });
 
+test("only a wrong-or-odd-answer report scores the trace; every other type keeps the trace without a score", async () => {
+  for (const issue_type of ["site_problem", "gill_text", "question_or_hello", "other"]) {
+    calls = [];
+    waits = [];
+    env.FEEDBACK_DB = fakeDb();
+    const r = await handleFeedback(req({ issue_type, comment: "a note", context: "answer", trace_id: "abc-123" }), env, ctx);
+    assert.equal(r.status, 202, issue_type);
+    await Promise.all(waits);
+    assert.equal(env.FEEDBACK_DB.rows[0][5], "abc-123", issue_type + ": the D1 row keeps the trace id");
+    const slack = calls.filter((c) => c.url === HOOK);
+    assert.equal(slack.length, 1, issue_type);
+    assert.match(JSON.parse(slack[0].init.body).text, /^Trace: abc-123$/m, issue_type + ": Slack shows the trace");
+    assert.equal(calls.filter((c) => c.url.includes("backend.example.invalid")).length, 0, issue_type + ": no score sent");
+  }
+  calls = [];
+  waits = [];
+  env.FEEDBACK_DB = fakeDb();
+  const r = await handleFeedback(req({ issue_type: "answer_problem", comment: "a note", context: "answer", trace_id: "abc-123" }), env, ctx);
+  assert.equal(r.status, 202);
+  await Promise.all(waits);
+  const back = calls.filter((c) => c.url.includes("backend.example.invalid"));
+  assert.equal(back.length, 1, "control: answer_problem scores once");
+  const sent = JSON.parse(back[0].init.body);
+  assert.equal(sent.trace_id, "abc-123");
+  assert.equal(sent.score, 0);
+});
+
 test("refusals: bad type, bad context, bad trace, too long, oversize body, not JSON, GET", async () => {
   const cases = [
     [{ ...good, issue_type: "praise" }, 400],
@@ -221,7 +248,7 @@ test("Helpful with no backend setting: 503, nothing sent", async () => {
 
 test("reply email: stored with the report and shown in Slack, escaped; never sent to the backend", async () => {
   const email = "reader@example.org";
-  const body = { ...good, trace_id: "abc123", reply_email: "  " + email + " " };
+  const body = { ...good, issue_type: "answer_problem", context: "answer", trace_id: "abc123", reply_email: "  " + email + " " };
   const r = await handleFeedback(req(body), env, ctx);
   assert.equal(r.status, 202);
   assert.equal(env.FEEDBACK_DB.rows[0][7], email, "stored trimmed, in the reply_email column");

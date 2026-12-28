@@ -43,9 +43,15 @@
     color: #2C241B;
 }
 
+/* The dark wood fill and pale gold words of the two main buttons: Send in "Write to us" and
+   "I Agree & Continue" in the consent box.  .bg-wood was dropped in an earlier clean-up while both
+   buttons still used it, which left them as bronze words with no fill on the cream form. */
+.bg-wood {
+    background-color: #3E2723;
+}
+
 .text-gold {
-    color: #B45309;
-    /* Darker Gold/Bronze for better contrast on cream */
+    color: #FFECB3;
 }
 
 /* ============================================
@@ -57,6 +63,9 @@
 .header-container {
     gap: 0.5rem;
     /* gap-2 */
+    /* Neither group may shrink on a phone, so when the screen is too narrow for both, About, Contact and
+       Sign In move to a second row instead of running off the right edge, where the page's frame hides them. */
+    flex-wrap: wrap;
 }
 
 .header-left {
@@ -71,6 +80,8 @@
     gap: 0.75rem;
     /* gap-3 */
     flex-shrink: 0;
+    margin-left: auto;
+    /* keeps the group at the right, on its own row too */
 }
 
 .header-nav {
@@ -88,6 +99,7 @@
     .header-container {
         gap: 0;
         /* Remove gap */
+        flex-wrap: nowrap;
     }
 
     .header-left {
@@ -166,6 +178,5 @@
     flex: 1;
     overflow-y: auto;
     padding: 1.5rem;
-    padding-bottom: 15rem;
-    /* Room for search bar */
+    /* No extra room at the end: the content wrapper is padded by the search bar's measured height (App.tsx). */
 }

@@ -4,7 +4,8 @@
 // The page shows "thank you" only on that answer (Chris, 2026-12-20: "success shows only when the server
 // confirms it").  After the answer, best effort and never changing it:
 //   - forward the report to one Slack channel through an incoming webhook, visitor text escaped;
-//   - when the report carries a trace id, pass it to the backend's Langfuse score.
+//   - when the report carries a trace id and is "A wrong or odd answer", pass it to the backend's Langfuse score
+//     (the other choices keep the trace id in D1 and Slack but do not score it).
 //
 // Bindings and settings (none of them in this file):
 //   FEEDBACK_DB                D1 database holding the `feedback` table (migrations/0001 to 0003)
@@ -45,6 +46,8 @@ export const ISSUE_LABELS = {
 export const ISSUE_TYPES = Object.keys(ISSUE_LABELS);
 // Messages that need words to say anything.
 const NEEDS_WORDS = ["question_or_hello", "other"];
+// Only a message about the answer says the answer failed; the others keep the trace id but do not score it.
+const SCORED_TYPES = ["answer_problem"];
 // A view name is checked by shape, not by a list, so a part of the site added later is not refused.
 const VIEW = /^[a-z_]{1,30}$/;
 export const CONTEXTS = ["answer", "before_search", "after_failure", "who_we_are"];
@@ -156,7 +159,7 @@ async function forward(env, id, report, receivedAt) {
   } catch {
     // The report itself is stored; only its forward status is missing.
   }
-  if (report.trace_id && env.TUNNEL_HOST) {
+  if (report.trace_id && SCORED_TYPES.includes(report.issue_type) && env.TUNNEL_HOST) {
     try {
       await fetch(`https://${env.TUNNEL_HOST}/api/feedback`, {
         method: "POST",

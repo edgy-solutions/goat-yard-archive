@@ -13,7 +13,7 @@ const Contact: React.FC<PageProps> = ({ onClose, onReport }) => {
             {/* Custom Header for Overlay */}
             <div className="sticky top-0 z-50 bg-[#FDFBF7] border-b border-[#D7CCC8] px-6 py-4 flex justify-between items-center shadow-sm">
                 <h1 className="text-xl font-bold text-[#3E2723]">Contact & Support</h1>
-                <button onClick={onClose} className="text-[#8D6E63] hover:text-[#3E2723] text-sm font-bold px-3 py-1 bg-[#EFEBE9] rounded hover:bg-[#D7CCC8] transition-colors">
+                <button onClick={onClose} className="text-[#81645A] hover:text-[#3E2723] text-sm font-bold px-3 py-1 bg-[#EFEBE9] rounded hover:bg-[#D7CCC8] transition-colors">
                     Close
                 </button>
             </div>
@@ -32,11 +32,11 @@ const Contact: React.FC<PageProps> = ({ onClose, onReport }) => {
                         <ul className="list-none pl-0">
                             <li className="mb-2">
                                 <strong>Email: </strong>
-                                <a href="mailto:support@goatyardarchive.org" className="text-amber-800 hover:text-amber-600 hover:underline">support@goatyardarchive.org</a>
+                                <a href="mailto:support@goatyardarchive.org" className="text-amber-800 underline hover:text-amber-600">support@goatyardarchive.org</a>
                             </li>
                             <li className="mb-2">
                                 <strong>Web: </strong>
-                                <a href="https://www.edgy-solutions.com" target="_blank" rel="noopener noreferrer" className="text-amber-800 hover:text-amber-600 hover:underline">www.edgy-solutions.com</a>
+                                <a href="https://www.edgy-solutions.com" target="_blank" rel="noopener noreferrer" className="text-amber-800 underline hover:text-amber-600">www.edgy-solutions.com</a>
                             </li>
                         </ul>
                     </section>
@@ -51,7 +51,7 @@ const Contact: React.FC<PageProps> = ({ onClose, onReport }) => {
                         <ul className="list-none pl-0">
                             <li className="mb-2">
                                 <strong>Church Website: </strong>
-                                <a href="https://www.rogersvillebaptistchurch.org/" target="_blank" rel="noopener noreferrer" className="text-amber-800 hover:text-amber-600 hover:underline">rogersvillebaptistchurch.org</a>
+                                <a href="https://www.rogersvillebaptistchurch.org/" target="_blank" rel="noopener noreferrer" className="text-amber-800 underline hover:text-amber-600">rogersvillebaptistchurch.org</a>
                             </li>
                         </ul>
                     </section>
@@ -65,13 +65,13 @@ const Contact: React.FC<PageProps> = ({ onClose, onReport }) => {
                         <ul className="list-none pl-0">
                             <li className="mb-3">
                                 <strong>Baptist Standard Bearer: </strong>
-                                <a href="https://www.standardbearer.org/" target="_blank" rel="noopener noreferrer" className="text-amber-800 hover:text-amber-600 hover:underline">standardbearer.org</a>
+                                <a href="https://www.standardbearer.org/" target="_blank" rel="noopener noreferrer" className="text-amber-800 underline hover:text-amber-600">standardbearer.org</a>
                                 <br />
                                 <span className="text-sm text-[#5D4037]">A long-established reprinter of historic Baptist literature, including older editions of Gill and many of his contemporaries.</span>
                             </li>
                             <li className="mb-3">
                                 <strong>Northpass Press: </strong>
-                                <a href="https://northpass.press/" target="_blank" rel="noopener noreferrer" className="text-amber-800 hover:text-amber-600 hover:underline">northpass.press</a>
+                                <a href="https://northpass.press/" target="_blank" rel="noopener noreferrer" className="text-amber-800 underline hover:text-amber-600">northpass.press</a>
                                 <br />
                                 <span className="text-sm text-[#5D4037]">A small press in the developer's family, working to bring Gill and other Baptist works to print in clean modern editions.</span>
                             </li>
@@ -92,7 +92,7 @@ const Contact: React.FC<PageProps> = ({ onClose, onReport }) => {
                         </button>
                         <p className="mt-4 mb-0 text-sm text-[#5D4037]">
                             Prefer email? Write to{' '}
-                            <a href="mailto:support@goatyardarchive.org" className="text-amber-800 hover:text-amber-600 hover:underline">support@goatyardarchive.org</a>.
+                            <a href="mailto:support@goatyardarchive.org" className="text-amber-800 underline hover:text-amber-600">support@goatyardarchive.org</a>.
                         </p>
                     </section>
 
