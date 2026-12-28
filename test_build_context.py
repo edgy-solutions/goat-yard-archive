@@ -353,10 +353,16 @@ def test_the_REAL_checker_REFUSES_instead_of_passing_when_it_cannot_run():
     p = subprocess.run([sys.executable, "-B", CHECKER], cwd=HERE,
                        capture_output=True, text=True, errors="replace")
     out = (p.stdout or "") + (p.stderr or "")
-    probe = subprocess.run(
-        ["docker", "version", "--format", "{{.Server.Version}}"],
-        capture_output=True, text=True)
-    daemon = probe.returncode == 0 and probe.stdout.strip()
+    # No docker PROGRAM is the no-daemon case too. Before 2026-12-22 the probe
+    # below raised FileNotFoundError there, so on a machine without docker this
+    # test crashed instead of asserting the refusal it exists to assert.
+    try:
+        probe = subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"],
+            capture_output=True, text=True)
+        daemon = probe.returncode == 0 and probe.stdout.strip()
+    except OSError:
+        daemon = False
     if daemon:
         assert p.returncode in (0, 1), (p.returncode, out[-1500:])
         assert p.returncode != 3, (
@@ -366,6 +372,29 @@ def test_the_REAL_checker_REFUSES_instead_of_passing_when_it_cannot_run():
             "no daemon is reachable and the checker exited %d instead of "
             "refusing: %s" % (p.returncode, out[-1500:]))
         assert "REFUSED" in out and "not a pass" in out, out[-1500:]
+
+
+def test_the_REAL_checker_REFUSES_when_there_is_NO_docker_program():
+    # The no-PROGRAM branch, driven on every machine: the checker is run with a
+    # PATH that holds nothing, so no docker can be found whether or not this
+    # machine has one. The test above can only reach the branch its machine
+    # happens to be on; this one does not depend on that.
+    import tempfile
+    empty = tempfile.mkdtemp(prefix="no_docker_")
+    try:
+        env = dict(os.environ)
+        env["PATH"] = empty
+        p = subprocess.run([sys.executable, "-B", CHECKER], cwd=HERE, env=env,
+                           capture_output=True, text=True, errors="replace")
+    finally:
+        os.rmdir(empty)
+    out = (p.stdout or "") + (p.stderr or "")
+    assert p.returncode == 3, (
+        "no docker program and the checker exited %d instead of refusing: %s"
+        % (p.returncode, out[-1500:]))
+    assert "REFUSED" in out and "not a pass" in out, out[-1500:]
+    assert "no docker program" in out, out[-1500:]
+    assert "Traceback" not in out, out[-1500:]
 
 
 def test_the_UI_context_is_NAMED_as_unprotected():
@@ -387,7 +416,7 @@ if __name__ == "__main__":
         print("UNRUN  no Dockerfile at %s -- these checks did not run" % HERE)
         sys.exit(2)
 
-    EXPECTED_TEST_COUNT = 15
+    EXPECTED_TEST_COUNT = 16
     tests = [(k, v) for k, v in sorted(globals().items())
              if k.startswith("test_")]
     if len(tests) != EXPECTED_TEST_COUNT:

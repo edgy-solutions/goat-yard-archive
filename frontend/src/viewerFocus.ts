@@ -255,6 +255,19 @@ export function captionTarget(
     return { page: mostVisible, basis: 'reader-scrolled-away', citedPage };
 }
 
+/**
+ * The most-visible page the gallery reported, but only for the evidence it was reported for. The gallery reports
+ * on scroll; until it reports again for a new verse, the stored page belongs to the previous verse and must not
+ * caption this one. Identity, not equality: two items with equal fields are still two items. Null when nothing
+ * was reported for `current`.
+ */
+export function visiblePageFor<E>(
+    stored: { ev: E; page: number } | null,
+    current: E | null,
+): number | null {
+    return stored !== null && stored.ev === current ? stored.page : null;
+}
+
 /** One leaf in the gallery, as far as the scroll decision is concerned. */
 export interface GalleryLeaf {
     /** The scan FILE page. */
@@ -289,4 +302,21 @@ export function pagesBlockingScroll(
         if (needed && !loaded[p.page]) blocking.push(p.page);
     }
     return blocking.sort((a, b) => a - b);
+}
+
+/**
+ * The gallery records a loaded scan by its URL, because another volume's page
+ * with the same number is a different scan. pagesBlockingScroll reads by file
+ * page. Passing the URL-keyed record straight through finds no page loaded, so
+ * the cited leaf blocks for ever and the viewer never scrolls. This is the one
+ * place the two keys meet: a page counts as loaded only when the scan at its
+ * current URL has loaded.
+ */
+export function loadedByPage(
+    pages: { page: number; url: string }[],
+    loadedByUrl: Record<string, boolean>,
+): Record<number, boolean> {
+    const out: Record<number, boolean> = {};
+    for (const p of pages) out[p.page] = loadedByUrl[p.url] === true;
+    return out;
 }

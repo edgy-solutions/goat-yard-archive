@@ -20,6 +20,7 @@ No cluster, no network. Two kinds of check:
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import sys
@@ -30,7 +31,7 @@ sys.path.insert(0, HERE)
 
 import accept_0_3_3 as acc  # noqa: E402
 
-EXPECTED_CHECKS = 66
+EXPECTED_CHECKS = 98
 checks = []
 
 
@@ -45,10 +46,95 @@ def read(rel: str) -> str:
 
 # --- 1. anti-drift: the copied constants still match their sources ----------
 main_py = read("backend/main.py")
+bot_py = read("backend/bot.py")
+
+
+def _module_assigns(tree, name):
+    out = []
+    for n in tree.body:
+        if isinstance(n, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == name for t in n.targets):
+                out.append(n)
+        elif isinstance(n, ast.AnnAssign):
+            if isinstance(n.target, ast.Name) and n.target.id == name and n.value:
+                out.append(n)
+    return out
+
+
+def _eval_node(node, ns):
+    return eval(compile(ast.Expression(node.value), "<source>", "eval"), ns)
+
+
+def _module_funcs(tree, name):
+    return [n for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == name]
+
+
+def _body_dump(fn):
+    body = list(fn.body)
+    if (body and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        body = body[1:]
+    return ast.dump(ast.Module(body=body, type_ignores=[]))
+
+
+main_tree = ast.parse(main_py)
+bot_tree = ast.parse(bot_py)
+
+# a probe that misses must fail, not pass: each source is found exactly once
+_m_label = _module_assigns(main_tree, "_SID_LABEL")
+_m_re = _module_assigns(main_tree, "_SID_IN_ANSWER_RE")
+check("backend/main.py assigns _SID_LABEL exactly once (the probe did not miss)",
+      len(_m_label), 1)
+check("backend/main.py assigns _SID_IN_ANSWER_RE exactly once (the probe did not "
+      "miss)", len(_m_re), 1)
+_main_label = _main_re = None
+if len(_m_label) == 1 and len(_m_re) == 1:
+    _main_label = _eval_node(_m_label[0], {"re": re})
+    _main_re = _eval_node(_m_re[0], {"re": re, "_SID_LABEL": _main_label})
+check("acc._SID_LABEL is still backend/main.py's _SID_LABEL",
+      acc._SID_LABEL == _main_label and _main_label is not None, True)
 check("SID_RE is still backend/main.py's pattern",
-      acc.SID_RE.pattern in main_py, True)
-check("...and backend/main.py really does define one (the probe did not miss)",
-      "_SID_IN_ANSWER_RE" in main_py, True)
+      _main_re is not None and acc.SID_RE.pattern == _main_re.pattern, True)
+
+_b_max = _module_assigns(bot_tree, "MAX_CITE_RANGE")
+_b_parse = _module_assigns(bot_tree, "_CITE_LABEL_PARSE_RE")
+check("backend/bot.py assigns MAX_CITE_RANGE exactly once", len(_b_max), 1)
+check("backend/bot.py assigns _CITE_LABEL_PARSE_RE exactly once",
+      len(_b_parse), 1)
+_bot_max = _bot_parse = None
+if len(_b_max) == 1 and len(_b_parse) == 1:
+    _bot_max = _eval_node(_b_max[0], {"re": re})
+    _bot_parse = _eval_node(_b_parse[0], {"re": re})
+check("MAX_CITE_RANGE is still backend/bot.py's value",
+      _bot_max is not None and acc.MAX_CITE_RANGE == _bot_max, True)
+check("_CITE_LABEL_PARSE_RE is still backend/bot.py's pattern",
+      _bot_parse is not None
+      and acc._CITE_LABEL_PARSE_RE.pattern == _bot_parse.pattern, True)
+
+_b_any = _module_assigns(bot_tree, "_ANY_CITE_RE")
+_b_sign = _module_assigns(bot_tree, "_CITE_SIGN_RE")
+check("backend/bot.py assigns _ANY_CITE_RE exactly once", len(_b_any), 1)
+check("backend/bot.py assigns _CITE_SIGN_RE exactly once", len(_b_sign), 1)
+_bot_any = _bot_sign = None
+if len(_b_any) == 1 and len(_b_sign) == 1:
+    _bot_any = _eval_node(_b_any[0], {"re": re})
+    _bot_sign = _eval_node(_b_sign[0], {"re": re})
+check("_ANY_CITE_RE is still backend/bot.py's pattern",
+      _bot_any is not None and acc._ANY_CITE_RE.pattern == _bot_any.pattern, True)
+check("_CITE_SIGN_RE is still backend/bot.py's pattern",
+      _bot_sign is not None and acc._CITE_SIGN_RE.pattern == _bot_sign.pattern, True)
+
+_bot_fn = _module_funcs(bot_tree, "expand_cite_labels")
+_acc_fn = _module_funcs(ast.parse(read("evals/accept_0_3_3.py")),
+                        "expand_cite_labels")
+check("backend/bot.py defines expand_cite_labels exactly once", len(_bot_fn), 1)
+check("evals/accept_0_3_3.py defines expand_cite_labels exactly once",
+      len(_acc_fn), 1)
+check("expand_cite_labels body (docstring aside) is still backend/bot.py's",
+      len(_bot_fn) == 1 and len(_acc_fn) == 1
+      and _body_dump(_bot_fn[0]) == _body_dump(_acc_fn[0]), True)
 
 vf = read("charts/goat-yard-archive/values-frontend.yaml")
 check("API_DIGEST matches the prod chart pin", acc.API_DIGEST in vf, True)
@@ -122,8 +208,8 @@ check("...and checksum/secret with it, the other half of 7f68d52",
 # owns; the chapter item uses it as a denylist, so a drifted copy would make
 # that item pass on silence.
 sa_py = read("backend/structured_answer.py")
-check("REGRET_PREFIX is still backend/structured_answer.py's sentence",
-      acc.REGRET_PREFIX in sa_py, True)
+check("one of REGRET_PREFIXES is still backend/structured_answer.py's sentence",
+      any(p in sa_py for p in acc.REGRET_PREFIXES), True)
 check("...and structured_answer.py really defines the template (the probe "
       "did not miss)", "FLAT_REFUSAL_TEMPLATE" in sa_py, True)
 
@@ -195,6 +281,67 @@ check("a cited SID absent from the context is a FAULT naming ADR-0006",
 fault, _ = acc.witness_draw(doc(answer="Gill says [ABC_S1].", verified=False))
 check("verified=False is a FAULT even when every cited SID resolves",
       fault is not None and "verified=False" in fault, True)
+
+# F5: a chapter-end label is mixed case (NUMBERS_10_End_S1). The verifier in
+# backend/main.py reads it, so this copy must too: an answer citing only one is
+# a clean draw, not "cites no sentence id".
+fault, obs = acc.witness_draw(doc(answer="Gill says [NUMBERS_10_End_S1].",
+                                  sids=("NUMBERS_10_End_S1",)))
+check("an answer citing only a chapter-end label is a clean draw (F5)", fault, None)
+check("...and that label is recorded as cited", obs["cited"], ["NUMBERS_10_End_S1"])
+
+# F22: groups, ranges, mixed case, padding. A range "S1-S2" is zero-padded to
+# at least two digits by expand_cite_labels, so the context must hold ABC_S01
+# and ABC_S02 (not ABC_S1, ABC_S2) for it to resolve.
+fault, obs = acc.witness_draw(doc(answer="Gill says [ABC_S1, ABC_S2].",
+                                  sids=("ABC_S1", "ABC_S2")))
+check("a group [ABC_S1, ABC_S2] is a clean draw", fault, None)
+check("...and both labels are listed as cited", obs["cited"],
+      ["ABC_S1", "ABC_S2"])
+
+fault, obs = acc.witness_draw(doc(answer="Gill says [ABC_S1-S2].",
+                                  sids=("ABC_S01", "ABC_S02")))
+check("a range [ABC_S1-S2] is clean when the context holds the padded labels",
+      fault, None)
+check("...and the range is listed expanded and padded", obs["cited"],
+      ["ABC_S01", "ABC_S02"])
+
+fault, _ = acc.witness_draw(doc(answer="Gill says [ABC_S1-S2].",
+                                sids=("ABC_S1", "ABC_S2")))
+check("...but a range against UNPADDED context labels is a FAULT (exact "
+      "spelling)", fault is not None and "cited_sid_not_in_context" in fault,
+      True)
+
+fault, obs = acc.witness_draw(doc(answer="Gill says [NUMBERS_10_End_S01].",
+                                  sids=("NUMBERS_10_End_S01",)))
+check("a mixed-case chapter-end label is a clean draw", fault, None)
+check("...and it is listed as written", obs["cited"], ["NUMBERS_10_End_S01"])
+
+fault, obs = acc.witness_draw(doc(answer="Gill says [ ABC_S1 ].",
+                                  sids=("ABC_S1",)))
+check("a padded bracket [ ABC_S1 ] is a clean draw", fault, None)
+check("...and the padding is not part of the label", obs["cited"], ["ABC_S1"])
+
+fault, obs = acc.witness_draw(doc(answer="Gill says [ABC_S3-S1].",
+                                  sids=("ABC_S1", "ABC_S2", "ABC_S3")))
+check("an unreadable bracket (reversed range) is a FAULT, not a pass",
+      fault is not None and "cited_sid_not_in_context" in fault, True)
+check("...and the unreadable text is what is listed as cited", obs["cited"],
+      ["ABC_S3-S1"])
+
+for _ans in ("Gill says [ABC_S01]. Also [ABC_S01 XYZ_S09].",
+             "Gill says [ABC_S01]. Also [ABC_S01,].",
+             "Gill says [ABC_S01]. Also [ABC_S01,,XYZ_S09].",
+             "Gill says [ABC_S01]. Also [ABC_S01 - S02].",
+             "Gill says [ABC_S01]. Also [ABC_S01-S02-S03]."):
+    fault, _ = acc.witness_draw(doc(answer=_ans, sids=("ABC_S01", "ABC_S02")))
+    check("a bracket only bot.py reads (%s) is a FAULT" % _ans,
+          fault is not None and "cited_sid_not_in_context" in fault, True)
+
+fault, _ = acc.witness_draw(doc(answer="Gill says [ABC_S01]. See [Vol 1, p. 900] "
+                                       "and [End_note].",
+                                sids=("ABC_S01", "ABC_S02")))
+check("a bracket with no _S<digit> is not a citation: clean draw", fault, None)
 
 
 # --- 4. image_id_check: an empty selector must FAIL, not pass -------------

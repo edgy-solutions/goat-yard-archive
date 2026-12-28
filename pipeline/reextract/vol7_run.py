@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
+from ollama_endpoint import require_bare_host   # the one route to an address here
 from extract_apparatus import extract_page
 import cv_footnote_presplit as ps
 
@@ -16,7 +17,7 @@ GREEK = re.compile(r"[\u0370-\u03FF]")       # vol7 (NT) apparatus is mostly GRE
 HEBREW = re.compile(r"[\u0590-\u05FF]")       # + rabbinic Hebrew citations
 
 def main():
-    host = os.getenv("OLLAMA_HOST", "192.168.1.179")
+    host = require_bare_host("vol7_run")
     profile = A.load_profile(str(Path(__file__).parent / "book_profile.gill_vol7.yaml"))
     out = Path(__file__).parent / "vol7_out"; out.mkdir(exist_ok=True)
     pages = json.loads((Path(__file__).parent / "vol7_sample.json").read_text())

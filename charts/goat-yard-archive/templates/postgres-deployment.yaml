@@ -36,7 +36,10 @@ spec:
             - name: POSTGRES_USER
               value: {{ .Values.postgres.auth.user | quote }}
             - name: POSTGRES_PASSWORD
-              value: {{ .Values.postgres.auth.password | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.auth.existingSecret | quote }}
+                  key: {{ .Values.postgres.auth.existingSecretPasswordKey | default "password" | quote }}
             - name: POSTGRES_DB
               value: {{ .Values.postgres.auth.database | quote }}
           volumeMounts:

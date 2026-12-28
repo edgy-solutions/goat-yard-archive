@@ -126,17 +126,11 @@ The pipeline uses a **Multi-Partition** approach to handle the scale of the 9-vo
 - **Dynamic Partitions (Pages)**: Within each volume, page partitions are discovered dynamically during the `extract_images` step. This allows the pipeline to adapt to varying page counts across volumes without manual configuration.
 
 #### Vectorization Architecture
-The system supports two distinct vectorization backends for generating embeddings:
+Embeddings are made outside Weaviate:
 
-1.  **Client-Side GPU (Ollama) - Default**:
-    *   Ingestion (`ingest.py`) generates embeddings locally via a `qwen3-embedding` model running in an Ollama pod.
-    *   This offloads compute from Weaviate and leverages local GPU resources.
-    *   **Toggle**: Set `USE_CLIENT_SIDE_VECTORIZATION=true` (default).
-
-2.  **Server-Side CPU (Transformers) - Fallback**:
-    *   Weaviate generates embeddings internally using its `text2vec-transformers` module.
-    *   Useful if GPU resources are unavailable.
-    *   **Toggle**: Set `USE_CLIENT_SIDE_VECTORIZATION=false`.
+*   Ingestion (`ingest.py`) generates embeddings via a `qwen3-embedding` model, and the API embeds each query with the same model.
+*   Weaviate runs no vectorizer module. Both collections are created with `Vectorizer.none()`.
+*   There is no server-side fallback. `USE_CLIENT_SIDE_VECTORIZATION=false` makes ingest insert objects **without vectors**, which vector search cannot find. Do not set it. See `docs/notes/WEAVIATE_NO_VECTORIZER_MODULE.md`.
 
 #### Concurrency & Rate Limiting
 To protect the local infrastructure and stay within **OpenRouter** API quotas, global concurrency limits are enforced:
@@ -144,6 +138,17 @@ To protect the local infrastructure and stay within **OpenRouter** API quotas, g
 - **Global Limit**: The `dagster.yaml` configures a global limit of **5** concurrent tasks for this pool. This prevents Dagster from launching hundreds of simultaneous API calls, maintaining stability even when processing an entire volume.
 
 #### Operational Setup
+Ingestion splits sentences with NLTK's `punkt_tab` data, which is not downloaded automatically. Install it once, checked against a pinned sha256:
+
+```bash
+uv run --extra pipeline pipeline/scripts/fetch_punkt_tab.py --dest ~/nltk_data
+export NLTK_DATA=~/nltk_data   # only needed if that folder is not one nltk searches by default
+```
+
+Set `NLTK_DATA` in the environment of the process that starts Dagster too: the ingest step runs as a subprocess and inherits it.
+
+If `punkt_tab` is missing or does not match the pin, `ingest.py` stops with a clear message before connecting to Weaviate.
+
 To run the pipeline locally, you must ensure Dagster can securely find its configuration mapping on boot by sourcing your local directory path as the `DAGSTER_HOME`:
 
 ```powershell

@@ -1,0 +1,194 @@
+# test-differences.yaml -- what gya-test may differ from live in, and why.
+#
+# gya-test is a faithful gate only if a release that passes there behaves the
+# same way on live. So "level" is a check, not a state: test and live run the
+# same chart commit, the same values apart from the entries below, the same
+# image digests apart from the candidate under gate, and Weaviates that hold
+# the same corpus. (Each site has its own Weaviate, declared below; the chart
+# renders no Weaviate object, so whether the corpus matches is a cluster
+# question for the parity script, not for this render.)
+# (Plan: Lane A1 "bringing gya-test level with live", accepted as a plan and
+# decided by Chris in ruling 2026-12-22.)
+#
+# charts/test_gyatest_parity.py renders both sites from THIS commit, exactly as
+# they are deployed:
+#   live: helm template gya-frontend      -n gya-frontend -f values-frontend.yaml
+#         helm template gya-backend       -n gya-backend  -f values-backend.yaml
+#   test: helm template gya-frontend-test -n gya-test     -f values-frontend.yaml -f values-test.yaml
+#         helm template gya-backend-test  -n gya-test     -f values-backend.yaml
+# and fails on:
+#   - any rendered difference that no entry below names;
+#   - any entry that no longer matches a difference (the list cannot go stale);
+#   - any entry for a path on the `never_allowed` list, whatever its reason;
+#   - an entry of kind `candidate` anywhere but the api and ui container images,
+#     or one of those two without the other (the gate scored them as a pair),
+#     or either image declared under any kind but `candidate`;
+#   - a `normalize` rule that matched nothing (a rule that never fires is a
+#     probe that missed, not a pass).
+#
+# Secret data is compared for equality only, and reported by key name only.
+#
+# Each entry names: the object (Kind/name), the flattened path inside it (or
+# `only_in` for an object one side renders and the other does not), a kind,
+# the basis (a ruling, or a statement of what the value is used for), and the
+# reason. Paths use the test's flattening: `.a.b` for mappings, `[name]` for a
+# list item that has a `name`, `[i]` otherwise.
+#
+# A cluster-side difference (something not in the render: a Secret's extra key,
+# a memory request set by hand, the tunnel) is listed under `cluster`. The
+# chart test does not read the cluster; the parity script does
+# (tools/parity_test_live.py, a later P0 PR). The chart test checks only that
+# each `cluster` entry is well formed.
+
+version: 1
+
+normalize:
+  - id: release-instance-label
+    basis: "helm: the release name is gya-frontend / gya-backend on live and gya-frontend-test / gya-backend-test on test"
+    reason: >-
+      Two releases in one cluster need two names; helm writes the name into the
+      app.kubernetes.io/instance label and its selectors. A value that is
+      exactly the live release name on live and exactly the test release name
+      on test is treated as equal.
+    path_suffix: "app.kubernetes.io/instance"
+    pairs:
+      - [gya-frontend, gya-frontend-test]
+      - [gya-backend, gya-backend-test]
+  - id: release-label-minio
+    basis: "minio-5.3.0 subchart: it labels and selects by `release: <release name>`"
+    reason: >-
+      The same release name, written by the MinIO subchart under its own label
+      key.
+    path_suffix: ".release"
+    pairs:
+      - [gya-frontend, gya-frontend-test]
+  - id: pod-template-checksums
+    basis: "charts: checksum/config and checksum/secret(s) are hashes of the ConfigMaps and Secrets"
+    reason: >-
+      Each is a hash of objects this test diffs field by field, so a real
+      difference is already reported where it is; the hash would only repeat
+      it, and it also differs from the release-name labels alone.
+    path_contains: ".spec.template.metadata.annotations.checksum/"
+
+never_allowed:
+  # Decision 2, ruling 2026-12-22: the debug flag is off for gate runs. A
+  # diagnostic deploy may turn it on with --set-string; that is not a gate run,
+  # and no entry here can make it one.
+  - object: ConfigMap/gya-frontend-config
+    path: .data.GYA_DEBUG_STAGES
+    basis: "ruling 2026-12-22, decision 2"
+  # Not ruled separately: the structured-answer flag selects the answer path
+  # itself, so a gate run on the other path would not be measuring live's.
+  # Level on both today (plan section 2). Lane A1's addition; Chris may strike it.
+  - object: ConfigMap/gya-frontend-config
+    path: .data.GILL_STRUCTURED_ANSWER
+    basis: "plan section 2: the answer path is level"
+
+differences:
+  - object: ConfigMap/gya-frontend-config
+    path: .data.APP_ENV
+    kind: label
+    basis: "read only as a trace tag: backend/main.py (Langfuse trace metadata) and backend/gill_search.py (LiteLLM metadata)"
+    reason: >-
+      Separates test's traces from live's in Langfuse. No code path branches on
+      it; charts/test_gyatest_parity.py counts its readers in backend/ so a new
+      one fails here and has to be justified again.
+  - object: ConfigMap/gya-frontend-config
+    path: .data.LANGFUSE_TRACING_ENVIRONMENT
+    kind: label
+    basis: "templates/configmap.yaml mirrors APP_ENV into it"
+    reason: The same label, as the Langfuse client reads it.
+  - object: ConfigMap/gya-frontend-config
+    path: .data.WEAVIATE_URL
+    kind: address
+    basis: "each site has its own Weaviate"
+    reason: >-
+      Test's Weaviate is in gya-test. That the two hold the same corpus is a
+      separate check (corpus fingerprint, plan P2), not a render difference.
+  - object: ConfigMap/gya-frontend-config
+    path: .data.WEAVIATE_GRPC_HOST
+    kind: address
+    basis: "each site has its own Weaviate"
+    reason: The gRPC half of the same address.
+  - object: ConfigMap/gya-frontend-config
+    path: .data.MINIO_HTTP_ENDPOINT
+    kind: address
+    basis: "each site has its own MinIO"
+    reason: Test's MinIO is in gya-test.
+  - object: Deployment/gya-frontend-api
+    path: .spec.template.spec.containers[api].env[DATABASE_URL].value
+    kind: address
+    basis: "each site keeps its own user data (plan section 1)"
+    reason: >-
+      Built from postgres.host, which values-test points at test's Postgres.
+      From #7 on it is an env value whose password part is a $(VAR)
+      reference to the stored Secret, not the password. Compared for
+      equality only; its value is never read by this test's report.
+  - object: ConfigMap/gya-frontend-config
+    path: .data.RATE_LIMIT
+    kind: limit
+    basis: "ruling 2026-12-22, decision 3: test's daily limit stays as written in PR #15"
+    reason: >-
+      #15 gives test an anonymous total of 20 (10 a copy) so the acceptance
+      gate's 8 searches from one address are not refused part-way; live's
+      total is 10 (5 a copy). The signed-in limit renders equal.
+  - object: Ingress/gya-frontend
+    path: .spec.rules[0].host
+    kind: ingress
+    basis: "ruling 2026-12-22, decision 1: no tunnel for test; its ingress is a declared difference"
+    reason: Test is reached through its own ingress host, not the public name.
+  - object: Deployment/gya-frontend-cloudflared
+    only_in: live
+    kind: ingress
+    basis: "ruling 2026-12-22, decision 1: no tunnel for test"
+    reason: The tunnel carries public traffic to live only.
+  - object: PodDisruptionBudget/gya-frontend-cloudflared
+    only_in: live
+    kind: ingress
+    basis: "ruling 2026-12-22, decision 1: no tunnel for test"
+    reason: The tunnel's disruption budget (#15) follows the tunnel.
+  - object: Deployment/gya-frontend-api
+    path: .spec.template.spec.containers[api].image
+    kind: candidate
+    basis: "the release under gate"
+    reason: >-
+      Test runs the candidate api image; live runs the release it would
+      replace. When the candidate is promoted, values-frontend.yaml takes the
+      same digest, the two render equal, and this entry goes stale and must be
+      removed in the same commit.
+  - object: Deployment/gya-frontend-ui
+    path: .spec.template.spec.containers[ui].image
+    kind: candidate
+    basis: "the release under gate"
+    reason: The ui half of the candidate, on the same terms as the api.
+
+cluster:
+  # Not in the render. The parity script reads these; the chart test only
+  # checks that each entry is complete.
+  - id: test-secret-extra-langfuse-public-key
+    object: Secret/gya-frontend-secrets
+    key: LANGFUSE_PUBLIC_KEY
+    side: test
+    basis: "waiting item a1-gyatest-secret-extra-keys (Chris's decision at step 5)"
+    reason: >-
+      Test's Secret carries this key and live's does not; live takes it from
+      the ConfigMap. The api reads the ConfigMap first and the Secret second,
+      so on test the Secret's value wins. Declared until the key is removed or
+      the difference is accepted.
+  - id: test-secret-extra-slack-bot-token
+    object: Secret/gya-frontend-secrets
+    key: SLACK_BOT_TOKEN
+    side: test
+    basis: "waiting item a1-gyatest-secret-extra-keys (Chris's decision at step 5)"
+    reason: >-
+      Read only by the pipeline (pipeline/__init__.py), not by the api. An
+      unused credential in test's api environment until removed.
+  - id: test-minio-memory-request
+    object: Deployment/gya-frontend-minio
+    field: resources.requests.memory
+    side: test
+    basis: "ruling 2026-12-22, decision 4: MinIO may stay 16Gi on test"
+    reason: >-
+      The render asks for 4Gi on both (values-frontend.yaml); test's running
+      pod asks for 16Gi, the subchart default. Allowed until the next helm
+      upgrade of gya-frontend-test renders 4Gi onto it.

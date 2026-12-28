@@ -13,7 +13,7 @@ const About: React.FC<PageProps> = ({ onClose }) => {
             {/* Custom Header for Overlay */}
             <div className="sticky top-0 z-50 bg-[#FDFBF7] border-b border-[#D7CCC8] px-6 py-4 flex justify-between items-center shadow-sm">
                 <h1 className="text-xl font-bold text-[#3E2723]">About Dr. Voluminous</h1>
-                <button onClick={onClose} className="text-[#8D6E63] hover:text-[#3E2723] text-sm font-bold px-3 py-1 bg-[#EFEBE9] rounded hover:bg-[#D7CCC8] transition-colors">
+                <button onClick={onClose} className="text-[#81645A] hover:text-[#3E2723] text-sm font-bold px-3 py-1 bg-[#EFEBE9] rounded hover:bg-[#D7CCC8] transition-colors">
                     Close
                 </button>
             </div>
@@ -45,8 +45,8 @@ const About: React.FC<PageProps> = ({ onClose }) => {
                         <h2 className="text-2xl font-bold text-[#3E2723] mb-4 border-b border-[#D7CCC8] pb-2">The Project</h2>
                         <p>
                             Dr. Voluminous is an AI-powered research assistant dedicated to the theological works of
-                            <strong> John Gill (1697–1771)</strong>. Our mission is to make the massive
-                            <em> Body of Divinity</em> and his 9-volume <em>Exposition of the Bible</em> accessible,
+                            <strong> John Gill (1697–1771)</strong>. Our mission is to make his massive
+                            9-volume <em>Exposition of the Bible</em> accessible,
                             searchable, and interactive for a new generation of pastors, students, and theologians.
                         </p>
                         <p className="italic font-medium text-[#5D4037] border-l-4 border-[#D7CCC8] pl-4 my-4 bg-[#FFFDF5] p-2">

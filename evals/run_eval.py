@@ -52,10 +52,14 @@ DEFAULT_OUTPUT_DIR = REPO_ROOT / "evals" / "output" / "run"
 DEFAULT_ENDPOINT = "http://test.chart-example.local/api/search"
 
 # Refusal-detection heuristic: the bot replies with this exact phrase when
-# context is empty/unrelated. Matches the constant in backend/bot.py.
+# context is empty/unrelated. backend/structured_answer.py FLAT_REFUSAL_TEMPLATE
+# owns it. The first two are the sentence before 0.4.0, kept so older servers
+# and older run records still score; the last two are the 0.4.0 sentence.
 REFUSAL_MARKERS = (
     "regret that the provided extracts",
     "do not appear to address this specific inquiry",
+    "the extracts found for this question do not address it",
+    "the library holds",
 )
 
 

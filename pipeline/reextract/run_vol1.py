@@ -6,13 +6,16 @@ accept/gated stats, presplit mode + footnote-gutter + rule geometry, furniture d
 
 CHECKPOINTED per-page (JSONL append): a crash RESUMES (skips pages already in the file), never
 restarts. Re-running when stage-3 changes outputs is free. Summarize with summarize_vol1.py.
-Env: OLLAMA_HOST (default .179).
+Address: OLLAMA_HOST, required -- no default; unset refuses. It used to default to .179,
+endpoint E, which is closed. The realized address and its endpoint letter go in the run
+header, per Chris s ruling of 2026-12-06.
 """
 import sys, os, re, json, time, hashlib, subprocess
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
+from ollama_endpoint import require_bare_host, endpoint_label   # the one route to an address
 from extract_apparatus import extract_page
 from data_config import data_path                      # the one data root (private dr-voluminous)
 
@@ -20,10 +23,9 @@ IMGDIR = Path(os.getenv("VOL1_IMG", "c:/Users/cnogr/git/dr-voluminous/commentary
 BODYDIR = IMGDIR / "qwen_qwen3-vl-235b-a22b-thinking"
 # output is DATA -> private root, never the code tree (default), overridable with VOL1_OUT
 OUT = Path(os.getenv("VOL1_OUT", str(data_path("vol1_apparatus.jsonl"))))
-HOST = os.getenv("OLLAMA_HOST", "192.168.1.179")
 PROFILE = Path(__file__).parent / "book_profile.gill.yaml"
 
-def config_hash():
+def config_hash(host, endpoint):
     """Answerable provenance: the code commit + the profile bytes this run extracts under. The full run
     must PROVE it is the same pipeline the 47-page truthset was adjudicated against — this hash is how."""
     try:
@@ -32,6 +34,10 @@ def config_hash():
         head = "unknown"
     prof = hashlib.sha256(PROFILE.read_bytes()).hexdigest()[:16] if PROFILE.exists() else "missing"
     return {"kind": "config_header", "git_head": head, "profile_sha16": prof,
+            # The address actually sent to, and the letter derived FROM it. Never the
+            # reverse: a letter cannot reconstruct a past run's address, because the
+            # address behind a letter changes (C moved off .169 on 2026-12-06).
+            "endpoint_address": host, "endpoint_id": endpoint,
             "profile": PROFILE.name, "extractor": "extract_apparatus.extract_page",
             "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
 
@@ -44,6 +50,11 @@ def done_pages():
     return d
 
 def main():
+    # First line of main, before the profile load and before OUT.parent.mkdir: a refusal
+    # must not leave a directory or an empty JSONL behind. Resolved here and not at
+    # module scope -- see ollama_endpoint.py -- because at module scope this would refuse
+    # at IMPORT, and summarize_vol1.py imports this file.
+    host = require_bare_host("run_vol1")
     profile = A.load_profile(str(PROFILE))
     imgs = sorted(IMGDIR.glob("page*_image1.png"),
                   key=lambda p: int(re.search(r"page(\d+)", p.name).group(1)))
@@ -53,7 +64,7 @@ def main():
     print(f"vol1 -> {OUT}\n  {len(imgs)} images, {len(done)} already done, {len(imgs)-len(done)} to go", flush=True)
     with OUT.open("a", encoding="utf-8") as f:
         if fresh:                                        # pin provenance as the first line of a fresh run
-            hdr = config_hash(); f.write(json.dumps(hdr, ensure_ascii=False) + "\n"); f.flush()
+            hdr = config_hash(host, endpoint_label(host)); f.write(json.dumps(hdr, ensure_ascii=False) + "\n"); f.flush()
             print(f"  config: git {hdr['git_head'][:12]} profile {hdr['profile_sha16']}", flush=True)
         for i, img in enumerate(imgs):
             pg = int(re.search(r"page(\d+)", img.name).group(1))
@@ -61,7 +72,7 @@ def main():
             body = str(BODYDIR / f"{img.stem}.md")
             t0 = time.perf_counter()
             try:
-                r = extract_page(str(img), profile, HOST, body_md=body if Path(body).exists() else None)
+                r = extract_page(str(img), profile, host, body_md=body if Path(body).exists() else None)
                 rc = r.get("recrop_changes", []); m = r.get("anchor_match") or {}
                 info = r.get("presplit_info") or {}
                 rec = {"page": pg, "status": r["status"], "n_notes": r.get("n_notes"),

@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import assembler as A
 from extract_apparatus import extract_page
+from ollama_endpoint import require_bare_host
 
 IMG = "c:/Users/cnogr/git/dr-voluminous/commentary/volume1"
 NONLATIN = re.compile(r"[\u0590-\u05FF\u0600-\u06FF]")   # Hebrew + Arabic blocks
@@ -111,7 +112,8 @@ def score(out):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="192.168.1.169")
+    ap.add_argument("--host", default=None,
+                    help="endpoint address; no default -- see ollama_endpoint.py")
     ap.add_argument("--out", default=str(Path(__file__).parent / "bakeoff_out.jsonl"))
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--preflight", action="store_true", help="cold-load each model, confirm GPU residency, unload — no batch")
@@ -123,6 +125,10 @@ if __name__ == "__main__":
     out = Path(a.out)
     if a.score_only:
         score(out); raise SystemExit(0)
+    # Resolved here, not at parse time: --score-only reads a finished JSONL and sends no
+    # model traffic, so it must not be refused for want of an endpoint. Every path below this
+    # line does send traffic.
+    a.host = require_bare_host("model_bakeoff", a.host)
     if a.preflight:
         print("PRE-FLIGHT: confirm each model loads 100% into GPU (one at a time)")
         for model in run_models:

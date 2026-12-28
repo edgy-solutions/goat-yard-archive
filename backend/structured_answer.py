@@ -32,16 +32,45 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from baml_client.sync_client import b as baml
-from baml_client.types import GillAnswer, GillRefusal, Zone2Phrase
+from baml_client.async_client import b as baml_async
 
-# The canonical flat refusal. Must stay character-identical to the string in
-# bot.py's No-Free-Lunch fallback and to REFUSAL_MARKERS in evals/run_eval.py.
+try:
+    from . import answer_deadline
+except ImportError:
+    import answer_deadline  # type: ignore
+from baml_client.types import GillAnswer, GillRefusal, Zone2Phrase
+from baml_py import ClientRegistry
+
+# The visitor's key (RULING_20261220y item 2). Client GillAnswerLM in
+# baml_src/gill_answer.baml names env.OPENROUTER_API_KEY, the signed-in key, so
+# until this change every structured answer spent it, anonymous ones included.
+# generate() now builds the client per call with the visitor's key. Its other
+# options must equal GillAnswerLM's; backend/test_answer_key.py reads the .baml
+# and fails if they part.
+ANSWER_CLIENT_NAME = "GillAnswerLMForVisitor"
+ANSWER_CLIENT_PROVIDER = "openai"
+ANSWER_CLIENT_OPTIONS = {
+    "base_url": "https://openrouter.ai/api/v1",
+    "model": "deepseek/deepseek-chat",
+    "temperature": 0.0,
+}
+
+# The canonical flat refusal, the only copy. bot.py's fallback and its flat
+# path use it; evals/run_eval.py REFUSAL_MARKERS carry its phrases.
+# 0.4.0 (prod report B6, fault 2): the earlier sentence asked whether the
+# reader was "looking for something not in the library" even when the book was
+# in it. This one makes no claim about the library; it says what was found.
 FLAT_REFUSAL_TEMPLATE = (
-    "I regret that the provided extracts from the Doctor's writings "
-    "do not appear to address this specific inquiry. Could it be that "
-    "you are looking for something not in the library ({available_books})?"
+    "The extracts found for this question do not address it. "
+    "The library holds {available_books}; try naming a verse."
 )
+
+# The sentence the flat path's prompt still tells the model to reply with
+# (bot.py, the GillSignature instructions). The prompt is left unchanged: a
+# prompt edit can move what passes as verbatim and needs a before-and-after
+# comparison. bot.py maps a reply carrying it to FLAT_REFUSAL_TEMPLATE, so a
+# reader never sees it.
+PROMPT_FLAT_REFUSAL_MARK = "I regret that the provided extracts"
 
 _SID_RE = re.compile(r"[A-Z0-9_]+_S\d+")
 
@@ -61,10 +90,45 @@ def _norm_sid(raw: str) -> str:
     return f"[{m.group(0)}]" if m else ""
 
 
-def generate(context: str, question: str, available_books: str) -> GillAnswer:
-    return baml.GenerateGillAnswer(
-        context=context, question=question, available_books=available_books
-    )
+def answer_key(signed_in: bool) -> Optional[str]:
+    """Signed-in: OPENROUTER_API_KEY. Anonymous: OPENROUTER_API_KEY_ANON, or
+    OPENROUTER_API_KEY when it is unset -- the same fallback as main.py's lm_anon,
+    whose startup line "Dual Keys Active: False" says when it applies."""
+    main = os.getenv("OPENROUTER_API_KEY")
+    if signed_in:
+        return main
+    return os.getenv("OPENROUTER_API_KEY_ANON") or main
+
+
+def answer_client(signed_in: bool) -> ClientRegistry:
+    cr = ClientRegistry()
+    cr.add_llm_client(ANSWER_CLIENT_NAME, ANSWER_CLIENT_PROVIDER,
+                      dict(ANSWER_CLIENT_OPTIONS, api_key=answer_key(signed_in)))
+    cr.set_primary(ANSWER_CLIENT_NAME)
+    return cr
+
+
+def generate(context: str, question: str, available_books: str, *,
+             signed_in: bool,
+             baml_options: Optional[Dict[str, Any]] = None) -> GillAnswer:
+    """The OpenRouter call, with the visitor's own key (RULING_20261220y item 2).
+    Run async and cancelled at the search's deadline (answer_deadline, ruling
+    20261220r).
+
+    `signed_in` has no default: a caller that does not say which visitor this is
+    fails here rather than spending a key it did not choose. `baml_options` is
+    for tests that point the client at a stand-in server; it must carry its own
+    client_registry, because without one the call would fall back to
+    GillAnswerLM, which spends the signed-in key."""
+    if baml_options is None:
+        baml_options = {"client_registry": answer_client(signed_in)}
+    elif "client_registry" not in baml_options:
+        raise ValueError("baml_options without a client_registry would spend the signed-in key")
+    return answer_deadline.run_bounded(
+        lambda: baml_async.GenerateGillAnswer(
+            context=context, question=question, available_books=available_books,
+            baml_options=baml_options),
+        "OpenRouter structured answer (BAML)")
 
 
 # --------------------------------------------------------------------------
@@ -152,7 +216,9 @@ def _render_phrase(p: Zone2Phrase) -> str:
     return f"{framing} {body}".strip() if framing else body
 
 
-def render(ans: GillAnswer, available_books: str) -> Tuple[str, List[str], Dict[str, Any]]:
+def render(
+    ans: GillAnswer, available_books: str, scripture_sids: Optional[set] = None
+) -> Tuple[str, List[str], Dict[str, Any]]:
     """Typed answer -> (prose, citations, meta).
 
     `meta` carries what the structured path knows and the prose cannot express:
@@ -160,15 +226,30 @@ def render(ans: GillAnswer, available_books: str) -> Tuple[str, List[str], Dict[
     """
     parts: List[str] = []
     citations: List[str] = []
+    marked = set(scripture_sids or ())
+    # SIDs printed beside a quoted phrase that never enter `citations`: the SIDs of
+    # scripture_quote phrases, and of gill_quote phrases on a marked SID.
+    quote_only_sids: set = set()
 
     def emit(phrases: List[Zone2Phrase]) -> None:
         for p in phrases:
             parts.append(_render_phrase(p))
             sid = _norm_sid(p.sentence_id)
+            rendered_quote = (p.gill_quote or p.scripture_quote or "").strip()
+            if len(rendered_quote) >= 2 and rendered_quote[0] in '"“”' and rendered_quote[-1] in '"“”':
+                rendered_quote = rendered_quote[1:-1].strip()
+            shows_sid = bool(sid and rendered_quote)  # _render_phrase prints a SID only with a quote
+            if shows_sid and not ((p.gill_quote or "").strip() and sid not in marked):
+                quote_only_sids.add(sid)
             # Only Gill quotes claim a Gill citation. A Scripture quote is rendered with
             # its SID for the reader's navigation but does not enter the citation list,
             # so it can never stand in for having quoted Gill. That substitution is the
             # Garden of Eden failure.
+            # A gill_quote on a sentence the context marked Scripture (by content,
+            # backend/scripture_marks.py) is the verse, so it is treated as a
+            # scripture_quote here too.
+            if sid and sid in marked:
+                continue
             if sid and (p.gill_quote or "").strip() and sid not in citations:
                 citations.append(sid)
 
@@ -181,6 +262,7 @@ def render(ans: GillAnswer, available_books: str) -> Tuple[str, List[str], Dict[
             "model_gap_statement": (r.gap_statement or "").strip(),
             "zone3_notes": ans.zone3_notes or "",
             "zone1_interpretation": ans.zone1_interpretation or "",
+            "scripture_quote_sids": [],
         }
 
     if (ans.zone1_interpretation or "").strip():
@@ -200,6 +282,9 @@ def render(ans: GillAnswer, available_books: str) -> Tuple[str, List[str], Dict[
         "model_gap_statement": (r.gap_statement or "").strip() if r else "",
         "zone3_notes": ans.zone3_notes or "",
         "zone1_interpretation": ans.zone1_interpretation or "",
+        # Quoted-phrase SIDs that claim no Gill citation (see emit). bot uses them so a
+        # verbatim KJV phrase beside a Gill sentence's SID is not read as an unquoted citation.
+        "scripture_quote_sids": sorted(quote_only_sids - set(citations)),
     }
 
 

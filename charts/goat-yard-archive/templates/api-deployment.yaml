@@ -10,6 +10,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ .Release.Service }}
 spec:
   replicas: {{ .Values.api.replicaCount }}
+  {{- include "goat-yard-archive.oneAtATime" .Values.api | nindent 2 }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "goat-yard-archive.name" . }}-api
@@ -63,11 +64,33 @@ spec:
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
+          env:
+            # Listed before DATABASE_URL: Kubernetes expands $(VAR) only from
+            # variables defined earlier in this list. `env` wins over envFrom.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.auth.existingSecret | quote }}
+                  key: {{ .Values.postgres.auth.existingSecretPasswordKey | default "password" | quote }}
+            - name: DATABASE_URL
+              value: {{ printf "postgresql://%s:$(POSTGRES_PASSWORD)@%s:5432/%s" .Values.postgres.auth.user (.Values.postgres.host | default (printf "%s-postgres" (include "goat-yard-archive.fullname" .))) .Values.postgres.auth.database | quote }}
           envFrom:
             - configMapRef:
                 name: {{ include "goat-yard-archive.fullname" . }}-config
             - secretRef:
                 name: {{ include "goat-yard-archive.fullname" . }}-secrets
+          {{- with .Values.api.langfuseUserIdKey }}
+          {{- if .existingSecret }}
+          env:
+            # The keyed hash for anonymous visitors' Langfuse user id. Not optional:
+            # a missing Secret stops the pod, it does not fall back to "anon".
+            - name: LANGFUSE_USER_ID_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret | quote }}
+                  key: {{ required "api.langfuseUserIdKey.secretKey must be set when existingSecret is" .secretKey | quote }}
+          {{- end }}
+          {{- end }}
           resources:
             requests:
               cpu: 100m
@@ -75,12 +98,6 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
-      {{- with .Values.ui.nodeSelector | default .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.ui.tolerations | default .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "goat-yard-archive.publicPlacement" (dict "root" $ "c" .Values.api "name" "api") | nindent 6 }}
+{{- include "goat-yard-archive.publicPdb" (dict "root" $ "c" .Values.api "name" "api") }}
 {{- end }}

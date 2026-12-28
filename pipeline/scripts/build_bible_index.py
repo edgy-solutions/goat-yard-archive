@@ -11,6 +11,14 @@ load_dotenv()
 # \c 1
 # \v 1 The book of the generation...
 
+# Footnotes "\f ... \f*" and cross-references "\x ... \x*", non-greedy, may span lines.
+_NOTE_BLOCK_RE = re.compile(r'\\(f|x)(?![A-Za-z0-9*]).*?\\\1\*', re.DOTALL)
+# A line whose first non-space token is a heading marker: the whole line goes.
+_HEADING_LINE_RE = re.compile(
+    r'^[ \t]*\\(?:s[1-4]?|ms[1-3]?|mr|r|d|sp|cl|mt[1-4]?)(?![A-Za-z0-9*]).*(?:\r?\n|\Z)',
+    re.MULTILINE,
+)
+
 def parse_usfm(directory):
     bible_map = {}
     
@@ -53,9 +61,17 @@ def parse_usfm(directory):
                     
                     # Clean the text (remove other USFM markers like \p, \q, footnotes)
                     # Clean the text (remove other USFM markers like \p, \q, footnotes)
+                    # 0. Remove non-verse text before any tag stripping (F34):
+                    #    footnote / cross-reference blocks (may span a line break;
+                    #    replaced by one space so two words are never joined) and
+                    #    whole heading lines (psalm section headings, epistle
+                    #    subscriptions).
+                    clean_text = _NOTE_BLOCK_RE.sub(' ', verse_text)
+                    clean_text = _HEADING_LINE_RE.sub('', clean_text)
+
                     # 1. Remove Strong's numbers: |strong="G1234"
                     # The pattern is |key="value" attached to words
-                    clean_text = re.sub(r'\|strong="[^"]*"', '', verse_text)
+                    clean_text = re.sub(r'\|strong="[^"]*"', '', clean_text)
                     
                     # 2. Aggressive strip of remaining backslash commands (USFM tags) and KJV formatting
                     clean_text = re.sub(r'\\[a-z0-9]+\*?', '', clean_text) # Standard USFM tags
@@ -90,12 +106,20 @@ def parse_usfm(directory):
 # Mapping USFM codes to Full Names (for ingest matching)
 USFM_TO_FULL = {
     "GEN": "GENESIS", "EXO": "EXODUS", "LEV": "LEVITICUS", "NUM": "NUMBERS", "DEU": "DEUTERONOMY",
+    "JOS": "JOSHUA", "JDG": "JUDGES", "RUT": "RUTH", "1SA": "1 SAMUEL", "2SA": "2 SAMUEL",
+    "1KI": "1 KINGS", "2KI": "2 KINGS", "1CH": "1 CHRONICLES", "2CH": "2 CHRONICLES",
+    "EZR": "EZRA", "NEH": "NEHEMIAH", "EST": "ESTHER", "JOB": "JOB", "PSA": "PSALMS",
+    "PRO": "PROVERBS", "ECC": "ECCLESIASTES", "SNG": "SONG OF SOLOMON", "ISA": "ISAIAH",
+    "JER": "JEREMIAH", "LAM": "LAMENTATIONS", "EZK": "EZEKIEL", "DAN": "DANIEL",
+    "HOS": "HOSEA", "JOL": "JOEL", "AMO": "AMOS", "OBA": "OBADIAH", "JON": "JONAH",
+    "MIC": "MICAH", "NAM": "NAHUM", "HAB": "HABAKKUK", "ZEP": "ZEPHANIAH", "HAG": "HAGGAI",
+    "ZEC": "ZECHARIAH", "MAL": "MALACHI",
     "MAT": "MATTHEW", "MRK": "MARK", "LUK": "LUKE", "JHN": "JOHN", "ACT": "ACTS",
     "ROM": "ROMANS", "1CO": "1 CORINTHIANS", "2CO": "2 CORINTHIANS", "GAL": "GALATIANS", "EPH": "EPHESIANS", "PHP": "PHILIPPIANS", "COL": "COLOSSIANS",
     "1TH": "1 THESSALONIANS", "2TH": "2 THESSALONIANS", "1TI": "1 TIMOTHY", "2TI": "2 TIMOTHY", "TIT": "TITUS", "PHM": "PHILEMON",
     "HEB": "HEBREWS", "JAS": "JAMES", "1PE": "1 PETER", "2PE": "2 PETER", "1JN": "1 JOHN", "2JN": "2 JOHN", "3JN": "3 JOHN", "JUD": "JUDE", "REV": "REVELATION"
 }
-# (Add OT mappings if needed, but starting with NT/common is safe)
+# These names must equal usfm_to_book_name in get_md.py; test_build_bible_index_names_f35.py checks it.
 
 if __name__ == "__main__":
     # Determine Bibles directory

@@ -197,6 +197,11 @@ The limiter is `slowapi` with **no storage backend configured**, so the counter 
 **in-process**, keyed on the caller's IP, at `RATE_LIMIT` = **10/day**. The api runs
 **one** replica. Two consequences:
 
+> **With two api copies** (gya PR #15): each copy counts on its own. The chart gives
+> each copy `api.dailyLimits` / `api.replicaCount`; gya-test sets the anonymous total
+> to 20, so each test copy allows **10**, as below. "Restart the api pod" then means
+> restart **both** api pods.
+
 - The upgrade in A2 restarted the pod, so the counter is **fresh**. Starting here gives the
   gate the whole budget.
 - The gate spends **8 of 10** (item 4 one, item 5 five, item 5b two; `/health/stages` is not
