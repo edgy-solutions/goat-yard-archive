@@ -27,17 +27,19 @@ const chunk = (type, data) => {
     const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(t));
     return Buffer.concat([len, t, sum]);
 };
-/** A valid white greyscale PNG, 336 wide and `H` tall (a real scan is 3360 x 5400). */
+/** A valid white greyscale PNG, 3360 wide and `H` tall.  HB 20261224: the real scan width, because the gallery scales
+ *  boxes by the picture's own natural size (F17), so boxes in scan pixels (and the 1024 px width floor) need a
+ *  picture in that frame.  A picture's frame is its own natural height: 5400, or 10800 for the tall one. */
 const makePng = (H) => {
-    const W = 336;
+    const W = 3360;
     const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8;
     const raw = Buffer.alloc((W + 1) * H, 255);
     for (let y = 0; y < H; y++) raw[y * (W + 1)] = 0;
     return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
         chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 };
-const PNG_STD = makePng(540);
-const PNG_TALL = makePng(1080);   // vol. 8 page 42 is twice as tall, so a page measured before it loads is measured wrong
+const PNG_STD = makePng(5400);
+const PNG_TALL = makePng(10800);   // vol. 8 page 42 is twice as tall, so a page measured before it loads is measured wrong
 
 const CITES = ['Matthew 5:1', 'Mark 1:1', 'Luke 1:1', 'John 1:1'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -80,7 +82,8 @@ const look = (s, page, y, h) => s.ev(`(()=>{
     const img = host.querySelector('img');
     if (!img) return { host: true, img: false };
     const c = sc.getBoundingClientRect(), r = img.getBoundingClientRect();
-    const top = r.top + (${y} / 5400) * r.height, bottom = r.top + ((${y} + ${h}) / 5400) * r.height;
+    const fh = img.naturalHeight || 5400;   // the box frame is the picture's own height (F17)
+    const top = r.top + (${y} / fh) * r.height, bottom = r.top + ((${y} + ${h}) / fh) * r.height;
     return { host: true, img: true, src: img.getAttribute('src'), loaded: img.complete && img.naturalWidth > 0,
              imgH: r.height, top, bottom, cTop: c.top, cBottom: c.bottom, scrollTop: sc.scrollTop,
              inView: c.height > 0 && r.height > 0 && top >= c.top && bottom <= c.bottom };
@@ -159,7 +162,7 @@ for (const [name, size] of [['desktop', DESKTOP], ['phone', PHONE]]) {
     });
 }
 
-test('desktop B (GUARD: passes on base and fix, a returning scan has zero height until it loads, which the zero-height guard skips): the same page reached again after it left the gallery: the gallery waits for the new scan', async () => {
+test('desktop B (D-008 20261224: fails without the reloading-scan wait, a returning scan has zero height until it loads and the zero-height guard skips it): the same page reached again after it left the gallery: the gallery waits for the new scan', async () => {
     const { api, scans, reqs, hold } = build([
         { vol: 7, page: 42, boxes: [{ x: 300, ...LOW, w: 2700 }] },
         { vol: 7, page: 44, boxes: [{ x: 300, ...LOW, w: 2700 }] },
@@ -198,6 +201,45 @@ test('desktop B (GUARD: passes on base and fix, a returning scan has zero height
         v = await look(s, 42, 4700, 200);
         assert.equal(count(reqs, U(7, 42)), 2, `vol. 7 page 42 requested ${count(reqs, U(7, 42))} times, expected 2`);
         assert.ok(v.inView, `after page 42 loaded again, its highlight is not in the gallery (box ${v.top}..${v.bottom}, container ${v.cTop}..${v.cBottom}, scrollTop ${v.scrollTop}, page height ${v.imgH})`);
+    } finally {
+        await s.close();
+    }
+});
+
+test('desktop B2 (D-008 20261224, review S1): the scan that reloads is the leaf ABOVE the cited leaf and carries no boxes: the gallery still waits for it', async () => {
+    // Cited page 42 shows leaves 41 (no boxes), 42 (boxes), 43.  Leaf 41 is tall; when 42 is reached again, 41 is held
+    // back, so it has zero height and the cited leaf's offsetTop is short until it loads.
+    const { api, scans, reqs, hold } = build([
+        { vol: 7, page: 42, boxes: [{ x: 300, ...LOW, w: 2700 }] },
+        { vol: 7, page: 44, boxes: [{ x: 300, ...LOW, w: 2700 }] },
+        { vol: 7, page: 42, boxes: [{ x: 300, y: 300, w: 2700, h: 200 }] },
+    ], [U(7, 41)]);
+    const s = await openSite({ size: DESKTOP, api, scans });
+    await s.send('Network.enable');
+    await s.send('Network.setCacheDisabled', { cacheDisabled: true });
+    try {
+        await askAndWait(s, 'the multitudes');
+        let v = await until(async () => { const x = await look(s, 42, LOW.y, LOW.h); return x.loaded && x.scrollTop > 0 && x.inView && x; }, 6000);
+        assert.ok(v, 'vol. 7 page 42 never showed with its highlight in view');
+        await openPassage(s, CITES[1], false);
+        const gone = await until(async () => (await s.ev(`!document.getElementById('gallery-page-41') && !!document.getElementById('gallery-page-44')`)), 4000);
+        assert.ok(gone, 'page 41 did not leave the gallery when the page 44 passage opened, so the test cannot see the fault');
+        v = await until(async () => { const x = await look(s, 44, LOW.y, LOW.h); return x.loaded && x.inView && x; }, 6000);
+        assert.ok(v, 'vol. 7 page 44 never showed with its highlight in view');
+        assert.equal(count(reqs, U(7, 41)), 1, `vol. 7 page 41 requested ${count(reqs, U(7, 41))} times before returning, expected 1`);
+        await s.send('Network.clearBrowserCache');
+        const release = hold(U(7, 41));
+        await openPassage(s, CITES[2], false);
+        const asked = await until(() => count(reqs, U(7, 41)) === 2, 4000);
+        assert.ok(asked, `the page 41 scan was not requested again (saw ${JSON.stringify(reqs)})`);
+        await sleep(1500);
+        release();
+        v = await until(async () => { const x = await look(s, 41, 0, 1); return x.loaded && x; }, 6000);
+        assert.ok(v, 'vol. 7 page 41 never loaded the second time');
+        await sleep(1500);
+        v = await look(s, 42, 300, 200);
+        assert.ok(v.loaded, 'page 42 is not loaded');
+        assert.ok(v.inView, `after the unboxed leaf above loaded again, the cited highlight is not in the gallery (box ${v.top}..${v.bottom}, container ${v.cTop}..${v.cBottom}, scrollTop ${v.scrollTop}, page height ${v.imgH})`);
     } finally {
         await s.close();
     }

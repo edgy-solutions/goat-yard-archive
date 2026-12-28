@@ -33,6 +33,11 @@ export const DESKTOP = { width: 1366, height: 900, mobile: false };
 
 const b64 = (s) => Buffer.from(s).toString('base64');
 
+/** The catch for an event handler's promise. Only a command to the browser that failed while the browser is closing
+ *  is dropped (send() marks its own errors `fromBrowser`). Any other failure is thrown again, so the test still fails
+ *  on it: one before close(), and one of the test's own (an answer function that throws) even during close(). */
+export const dropWhileClosing = (isClosing) => (e) => { if (!(isClosing() && e && e.fromBrowser === true)) throw e; };
+
 /** Open the site. `api` maps a path ('/api/search') to a function (bodyText) => [status, jsonValue]. */
 export async function openSite({ size = DESKTOP, api = {}, scans = null, cpuThrottle = 1, query = '' } = {}) {
     if (!fs.existsSync(path.join(DIST, 'index.html'))) throw new Error(`no build at ${DIST}: run npm run build first`);
@@ -45,14 +50,21 @@ export async function openSite({ size = DESKTOP, api = {}, scans = null, cpuThro
     let buf = '', id = 0;
     const pend = new Map(), handlers = [];
     const refused = [], errors = [], apiCalls = [];
+    // Set when close() begins. A request the page made can still be waiting for its reply then (the test has
+    // seen what it needed and closes): that reply is dropped and its command recorded in `afterClose`, instead
+    // of being sent to a browser that is going away and failing the test as an unhandled rejection.
+    let closing = false;
+    const afterClose = [];
     ch.stdio[4].on('data', (d) => {
         buf += d; let i;
         while ((i = buf.indexOf('\0')) >= 0) {
             const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
-            if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } else handlers.forEach((h) => h(m));
+            if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); }
+            else handlers.forEach((h) => { Promise.resolve(h(m)).catch(dropWhileClosing(() => closing)); });
         }
     });
     const raw = (method, params = {}, sessionId) => new Promise((r) => {
+        if (closing && method !== 'Browser.close') { afterClose.push(method); r({ error: { message: 'browser is closing' } }); return; }
         pend.set(++id, r);
         ch.stdio[3].write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + '\0');
     });
@@ -60,7 +72,7 @@ export async function openSite({ size = DESKTOP, api = {}, scans = null, cpuThro
     const sid = (await raw('Target.attachToTarget', { targetId: tgt, flatten: true })).result.sessionId;
     const send = async (method, params = {}) => {
         const r = await raw(method, params, sid);
-        if (r.error) throw new Error(`${method}: ${r.error.message}`);
+        if (r.error) throw Object.assign(new Error(`${method}: ${r.error.message}`), { fromBrowser: true });
         return r.result;
     };
 
@@ -154,11 +166,12 @@ export async function openSite({ size = DESKTOP, api = {}, scans = null, cpuThro
         for (const c of text) await send('Input.dispatchKeyEvent', { type: 'keyDown', text: c, key: c, unmodifiedText: c });
     };
     const close = async () => {
+        closing = true;
         try { await raw('Browser.close'); } catch { /* already gone */ }
         await new Promise((r) => { if (ch.exitCode !== null) r(); else { ch.once('exit', r); setTimeout(r, 3000); } });
         fs.rmSync(work, { recursive: true, force: true });
     };
-    return { send, ev, sleep, centreOf, press, type, close, refused, errors, apiCalls };
+    return { send, ev, sleep, centreOf, press, type, close, refused, errors, apiCalls, afterClose };
 }
 
 /** A search answer with `paras` paragraphs, each citing one sentence of one evidence passage. */
