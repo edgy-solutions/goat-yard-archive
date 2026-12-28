@@ -78,6 +78,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                                 What you type is hidden in the replay, and so is your question where the page shows it back to you.
                                 It also gets your email address.
                                 If you mark an answer as helpful, or use "Write to us" or "Report a problem", while signed in, PostHog gets only which kind of message it was and a reference to the answer's record, if there is one: never your question or what you wrote.
+                                {' '}When you search, PostHog gets how many characters your question has, never its words.
                                 <span className="block mt-1">
                                     If you are not signed in, nothing you do is recorded.
                                     While you are not signed in, this site makes no contact with PostHog and keeps no PostHog ID in your browser.

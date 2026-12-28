@@ -53,12 +53,14 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
             // in this page load through this build's sign-up has accepted them there: record that once per account.
             const state = consentState(user as any, PAGE_LOADED_AT, TERMS_VERSION);
             if (state === 'record' && recordedFor.current !== user.id) {
-                recordedFor.current = user.id;
+                const id = user.id;
+                recordedFor.current = id;
                 const now = new Date().toISOString();
                 user.update({
                     unsafeMetadata: { ...user.unsafeMetadata, legalTermsVersion: TERMS_VERSION, legalConsentDate: now }
                 }).catch((err) => {
-                    recordedFor.current = null;
+                    // Clear the marker only if it is still this account's: a newer account's must stay.
+                    if (recordedFor.current === id) recordedFor.current = null;
                     console.error("Failed to save consent:", err);
                 });
             }
