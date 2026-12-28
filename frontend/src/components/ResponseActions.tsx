@@ -1,5 +1,6 @@
 import React from 'react';
 import { usePostHog } from 'posthog-js/react';
+import { isPostHogStarted } from '../posthogStart';
 import { toast } from 'sonner';
 
 interface ResponseActionsProps {
@@ -11,8 +12,8 @@ const ResponseActions: React.FC<ResponseActionsProps> = ({ traceId, onReport }) 
     const posthog = usePostHog();
 
     const handlePositive = async () => {
-        // The trace ID only, never the question (Chris, ruling 24n).
-        posthog.capture('feedback_positive', { trace_id: traceId ?? null });
+        // The trace ID only, never the question (Chris, ruling 24n). Nothing at all until PostHog is started.
+        if (isPostHogStarted()) posthog.capture('feedback_positive', { trace_id: traceId ?? null });
         toast.success("Thanks for the feedback!");
 
         // Also send to backend feedback endpoint

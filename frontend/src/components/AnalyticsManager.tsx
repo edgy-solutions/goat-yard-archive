@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useUser, useClerk } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
+import { RECORDING_SENTENCE, TERMS_VERSION } from '../recordingTerms';
+import { consentState } from '../consentState';
+import { startPostHog, isPostHogStarted, clearPostHogStorage } from '../posthogStart';
+
+// When this page load began: an account created after it was created through this build's sign-up.
+const PAGE_LOADED_AT = performance.timeOrigin;
 
 // paused: the Terms or Privacy text is showing (App.tsx), and the box must not cover what it asks the visitor to read.
 export default function AnalyticsManager({ paused = false }: { paused?: boolean } = {}) {
@@ -10,6 +16,8 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
     const posthog = usePostHog();
     const [showConsentModal, setShowConsentModal] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    // The account whose sign-up acceptance this page load has written (consentState 'record'): written once.
+    const recordedFor = useRef<string | null>(null);
     const [saveFailed, setSaveFailed] = useState(false);
     const [signingOut, setSigningOut] = useState(false);
     const [signOutFailed, setSignOutFailed] = useState(false);
@@ -41,16 +49,28 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
             }
             lastUserId.current = user.id;
 
-            // Check if they actually agreed (Clerk's Native Field or our Backfill)
-            // Note: casting user to any because legalAcceptedAt might not be in the strict type yet
-            const nativeConsent = (user as any).legalAcceptedAt;
-            // Backfill check for existing users
-            const backfillConsent = (user.unsafeMetadata as any)?.legalConsentDate;
+            // Consent is valid only for this version of the terms (consentState.ts). An account that signed up
+            // in this page load through this build's sign-up has accepted them there: record that once per account.
+            const state = consentState(user as any, PAGE_LOADED_AT, TERMS_VERSION);
+            if (state === 'record' && recordedFor.current !== user.id) {
+                const id = user.id;
+                recordedFor.current = id;
+                const now = new Date().toISOString();
+                user.update({
+                    unsafeMetadata: { ...user.unsafeMetadata, legalTermsVersion: TERMS_VERSION, legalConsentDate: now }
+                }).catch((err) => {
+                    // Clear the marker only if it is still this account's: a newer account's must stay.
+                    if (recordedFor.current === id) recordedFor.current = null;
+                    console.error("Failed to save consent:", err);
+                });
+            }
 
-            if (nativeConsent || backfillConsent) {
-                // ✅ They signed the contract -> Turn on Tracking
-                if (!posthog.has_opted_in_capturing()) {
-                    posthog.opt_in_capturing();
+            if (state !== 'ask') {
+                // They accepted the terms -> start PostHog (first time only) and turn on tracking
+                startPostHog();
+                if (isPostHogStarted() && !posthog.has_opted_in_capturing()) {
+                    // Every visit starts opted out (posthogStart.ts), so this runs once per visit: no $opt_in event each time.
+                    posthog.opt_in_capturing({ captureEventName: false });
 
                     // Identify them now that it is safe
                     posthog.identify(user.id, {
@@ -61,13 +81,14 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
                 // Ensure modal is closed if they have consented
                 setShowConsentModal(false);
             } else {
-                // ⚠️ Edge Case: Old user (you) who created account BEFORE you enabled the setting.
-                // Option B: Show a modal forcing them to accept.
-                console.warn("User logged in but has no legal acceptance date. Requesting consent.");
+                // Signed in, but has not accepted this version of the terms: ask once. PostHog is not started.
+                console.warn("User logged in but has not accepted the current terms. Requesting consent.");
                 // Ensure tracking is off until they consent
-                if (posthog.has_opted_in_capturing()) {
+                if (isPostHogStarted() && posthog.has_opted_in_capturing()) {
                     posthog.opt_out_capturing();
                 }
+                // Storage an earlier build left (see posthogStart.ts): the Privacy page says no PostHog ID is kept.
+                if (!isPostHogStarted()) clearPostHogStorage();
                 setShowConsentModal(true);
             }
         }
@@ -85,10 +106,14 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
             saveAttempt.current += 1;
             setSubmitting(false);
             lastUserId.current = null;
-            // Ensure we are NOT tracking anonymous users (as per your compromise)
-            if (posthog.has_opted_in_capturing()) {
+            // PostHog is not started for a visitor who is not signed in. If it was started earlier in this page
+            // load (a sign-out), opt out and clear the identity; the loaded instance stays loaded until reload.
+            // If it is not started, clear storage an earlier build left behind: the Privacy page says the site
+            // "keeps no PostHog ID in your browser" while you are not signed in.
+            if (!isPostHogStarted()) clearPostHogStorage();
+            if (isPostHogStarted() && (posthog.has_opted_in_capturing() || posthog.get_property('$user_state') === 'identified')) {
                 posthog.opt_out_capturing();
-                posthog.reset(); // Clear any old data
+                posthog.reset(true); // Clear any old data, the device id included
             }
         }
     }, [isLoaded, isSignedIn, user, posthog]);
@@ -104,6 +129,7 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
             await user.update({
                 unsafeMetadata: {
                     ...user.unsafeMetadata,
+                    legalTermsVersion: TERMS_VERSION,
                     legalConsentDate: new Date().toISOString()
                 }
             });
@@ -162,6 +188,7 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
                     <br /><br />
                     To stay signed in, you must acknowledge these updates. You can also sign out and keep using Dr. Voluminous without an account.
                 </p>
+                <p className="text-[#3E2723] font-bold mb-6 leading-relaxed">{RECORDING_SENTENCE}</p>
 
                 <div className="flex justify-center gap-4 text-sm mb-8">
                     <a href="/?view=terms" target="_blank" className="text-amber-800 underline hover:text-[#3E2723]">Read Terms</a>
