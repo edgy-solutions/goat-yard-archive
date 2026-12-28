@@ -88,9 +88,33 @@ def close_line_end_hyphens(text: str) -> Tuple[str, List[str]]:
     return _LINE_END_HYPHEN_RE.sub(_close, text), places
 
 
+# A note mark label: digits, or ONE letter of the printer's 24-letter set (a-z without j and v).
+_MARK_LABEL = r'(?:\d+|[a-ik-uw-z])'
+
+
+class NoteLabelRefused(ValueError):
+    """A repeated or mixed letter label is refused, not chosen (Lane A1, F47; Lane B's form 20261225, guards 1-2).
+
+    Applies to LETTER labels only: digit labels restart on every page, so a chunk that
+    crosses a page often has [^1] twice, and that stays as it was.
+    """
+
+
+def _page_label_guards(page_md: str, labels_in_text, where: str) -> None:
+    """R1 (a letter defined twice on the page) and R3 (digit and letter labels on one page)."""
+    defined = [num for num, _d, _c in page_footnote_blocks(page_md)] if page_md else []
+    letters = [n for n in defined if not n.isdigit()]
+    for n in set(letters):
+        if letters.count(n) > 1:
+            raise NoteLabelRefused(f"letter note label [{n}] is defined twice on the {where}")
+    labels = set(defined) | set(labels_in_text)
+    if any(n.isdigit() for n in labels) and any(not n.isdigit() for n in labels):
+        raise NoteLabelRefused(f"digit and letter note labels are mixed on the {where}")
+
+
 def _footnote_def_match(line: str):
-    """Match a footnote definition line: group 1 is the number, group 2 the first text."""
-    return re.match(r'^[ \t]*\[\^(\d+)\]:[ \t]*(.*)', line)
+    """Match a footnote definition line: group 1 is the label (digits or one letter), group 2 the first text."""
+    return re.match(r'^[ \t]*\[\^(' + _MARK_LABEL + r')\]:[ \t]*(.*)', line)
 
 
 def _footnote_block_stops(line: str) -> bool:
@@ -208,7 +232,8 @@ def split_lemma(full_text: str) -> Tuple[str, str]:
     no lemma. Only the proven fault (a mark before the heading's own "]") changes.
     """
     # A "[" that opens a whole mark [^N] can only be consumed as that mark.
-    match = re.match(r'^((?:\[\^\d+\]|(?!\[\^\d+\])[^\]\n])*?\])\s*', full_text)
+    mark = r'\[\^' + _MARK_LABEL + r'\]'
+    match = re.match(r'^((?:' + mark + r'|(?!' + mark + r')[^\]\n])*?\])\s*', full_text)
     if not match:
         match = re.match(r'^(.*?\])\s*', full_text)
     if not match:
@@ -271,6 +296,21 @@ def footnotes_across_pages(extract_footnotes, text_segments, page_texts):
     on its own page only, because footnote numbers restart on every page.
     """
     early_text = "".join(seg for idx, seg in text_segments if idx <= 1)
+    # A repeated or mixed letter label is refused, not chosen (Lane A1, F47; Lane B's form 20261225, guards 1-2)
+    seen_letters: Dict[str, int] = {}
+    for page_index, segment in text_segments:
+        for ref in re.findall(r'\[\^(' + _MARK_LABEL + r')\](?!:)', segment):
+            if ref.isdigit():
+                continue
+            if ref in seen_letters:
+                if seen_letters[ref] == page_index:
+                    raise NoteLabelRefused(
+                        f"letter note mark [{ref}] is in the text twice on page {page_index} "
+                        f"of the chunk (0 = the page it starts on)")
+                raise NoteLabelRefused(
+                    f"letter note mark [{ref}] is in the text on page {seen_letters[ref]} and "
+                    f"page {page_index} of the chunk (0 = the page it starts on)")
+            seen_letters[ref] = page_index
     footnotes = list(extract_footnotes(early_text, page_texts[0], page_texts[1]))
     for page_index, segment in text_segments:
         if page_index >= 2:
@@ -556,7 +596,8 @@ class GillIngestionEngine:
         self.entity_cache: Dict[Tuple[str, str], str] = {}  # (name, category) -> UUID
         
         self.has_failures = False
-        
+        self.note_label_refusals: List[str] = []
+
         logging.info(f"Connected to Weaviate")
     
     def __enter__(self):
@@ -728,11 +769,20 @@ class GillIngestionEngine:
             ref_pos_in_merged = 0
 
         seen = set()
+        letter_places: Dict[str, bool] = {}
         current_refs = []
         next_refs = []
-        for ref_match in re.finditer(r'\[\^(\d+)\](?!:)', text):
+        for ref_match in re.finditer(r'\[\^(' + _MARK_LABEL + r')\](?!:)', text):
             ref = ref_match.group(1)
             on_next = (ref_pos_in_merged + ref_match.start()) >= current_boundary
+            # A repeated or mixed letter label is refused, not chosen (Lane A1, F47; Lane B's form 20261225, guards 1-2)
+            if not ref.isdigit() and ref in letter_places:
+                prev = letter_places[ref]
+                raise NoteLabelRefused(
+                    f"letter note mark [{ref}] is in the text twice, on the "
+                    f"{'next' if prev else 'current'} page and on the {'next' if on_next else 'current'} page")
+            if not ref.isdigit():
+                letter_places[ref] = on_next
             if (on_next, ref) in seen:
                 continue
             seen.add((on_next, ref))
@@ -748,9 +798,21 @@ class GillIngestionEngine:
                     return defn
             return None
 
+        # A repeated or mixed letter label is refused, not chosen (Lane A1, F47; Lane B's form 20261225, guards 1-2)
+        # A page is guarded only for a chunk that has a mark on it.
+        if next_md:
+            if current_refs:
+                _page_label_guards(current_md, current_refs, "current page")
+            if next_refs:
+                _page_label_guards(next_md, next_refs, "next page")
+        elif current_refs or next_refs:
+            _page_label_guards(current_md, current_refs + next_refs, "current page")
+
         footnotes = []
         for on_next, refs in ((False, current_refs), (True, next_refs)):
-            for ref in sorted(refs, key=lambda x: int(x)):
+            # Digits sort by number as before; letters keep their place in the text, never the label
+            # (a wrap from z back to a makes alphabetical order wrong). Mixed refs are refused above.
+            for ref in (sorted(refs, key=int) if all(r.isdigit() for r in refs) else refs):
                 if on_next:
                     # Reference is on next page, search next_md for definition
                     search_context = next_md if next_md else current_md
@@ -1173,19 +1235,21 @@ class GillIngestionEngine:
              except Exception as e:
                  logging.warning(f"Failed to fetch existing entities: {e}")
 
-        # Delete existing chunks
-        try:
-             self.chunks.data.delete_many(
-                where=wvc.query.Filter.by_property("page_number").equal(page_num) & 
-                      wvc.query.Filter.by_property("volume").equal(volume)
-            )
-             logging.info(f"Deleted existing chunks for Vol {volume} Page {page_num}")
-        except Exception as e:
-             logging.warning(f"Failed to delete existing chunks: {e}")
-        
+        def delete_existing_chunks():
+            # Delete existing chunks
+            try:
+                 self.chunks.data.delete_many(
+                    where=wvc.query.Filter.by_property("page_number").equal(page_num) &
+                          wvc.query.Filter.by_property("volume").equal(volume)
+                )
+                 logging.info(f"Deleted existing chunks for Vol {volume} Page {page_num}")
+            except Exception as e:
+                 logging.warning(f"Failed to delete existing chunks: {e}")
+
         # Load metadata
         metadata_path = data_dir / f"{page_name}_metadata.json"
         if not metadata_path.exists():
+            delete_existing_chunks()
             logging.warning(f"Metadata not found: {metadata_path}")
             return 0
         
@@ -1195,6 +1259,7 @@ class GillIngestionEngine:
         # Load alignments
         alignments = self.load_alignment_json(page_name, alignment_dir)
         if not alignments:
+             delete_existing_chunks()
              logging.warning(f"No alignments found for {page_name}")
              return 0
 
@@ -1217,7 +1282,9 @@ class GillIngestionEngine:
         
         chunks_ingested = 0
         recent_entities = []
-        
+
+        # Pass 1 (prepare): no database or entity side effect; a refused label raises here.
+        prepared = {}
         for i, alignment in enumerate(alignments):
             verse_ref = alignment.get("verse_ref")
             
@@ -1307,11 +1374,41 @@ class GillIngestionEngine:
             # Pass current_md and next_md separately so we can match refs to correct page definitions
             raw_commentary_text = commentary_text  # F45: before clean_text, as split_text_by_pages cuts it
             text_segments = split_text_by_pages(raw_commentary_text, page_texts)  # both branches use it
-            if plan_last_n <= 1:
-                footnotes = self.extract_footnotes(commentary_text, current_md, next_md)
-            else:
-                # F27: footnote numbers restart on each page, so a mark is looked up on its own page only
-                footnotes = footnotes_across_pages(self.extract_footnotes, text_segments, page_texts)
+            try:
+                if plan_last_n <= 1:
+                    footnotes = self.extract_footnotes(commentary_text, current_md, next_md)
+                else:
+                    # F27: footnote numbers restart on each page, so a mark is looked up on its own page only
+                    footnotes = footnotes_across_pages(self.extract_footnotes, text_segments, page_texts)
+            except NoteLabelRefused as refused:
+                # A repeated or mixed letter label is refused, not chosen (Lane A1, F47; Lane B's form 20261225, guards 1-2)
+                raise NoteLabelRefused(f"Vol {volume} file page {page_num}, {verse_ref}: {refused}") from refused
+
+            prepared[i] = {
+                "verse_ref": verse_ref,
+                "commentary_text": commentary_text,
+                "raw_commentary_text": raw_commentary_text,
+                "text_segments": text_segments,
+                "page_texts": page_texts,
+                "footnotes": footnotes,
+                "scan_data_to_store": scan_data_to_store,
+            }
+
+        # F47: every label check for the page runs before anything is deleted or written.
+        delete_existing_chunks()
+
+        # Pass 2 (write): same order as the alignments.
+        for i, alignment in enumerate(alignments):
+            item = prepared.get(i)
+            if item is None:
+                continue  # skipped or not prepared in pass 1
+            verse_ref = item["verse_ref"]
+            commentary_text = item["commentary_text"]
+            raw_commentary_text = item["raw_commentary_text"]
+            text_segments = item["text_segments"]
+            page_texts = item["page_texts"]
+            footnotes = item["footnotes"]
+            scan_data_to_store = item["scan_data_to_store"]
 
             # Clean text (remove footnotes and next-verse headers)
             commentary_text = self.clean_text(commentary_text, pages=(current_md, next_md))
@@ -1560,9 +1657,17 @@ class GillIngestionEngine:
                 processed_pages += 1
                 if processed_pages % 10 == 0:
                     logging.info(f"Progress: {processed_pages}/{len(alignment_files)} pages, {total_chunks} chunks")
+            except NoteLabelRefused as e:
+                self.note_label_refusals.append(str(e))
+                logging.error(f"Refused {page_name}: {e}")
+                self.has_failures = True
             except Exception as e:
                 logging.error(f"Error processing {page_name}: {e}")
-                
+
+        if self.note_label_refusals:
+            logging.error(f"NOTE LABEL REFUSALS: {len(self.note_label_refusals)} page(s)")
+            for refusal in self.note_label_refusals:
+                logging.error(f"  refused: {refusal}")
         logging.info(f"✅ Ingestion complete: {processed_pages} pages, {total_chunks} chunks")
         logging.info(f"F45 sentence pages: {self.sentences_located} located, {self.sentences_not_located} not located")
         return total_chunks
@@ -1577,7 +1682,7 @@ class GillIngestionEngine:
         # 1. Remove footnote definitions
         if pages:
             text = strip_footnote_continuations(text, pages)
-        cleaned = re.sub(r'^\s*\[\^\d+\]:.*$', '', text, flags=re.MULTILINE)
+        cleaned = re.sub(r'^\s*\[\^' + _MARK_LABEL + r'\]:.*$', '', text, flags=re.MULTILINE)
         
         # 2. Collapse excessive newlines (often left by footnote removal)
         # 3 or more newlines -> 2 newlines (max 1 blank line)

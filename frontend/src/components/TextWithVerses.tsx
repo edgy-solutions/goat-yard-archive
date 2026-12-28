@@ -136,8 +136,14 @@ const VerseHover: React.FC<VerseHoverProps> = ({ reference, children }) => {
     );
 };
 
-// 2. Footnote Regex: Matches `[^1]`, `[^12]`.
-const FOOTNOTE_REF_REGEX = /\[\^\d+\]/g;
+// 2. Footnote Regex: Matches `[^1]`, `[^12]` and a letter mark `[^a]`.
+// A label is digits, or ONE letter of the printer's 24 (a-z without j and v). FOOTNOTE_LABEL is the same
+// fragment for the other patterns below; the literal here is kept as a literal because a test reads it.
+const FOOTNOTE_LABEL = '(?:\\d+|[a-ik-uw-z])';
+const FOOTNOTE_REF_REGEX = /\[\^(?:\d+|[a-ik-uw-z])\]/g;
+// A digit label above zero that is a safe integer, or one allowed letter.
+const isFootnoteLabel = (s: string): boolean =>
+    /^[a-ik-uw-z]$/.test(s) || (/^[0-9]+$/.test(s) && Number.isSafeInteger(Number(s)) && Number(s) > 0);
 
 // With markdown on, references and footnote marks are turned into links to these in-page addresses and the whole
 // text is read by the markdown reader once, so bold or slanted words around a reference keep their pair of stars
@@ -147,13 +153,13 @@ const VERSE_HREF = '#gill-verse:';
 const FOOTNOTE_HREF = '#gill-footnote:';
 
 // A footnote mark: a superscript number that shows the footnote on hover and scrolls to it on click.
-const FootnoteRef: React.FC<{ fnIndex: number; footnotes: string[] }> = ({ fnIndex, footnotes }) => {
+const FootnoteRef: React.FC<{ label: string; footnotes: string[] }> = ({ label, footnotes }) => {
     // Get footnote content by matching prefix "[ID]"
-    const fnContent = footnotes.find(f => f.startsWith(`[${fnIndex}]`)) || "Footnote content not found.";
+    const fnContent = footnotes.find(f => f.startsWith(`[${label}]`)) || "Footnote content not found.";
 
     const scrollToFootnote = (e: React.MouseEvent) => {
         e.stopPropagation();
-        const el = document.getElementById(`footnote-${fnIndex}`);
+        const el = document.getElementById(`footnote-${label}`);
         if (el) {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' });
             // Optional: Flash highlight
@@ -165,7 +171,7 @@ const FootnoteRef: React.FC<{ fnIndex: number; footnotes: string[] }> = ({ fnInd
     return (
         <span className="cursor-pointer align-super text-[10px] text-[#81645A] font-bold hover:text-[#5D4037]" onClick={scrollToFootnote}>
             <SimpleTooltip content={fnContent}>
-                <span className="underline decoration-dotted decoration-[#D7CCC8]">[{fnIndex}]</span>
+                <span className="underline decoration-dotted decoration-[#D7CCC8]">[{label}]</span>
             </SimpleTooltip>
         </span>
     );
@@ -175,8 +181,8 @@ const FootnoteRef: React.FC<{ fnIndex: number; footnotes: string[] }> = ({ fnInd
 // inline they would be new types every time, and every verse popup would be remounted (and its verse fetched again)
 // on each redraw of the answer.  The footnotes reach the footnote marks through this context.
 const FootnotesContext = React.createContext<string[]>([]);
-const MarkdownFootnote: React.FC<{ fnIndex: number }> = ({ fnIndex }) => (
-    <FootnoteRef fnIndex={fnIndex} footnotes={React.useContext(FootnotesContext)} />
+const MarkdownFootnote: React.FC<{ label: string }> = ({ label }) => (
+    <FootnoteRef label={label} footnotes={React.useContext(FootnotesContext)} />
 );
 const ENTITY_BANG = '&#33;';
 const ENTITY_SLASH = '&#92;';
@@ -185,7 +191,7 @@ const ENTITY_SLASH = '&#92;';
 // the "!" or backslash that was turned into an entity just before it.  The written address is URL-encoded, so it
 // holds no "[": stopping there keeps a long run of unclosed links from being re-read from every start.
 const CODE_LINK = new RegExp(
-    `(${ENTITY_BANG}|${ENTITY_SLASH})?(?:\\[([^\\]\\[]+)\\]\\(${VERSE_HREF}([^)\\s\\[]*)\\)|\\[\\\\\\[(\\d+)\\\\\\]\\]\\(${FOOTNOTE_HREF}(\\d+)\\))`, 'g');
+    `(${ENTITY_BANG}|${ENTITY_SLASH})?(?:\\[([^\\]\\[]+)\\]\\(${VERSE_HREF}([^)\\s\\[]*)\\)|\\[\\\\\\[(${FOOTNOTE_LABEL})\\\\\\]\\]\\(${FOOTNOTE_HREF}(${FOOTNOTE_LABEL})\\))`, 'g');
 const restoreInCode = (text: string): React.ReactNode[] => {
     const out: React.ReactNode[] = [];
     let last = 0;
@@ -195,8 +201,8 @@ const restoreInCode = (text: string): React.ReactNode[] => {
             let reference = '';
             try { reference = decodeURIComponent(m[3]).trim(); } catch { reference = ''; }
             if (reference) node = <VerseHover reference={reference}>{m[2]}</VerseHover>;
-        } else if (m[4] !== undefined && m[4] === m[5] && Number(m[4]) > 0 && Number.isSafeInteger(Number(m[4]))) {
-            node = <MarkdownFootnote fnIndex={Number(m[4])} />;
+        } else if (m[4] !== undefined && m[4] === m[5] && isFootnoteLabel(m[4])) {
+            node = <MarkdownFootnote label={m[4]} />;
         }
         if (node === null) continue;
         const escaped = m[1] === ENTITY_BANG ? '!' : m[1] === ENTITY_SLASH ? '\\' : '';
@@ -222,9 +228,8 @@ const MARKDOWN_COMPONENTS: Components = {
             return <span>{children}</span>;
         }
         if (href?.startsWith(FOOTNOTE_HREF)) {
-            const digits = href.slice(FOOTNOTE_HREF.length);
-            const fnIndex = /^[0-9]+$/.test(digits) ? Number(digits) : NaN;
-            if (Number.isSafeInteger(fnIndex) && fnIndex > 0) return <MarkdownFootnote fnIndex={fnIndex} />;
+            const label = href.slice(FOOTNOTE_HREF.length);
+            if (isFootnoteLabel(label)) return <MarkdownFootnote label={label} />;
             return <span>{children}</span>;
         }
         return <a href={href} {...props}>{children}</a>;
@@ -284,7 +289,7 @@ export const TextWithVerses: React.FC<TextWithVersesProps> = ({ text, renderMark
                 else if (!bang && slashes % 2 === 1) gap = gap.slice(0, -1) + ENTITY_SLASH;
             }
             marked += gap + lead;
-            const fn = match.match(/^\[\^(\d+)\]$/);
+            const fn = match.match(new RegExp(`^\\[\\^(${FOOTNOTE_LABEL})\\]$`));
             marked += fn
                 ? `[\\[${fn[1]}\\]](${FOOTNOTE_HREF}${fn[1]})`
                 : `[${match.slice(lead.length)}](${VERSE_HREF}${encodeURIComponent(match)})`;
@@ -314,9 +319,9 @@ export const TextWithVerses: React.FC<TextWithVersesProps> = ({ text, renderMark
                 }
 
                 // 2. Is it a Footnote Ref? `[^N]`
-                const fnMatch = part.match(/^\[\^(\d+)\]$/);
+                const fnMatch = part.match(new RegExp(`^\\[\\^(${FOOTNOTE_LABEL})\\]$`));
                 if (fnMatch) {
-                    return <FootnoteRef key={index} fnIndex={parseInt(fnMatch[1], 10)} footnotes={footnotes} />;
+                    return <FootnoteRef key={index} label={fnMatch[1]} footnotes={footnotes} />;
                 }
 
                 // 3. Plain Text

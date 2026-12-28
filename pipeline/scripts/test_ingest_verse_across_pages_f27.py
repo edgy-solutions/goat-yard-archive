@@ -101,6 +101,9 @@ def helper_nodes(tree, start_nodes, ns, skip):
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for a in node.names:
                 imported.add((a.asname or a.name).split(".")[0])
+        elif (isinstance(node, ast.ClassDef) and node.name == "NoteLabelRefused" and not node.decorator_list
+              and [getattr(b, "id", None) for b in node.bases] == ["ValueError"]):
+            top.setdefault(node.name, []).append(node)  # F47: a plain exception class, safe to run
         elif isinstance(node, ast.ClassDef):
             imported.add(node.name)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.With)) and not (

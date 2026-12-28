@@ -109,7 +109,7 @@ const combined = re && footRe ? new RegExp(`(${re.source})|(${footRe.source})`, 
 // sha256 of TextWithVerses.tsx, from the `export const TextWithVerses` line to the `    }` that closes the
 // `if (renderMarkdown) {` block (the first line that is exactly four spaces and `}` after that `if`), lines 240-302
 // at the merge of #83 (LF, no final newline); the test below prints the line numbers it finds.
-const RENDER_REGION_SHA256 = '0d43891a618f3bd9a192f570bec523ae6756efbbce304984989408536f480da1';
+const RENDER_REGION_SHA256 = 'bb965860c06bb89e1f75669050a36d2dcf33cb6491b3057147148f6e5e5a71d8';
 
 // COPY of TextWithVerses.tsx markdown path (the `if (renderMarkdown)` block, lines 254-302), as merged: the text is
 // trimmed; each match of COMBINED (reference or footnote mark) becomes a link in ONE Markdown source `marked`:
@@ -140,7 +140,7 @@ function markdownPieces(text) {
             else if (!bang && slashes % 2 === 1) gap = gap.slice(0, -1) + ENTITY_SLASH;
         }
         marked += gap + lead;
-        const fn = match.match(/^\[\^(\d+)\]$/);
+        const fn = match.match(/^\[\^(\d+|[a-ik-uw-z])\]$/); // F47: a letter mark is a label too (the component builds this from FOOTNOTE_LABEL)
         marked += fn
             ? `[\\[${fn[1]}\\]](#gill-footnote:${fn[1]})`
             : `[${match.slice(lead.length)}](#gill-verse:${encodeURIComponent(match)})`;

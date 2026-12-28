@@ -20,7 +20,7 @@ const SENTENCES = [
     { sentence_id: sid(2), text: 'The second sentence, with **heavy words[^1] around a mark** in it.' },
     // Text that merely looks like the links used inside TextWithVerses must not break the passage.  (In the answer
     // App.tsx takes every [word] for a citation group first, so this can only be tried in the passage.)
-    { sentence_id: sid(3), text: 'The third sentence, with odd [here](#gill-verse:%E0%A4%A) and [there](#gill-footnote:x) links, [a mark](#gill-footnote:1e3) and [a blank](#gill-verse:%20) too.' },
+    { sentence_id: sid(3), text: 'The third sentence, with odd [here](#gill-verse:%E0%A4%A) and [there](#gill-footnote:j) links, [a mark](#gill-footnote:1e3) and [a blank](#gill-verse:%20) too.' },
     { sentence_id: sid(4), text: 'The fourth sentence.' },
 ];
 const answer = () => ({

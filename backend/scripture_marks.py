@@ -40,7 +40,8 @@ MIN_WORDS = 3
 
 # "Ver. 11. ", "Ver.14. ", "Ver. 28-34. ", optionally after a BOM or stray marks.
 _VER_PREFIX_RE = re.compile(r"^[\W_]*ver\.?\s*\d+(?:\s*[-–]\s*\d+)?\s*\.?\s*", re.IGNORECASE)
-_FOOTNOTE_MARK_RE = re.compile(r"\[\^\d+\]")
+_MARK_LABEL = r"(?:\d+|[a-ik-uw-z])"  # digits, or one letter of the printer's 24 (no j, v)
+_FOOTNOTE_MARK_RE = re.compile(r"\[\^" + _MARK_LABEL + r"\]")
 _ETC_RE = re.compile(r"&\s*c\b\.?", re.IGNORECASE)
 _MARGIN_RE = re.compile(r"\s\+\s")
 _NON_ALNUM_RE = re.compile(r"[^0-9a-z]+")

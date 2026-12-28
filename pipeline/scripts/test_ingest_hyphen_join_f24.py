@@ -52,8 +52,8 @@ def load(path):
             funcs.setdefault("close_line_end_hyphens", []).append(node)
         if isinstance(node, ast.Assign):
             for t in node.targets:
-                if isinstance(t, ast.Name) and t.id == "_LINE_END_HYPHEN_RE":
-                    funcs.setdefault("_LINE_END_HYPHEN_RE", []).append(node)
+                if isinstance(t, ast.Name) and t.id in ("_LINE_END_HYPHEN_RE", "_MARK_LABEL"):
+                    funcs.setdefault(t.id, []).append(node)  # F47: clean_text reads _MARK_LABEL
         if isinstance(node, ast.ClassDef) and node.name == "GillIngestionEngine":
             for sub in node.body:
                 if isinstance(sub, ast.FunctionDef) and sub.name == "clean_text":
@@ -64,7 +64,7 @@ def load(path):
     if len(funcs.get("close_line_end_hyphens", [])) > 1:
         print("FAIL: close_line_end_hyphens defined twice")
         sys.exit(1)
-    for name in ("_LINE_END_HYPHEN_RE", "close_line_end_hyphens"):
+    for name in ("_MARK_LABEL", "_LINE_END_HYPHEN_RE", "close_line_end_hyphens"):
         for node in funcs.get(name, []):
             seg = ast.get_source_segment(src, node)
             exec(compile(seg, f"<{name}>", "exec"), ns)

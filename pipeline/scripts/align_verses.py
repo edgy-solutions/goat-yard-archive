@@ -706,7 +706,7 @@ class VerseAligner:
             lines = s.split('\n')
             kept, i, cuts = [], 0, []
             while i < len(lines):
-                if re.match(r'\s*\[\^\d+\]:', lines[i]):
+                if re.match(r'\s*\[\^(?:\d+|[a-ik-uw-z])\]:', lines[i]):
                     if i > 0:  # a definition at the very start of the text never cuts (as the old cut)
                         cuts.append(len(kept))
                     i += 1
