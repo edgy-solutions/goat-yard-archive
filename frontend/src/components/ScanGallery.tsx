@@ -1,13 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
 
+import {
+    chooseScrollTop,
+    loadedByPage,
+    pagesBlockingScroll,
+    pickMostVisible,
+    type VisibleEntry,
+} from '../viewerFocus';
+
 // Use local interface or import from shared types
 interface Rect { x: number; y: number; w: number; h: number; }
 
 export interface GalleryPage {
     vol: number;
+    // The scan FILE page. It resolves the PNG url, the scroll-anchor element
+    // id and the images-loaded map, and it is NOT shown to a reader: file 106
+    // of volume 1 is printed page 18 (D-009).
     page: number;
     url: string;
     boxes: Rect[];
+    // What to show a reader for this leaf: "Page 18", or the name of the state
+    // for a leaf with no printed number ("Front matter"). Computed once in
+    // App.tsx from the mapping the server sent, so this component holds no
+    // page arithmetic and no offsets.
+    printedLabel: string;
 }
 
 interface ScanGalleryProps {
@@ -15,6 +31,15 @@ interface ScanGalleryProps {
     originalDims: { w: number; h: number } | null;
     defaultImage?: string; // Fallback if no pages
     onVisiblePageChange?: (page: number) => void;
+    // The scan FILE page the citation claims, or null when nothing is
+    // cited. The viewer opens on THIS leaf. Required, and nullable,
+    // rather than optional with a default: the only available default
+    // was the first leaf in the list, which is the leaf BEFORE the
+    // citation -- D-008's witnessed failure exactly.
+    citedPage: number | null;
+    // Shown in place of the leaves when a passage is chosen but none of its leaves can be shown
+    // (see emptyViewerMessage in galleryPages.ts). Null or absent: nothing is shown.
+    emptyMessage?: string | null;
 }
 
 const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: number } | null; shouldFocus?: boolean; onLoaded?: () => void }> = ({ page, originalDims, shouldFocus, onLoaded }) => {
@@ -45,6 +70,7 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
     // Trigger onLoaded when image loads
     const handleLoad = () => {
         setLoaded(true);
+        setFailed(false);
         if (onLoaded) onLoaded();
     };
 
@@ -123,7 +149,7 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
         <div className="relative w-full mb-8 shadow-lg">
             {/* Page Number Label */}
             <div className="absolute -top-6 left-0 text-amber-200/50 text-xs font-serif">
-                Page {page.page}
+                {page.printedLabel}
             </div>
 
             {/* Invisible Scroll Target Anchor */}
@@ -131,13 +157,13 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
 
             {failed ? (
                 <div role="note" className="w-full min-h-[12rem] flex items-center justify-center rounded-sm bg-[#2C241B] border border-amber-200/30 text-amber-100/80 font-serif text-sm text-center p-6">
-                    Scan of page {page.page} is not available.
+                    {page.printedLabel} — scan not available.
                 </div>
             ) : (
                 <img
                     ref={imgRef}
                     src={page.url}
-                    alt={`Page ${page.page}`}
+                    alt={page.printedLabel}
                     className="w-full h-auto block rounded-sm bg-white"
                     onLoad={handleLoad}
                     onError={handleError}
@@ -157,7 +183,7 @@ const ScanPage: React.FC<{ page: GalleryPage; originalDims: { w: number; h: numb
 };
 
 
-const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultImage, onVisiblePageChange }) => {
+const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultImage, onVisiblePageChange, citedPage, emptyMessage }) => {
     const containerRef = useRef<HTMLDivElement>(null);
     // Keyed by the scan's URL, not its page number: another volume's page with the same number is a different scan.
     const [imagesLoaded, setImagesLoaded] = useState<Record<string, boolean>>({});
@@ -169,64 +195,57 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
 
     // Track current visible page to prevent flip-flopping
     const currentVisiblePageRef = useRef<number | null>(null);
-    // Track visibility ratios of all pages (persists across callbacks)
-    const visibilityMapRef = useRef<Map<number, number>>(new Map());
+    // Intersection HEIGHT in px per page, NOT intersectionRatio. The ratio is
+    // the visible fraction of the ELEMENT, and a rendered leaf is taller than
+    // the viewport, so it cannot exceed viewportHeight / pageHeight -- often
+    // under 0.5. Comparing those fractions against a 0.25 threshold compared
+    // two different quantities. The decision now lives in viewerFocus.ts and
+    // is made in shares of the VIEWPORT. D-008.
+    const visibleHeightRef = useRef<Map<number, number>>(new Map());
 
     // Track Visible Page on Scroll with hysteresis to prevent flip-flop
     useEffect(() => {
         if (!onVisiblePageChange || pages.length === 0) return;
 
         // Reset visibility tracking when pages change
-        visibilityMapRef.current.clear();
+        visibleHeightRef.current.clear();
         currentVisiblePageRef.current = null;
 
         const observer = new IntersectionObserver(
             (entries) => {
-                // Update the persistent visibility map with changed entries
+                // Record the measurement; make no decision here.
                 entries.forEach(entry => {
                     const pageId = entry.target.id;
                     const pageNum = parseInt(pageId.replace('gallery-page-', ''), 10);
-                    if (!isNaN(pageNum)) {
-                        if (entry.isIntersecting) {
-                            visibilityMapRef.current.set(pageNum, entry.intersectionRatio);
-                        } else {
-                            visibilityMapRef.current.delete(pageNum);
-                        }
+                    if (isNaN(pageNum)) return;
+                    if (entry.isIntersecting) {
+                        visibleHeightRef.current.set(pageNum, entry.intersectionRect.height);
+                    } else {
+                        visibleHeightRef.current.delete(pageNum);
                     }
                 });
 
-                // Find the page with the highest visibility from ALL visible pages
-                let maxRatio = 0;
-                let bestPage: number | null = null;
-
-                visibilityMapRef.current.forEach((ratio, pageNum) => {
-                    if (ratio > maxRatio) {
-                        maxRatio = ratio;
-                        bestPage = pageNum;
-                    }
+                const observed: VisibleEntry[] = [];
+                visibleHeightRef.current.forEach((intersectionHeight, page) => {
+                    observed.push({ page, intersectionHeight });
                 });
 
-                if (bestPage !== null) {
-                    const currentPage = currentVisiblePageRef.current;
-
-                    // Hysteresis: Only change page if:
-                    // 1. There's no current page, or
-                    // 2. The current page is no longer visible at all, or
-                    // 3. The new page has at least 25% more visibility than current
-                    const currentRatio = currentPage !== null ? (visibilityMapRef.current.get(currentPage) || 0) : 0;
-                    const shouldSwitch = currentPage === null ||
-                        currentRatio === 0 ||
-                        (maxRatio - currentRatio > 0.25);
-
-                    if (shouldSwitch && bestPage !== currentPage) {
-                        currentVisiblePageRef.current = bestPage;
-                        onVisiblePageChange(bestPage);
-                    }
+                const viewportHeight = containerRef.current ? containerRef.current.clientHeight : 0;
+                const decision = pickMostVisible(
+                    observed, viewportHeight, currentVisiblePageRef.current);
+                if (decision.switched && decision.page !== null) {
+                    currentVisiblePageRef.current = decision.page;
+                    onVisiblePageChange(decision.page);
                 }
             },
             {
                 root: containerRef.current,
-                threshold: [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]
+                // Steps of 5% of the ELEMENT. This list only controls how
+                // often the callback fires, not what it decides -- but a leaf
+                // taller than the viewport can never reach a high
+                // element-fraction, so the old coarse list left long stretches
+                // of scroll unreported.
+                threshold: Array.from({ length: 21 }, (_, i) => i / 20)
             }
         );
 
@@ -258,76 +277,97 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
         return () => ro.disconnect();
     }, []);
 
-    // Auto-scroll logic: Global Centering
+    // Auto-scroll: open on the CITED leaf. D-008.
+    //
+    // This effect now only MEASURES and then applies what viewerFocus.ts
+    // decides. The old version decided inside the closure, which is why the
+    // two defects it carried could not be tested:
+    //
+    //   - it returned when no leaf carried a rectangle, leaving the container
+    //     at scrollTop 0 -- the leaf BEFORE the citation, since the gallery
+    //     renders one either side of it. A citation with no coordinates is
+    //     still a citation.
+    //   - it centred the highlight with no floor, so a box near the top of
+    //     the cited leaf put a quarter of the previous leaf on screen.
     useEffect(() => {
         // If we've already scrolled for this evidence set, don't do it again.
         // This effectively stops the "fighting back" behavior on manual scroll.
         if (hasScrolledRef.current) return;
+        if (citedPage === null || pages.length === 0) return;
 
         // Hidden panel measures as zeros: wait until it is shown (this effect re-runs then).
         if (!containerVisible) return;
 
-        // Wait for all relevant images to load? Or just the ones with highlights?
-        // Let's assume we need layout to be stable.
-        const pagesWithHighlights = pages.filter(p => p.boxes.length > 0);
-        if (pagesWithHighlights.length === 0) return;
+        // "Not ready yet" and "nothing to scroll to" were the same `return`
+        // before, which is how the first defect stayed invisible. They are now
+        // separate answers, and this one names the leaves it waits on.
+        const blocking = pagesBlockingScroll(
+            pages.map(p => ({ page: p.page, hasBoxes: p.boxes.length > 0 })),
+            citedPage, loadedByPage(pages, imagesLoaded));
+        if (blocking.length > 0) return;
 
-        // Check if relevant pages are loaded
-        const allRelevantLoaded = pagesWithHighlights.every(p => imagesLoaded[p.url]);
-        if (!allRelevantLoaded) return;
+        // D-008 20261224: wait for a reloading scan; never for a failed one.
+        // The loaded record is keyed by URL, so a scan seen on an earlier visit still reads
+        // "loaded" while its picture is fetched again. A needed leaf whose <img> is in the
+        // page but not complete is that case: hold (the load re-runs this effect). A leaf is
+        // needed by the same rule as pagesBlockingScroll: at or before the cited page (its
+        // height shifts the cited leaf's offsetTop) or carrying boxes. A failed scan renders
+        // no <img> at all, so it never waits here.
+        const reloading = pages.some(p => {
+            if (!(p.page <= citedPage || p.boxes.length > 0)) return false;
+            const img = document.getElementById(`gallery-page-${p.page}`)?.querySelector('img');
+            return !!img && !img.complete;
+        });
+        if (reloading) return;
 
         // Delay slightly for layout paint
         const timeout = setTimeout(() => {
-            if (!containerRef.current) return;
+            const container = containerRef.current;
+            if (!container) return;
 
-            // 1. Calculate Global Bounds
-            let globalMinY = Infinity;
-            let globalMaxY = -Infinity;
-            let validMeasurements = false;
+            const citedEl = document.getElementById(`gallery-page-${citedPage}`);
+            const citedPageTop = citedEl ? citedEl.offsetTop : null;
 
-            pagesWithHighlights.forEach(p => {
+            // Union of every highlight rectangle, in container coordinates.
+            let minY = Infinity;
+            let maxY = -Infinity;
+            pages.forEach(p => {
+                if (p.boxes.length === 0) return;
                 const element = document.getElementById(`gallery-page-${p.page}`);
                 if (!element) return;
 
                 // Get the image element inside to calculate scale
                 const img = element.querySelector('img');
-                if (!img) return;
-
-                if (img.clientHeight === 0) return; // not laid out yet: do not measure zeros
+                // A scan that failed (hidden, height 0) draws no box, so it
+                // adds nothing to the span the scroll centres on.
+                if (!img || img.clientHeight === 0) return;
 
                 const pageTop = element.offsetTop;
-                const sourceH = (originalDims ? originalDims.h : 3800); // fallback
+                // The image's own height, as the page's canvas uses; every
+                // scan measured is 5400 high, so that is the fallback.
+                const sourceH = (originalDims ? originalDims.h : img.naturalHeight) || 5400;
                 const scaleY = img.clientHeight / sourceH;
 
                 p.boxes.forEach(box => {
-                    const boxTop = pageTop + (box.y * scaleY);
-                    const boxBottom = pageTop + ((box.y + box.h) * scaleY);
-
-                    if (boxTop < globalMinY) globalMinY = boxTop;
-                    if (boxBottom > globalMaxY) globalMaxY = boxBottom;
-                    validMeasurements = true;
+                    minY = Math.min(minY, pageTop + (box.y * scaleY));
+                    maxY = Math.max(maxY, pageTop + ((box.y + box.h) * scaleY));
                 });
             });
+            const highlight = maxY > minY ? { top: minY, bottom: maxY } : null;
 
-            if (!validMeasurements) return;
+            const decision = chooseScrollTop({
+                citedPageTop,
+                highlight,
+                viewportHeight: container.clientHeight,
+                scrollHeight: container.scrollHeight,
+            });
 
-            // 2. Determine Scroll Target
-            const contentHeight = globalMaxY - globalMinY;
-            const viewportHeight = containerRef.current.clientHeight;
-            const contentCenter = globalMinY + (contentHeight / 2);
+            // The cited leaf is not in the list the gallery was given. There
+            // is no position that would be the citation, so hold -- and do not
+            // mark the scroll done, so a corrected list still gets one.
+            if (decision.basis === 'cited-page-absent') return;
 
-            let targetScroll = 0;
-
-            if (contentHeight > (viewportHeight * 0.9)) {
-                // If content is taller than viewport (or close to it), align top
-                // Add a little padding (e.g. 20px)
-                targetScroll = Math.max(0, globalMinY - 20);
-            } else {
-                // Center the content block in the viewport
-                targetScroll = Math.max(0, contentCenter - (viewportHeight / 2));
-            }
-
-            containerRef.current.scrollTo({ top: targetScroll, behavior: 'smooth' });
+            container.scrollTo({ top: decision.top, behavior: 'smooth' });
 
             // Mark as done so we don't fight the user
             hasScrolledRef.current = true;
@@ -335,7 +375,7 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
         }, 100);
 
         return () => clearTimeout(timeout);
-    }, [pages, imagesLoaded, originalDims, containerVisible]);
+    }, [pages, imagesLoaded, originalDims, citedPage, containerVisible]);
 
     // Unified Render
     return (
@@ -356,6 +396,10 @@ const ScanGallery: React.FC<ScanGalleryProps> = ({ pages, originalDims, defaultI
             {/* 2. Scrollable Content Layer */}
             <div className="relative z-10 w-full h-full overflow-y-auto p-4 custom-scrollbar" ref={containerRef}>
                 <div className="w-full mx-auto space-y-12 pb-32 pt-4">
+                    {pages.length === 0 && emptyMessage && (
+                        // With no pages the background picture is at full strength, so the words sit on their own dark panel.
+                        <p role="status" className="mx-auto mt-24 w-fit max-w-md rounded-lg bg-[#1A1410]/85 px-5 py-3 text-center font-serif italic text-[#F5EBDD]">{emptyMessage}</p>
+                    )}
                     {pages.map((page) => (
                         <div id={`gallery-page-${page.page}`} key={page.page} className="flex justify-center relative">
                             <div className="max-w-full">

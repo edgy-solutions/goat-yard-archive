@@ -1,0 +1,450 @@
+{
+  "what": "Recorded running-head readings for the printed-page mapping.",
+  "source_repo": "dr-voluminous",
+  "source_path": "commentary/<volume>/pageNNN_imageM_ocr.json",
+  "reader": "Tesseract word boxes produced by the ingestion pipeline (pipeline/scripts/get_md.py). Not a model call.",
+  "read_date": "2026-11-22",
+  "read_by": "Lane A1 / session 2102d9d0",
+  "selection": "Body fixtures are chosen by POSITION ONLY -- every Nth file page across the declared domain -- deliberately blind to whether the reading agrees with the offset, so that asserting agreement is not circular. `agrees` records the outcome; it did not drive the selection.",
+  "rule": "The running head is the topmost text line (top within 60px of the first word with conf>=50 and height>=20). The printed page number is the integer-shaped token at the OUTER margin, discriminated from the chapter/verse numerals by the GAP to its inboard neighbour (ratio >= 3); otherwise the page abstains. offset = file_page - printed_page.",
+  "volumes": {
+    "1": {
+      "offset": 88,
+      "file_page_first": 90,
+      "file_page_last": 959,
+      "printed_page_first": 2,
+      "printed_page_last": 871,
+      "census": {
+        "pages_with_ocr": 960,
+        "readings_resolved": 781,
+        "readings_abstained": 179,
+        "agreeing_with_offset": 655,
+        "agreeing_share_of_resolved": 0.8387,
+        "distinct_offsets_seen": 78,
+        "longest_contiguous_nonmodal_run": 1,
+        "agreement_density_first_20_in_domain": 0.65,
+        "agreement_density_20_below_domain": 0.0,
+        "agreement_density_last_20_in_domain": 0.75,
+        "agreement_density_20_above_domain": 0.0
+      },
+      "body_fixtures": [
+        {
+          "file_page": 90,
+          "printed_page_as_read": 2,
+          "running_head_as_read": "2 GENESIS.",
+          "agrees": true
+        },
+        {
+          "file_page": 128,
+          "printed_page_as_read": 40,
+          "running_head_as_read": "40 GENESIS. CH. V. V.1, 2.",
+          "agrees": true
+        },
+        {
+          "file_page": 166,
+          "printed_page_as_read": 78,
+          "running_head_as_read": "78 GENESIS. CH. 14, 15.",
+          "agrees": true
+        },
+        {
+          "file_page": 203,
+          "printed_page_as_read": 115,
+          "running_head_as_read": "CH. XV. V. 20, 91. XVI. V.1, 2. GENESIS. 115",
+          "agrees": true
+        },
+        {
+          "file_page": 241,
+          "printed_page_as_read": null,
+          "running_head_as_read": "CH. XXII. V. 3, 4. GENESIS.",
+          "agrees": false
+        },
+        {
+          "file_page": 279,
+          "printed_page_as_read": 191,
+          "running_head_as_read": "CH. XXVIII. V. GENESIS. 191",
+          "agrees": true
+        },
+        {
+          "file_page": 317,
+          "printed_page_as_read": 209,
+          "running_head_as_read": "CH. .טאאא‎ V. GENESIS. 209",
+          "agrees": false
+        },
+        {
+          "file_page": 354,
+          "printed_page_as_read": 266,
+          "running_head_as_read": "266 GENESIS. CH. XLII. V.",
+          "agrees": true
+        },
+        {
+          "file_page": 392,
+          "printed_page_as_read": 304,
+          "running_head_as_read": "304 GENESIS. CH. XLIX. V. 11.",
+          "agrees": true
+        },
+        {
+          "file_page": 430,
+          "printed_page_as_read": 342,
+          "running_head_as_read": "342 EXODUS. CH. VI. V. 12—19.",
+          "agrees": true
+        },
+        {
+          "file_page": 468,
+          "printed_page_as_read": 380,
+          "running_head_as_read": "380 EXODUS.",
+          "agrees": true
+        },
+        {
+          "file_page": 506,
+          "printed_page_as_read": 418,
+          "running_head_as_read": "418 EXODUS. CH. XVIII. V. 12—15.",
+          "agrees": true
+        },
+        {
+          "file_page": 543,
+          "printed_page_as_read": 455,
+          "running_head_as_read": "CH. XXIII. V. 20, 21. EXODUS. 455",
+          "agrees": true
+        },
+        {
+          "file_page": 581,
+          "printed_page_as_read": 493,
+          "running_head_as_read": "CH. XXIX. V. 91—96. EXODUS. 493",
+          "agrees": true
+        },
+        {
+          "file_page": 619,
+          "printed_page_as_read": 531,
+          "running_head_as_read": "CH. XXXV. V. 5 EXODUS. 531",
+          "agrees": true
+        },
+        {
+          "file_page": 657,
+          "printed_page_as_read": 509,
+          "running_head_as_read": "CH. V. 32—s8. LEVITICUS. 509",
+          "agrees": false
+        },
+        {
+          "file_page": 695,
+          "printed_page_as_read": null,
+          "running_head_as_read": "CH. XIII. V. 59-9. LEVITICUS.",
+          "agrees": false
+        },
+        {
+          "file_page": 732,
+          "printed_page_as_read": 644,
+          "running_head_as_read": "644 LEVITICUS. CH. XIX. V. 10, 11.",
+          "agrees": true
+        },
+        {
+          "file_page": 770,
+          "printed_page_as_read": 682,
+          "running_head_as_read": "682 LEVITICUS. CH. XXV. V. 5—9.",
+          "agrees": true
+        },
+        {
+          "file_page": 808,
+          "printed_page_as_read": 720,
+          "running_head_as_read": "720 NUMBERS. CH. זז‎ 7. 51. IV. V.",
+          "agrees": true
+        },
+        {
+          "file_page": 846,
+          "printed_page_as_read": 758,
+          "running_head_as_read": "758 NUMBERS. CH. XI. V. 59, 33.",
+          "agrees": true
+        },
+        {
+          "file_page": 883,
+          "printed_page_as_read": 795,
+          "running_head_as_read": "CH. XVIII. + NUMBERS. 795",
+          "agrees": true
+        },
+        {
+          "file_page": 921,
+          "printed_page_as_read": 853,
+          "running_head_as_read": "CH. XXV. V. 8—13. NUMBERS. 853",
+          "agrees": false
+        },
+        {
+          "file_page": 959,
+          "printed_page_as_read": 871,
+          "running_head_as_read": "CH. V. 5—13. NUMBERS. 871",
+          "agrees": true
+        }
+      ],
+      "body_fixtures_agreeing": 19,
+      "front_matter_fixtures": [
+        {
+          "file_page": 3,
+          "running_head_as_read": "EXPOSITION OF",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 23,
+          "running_head_as_read": "THE PREFACE.",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 24,
+          "running_head_as_read": "XXil THE PREFACE.",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 25,
+          "running_head_as_read": "THE PREFACE. XXill",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 26,
+          "running_head_as_read": "XXiV THE PREFACE.",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 27,
+          "running_head_as_read": "THE PREFACE, XXV",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        }
+      ],
+      "back_matter_fixtures": [
+        {
+          "file_page": 960,
+          "running_head_as_read": null,
+          "printed_page_as_read": null,
+          "note": "back matter: beyond the printed numbering"
+        },
+        {
+          "file_page": 961,
+          "running_head_as_read": "The minutes, Philadelphia of October, Baptist 1807, Association, recommended in its official",
+          "printed_page_as_read": null,
+          "note": "back matter: beyond the printed numbering"
+        }
+      ]
+    },
+    "7": {
+      "offset": 26,
+      "file_page_first": 28,
+      "file_page_last": 881,
+      "printed_page_first": 2,
+      "printed_page_last": 855,
+      "census": {
+        "pages_with_ocr": 882,
+        "readings_resolved": 787,
+        "readings_abstained": 95,
+        "agreeing_with_offset": 703,
+        "agreeing_share_of_resolved": 0.8933,
+        "distinct_offsets_seen": 53,
+        "longest_contiguous_nonmodal_run": 2,
+        "agreement_density_first_20_in_domain": 1.0,
+        "agreement_density_20_below_domain": 0.0,
+        "agreement_density_last_20_in_domain": 0.7,
+        "agreement_density_20_above_domain": 0.0
+      },
+      "body_fixtures": [
+        {
+          "file_page": 28,
+          "printed_page_as_read": 2,
+          "running_head_as_read": "2 ST. MATTHEW. 1. V. 1.",
+          "agrees": true
+        },
+        {
+          "file_page": 65,
+          "printed_page_as_read": 39,
+          "running_head_as_read": "CH. V. .ל‎ 6. ST. MATTHEW. 39",
+          "agrees": true
+        },
+        {
+          "file_page": 102,
+          "printed_page_as_read": null,
+          "running_head_as_read": "ST. MATTHEW. CH. ὙΠ]. V. 1—4.",
+          "agrees": false
+        },
+        {
+          "file_page": 139,
+          "printed_page_as_read": 118,
+          "running_head_as_read": "CH. X. V. 32—35. ST. MATTHEW. 118",
+          "agrees": false
+        },
+        {
+          "file_page": 176,
+          "printed_page_as_read": 30,
+          "running_head_as_read": "15Q ST. MATTHEW. CH. 5111. V. 29, 30",
+          "agrees": false
+        },
+        {
+          "file_page": 213,
+          "printed_page_as_read": 187,
+          "running_head_as_read": "CH. XVI. V. 20—22. ST. MATTHEW. 187",
+          "agrees": true
+        },
+        {
+          "file_page": 251,
+          "printed_page_as_read": 225,
+          "running_head_as_read": "CH. XX. .ל‎ 5. ST. MATTHEW. 225",
+          "agrees": true
+        },
+        {
+          "file_page": 288,
+          "printed_page_as_read": 262,
+          "running_head_as_read": "262 ST. MATTHEW. CH. V. 37, 38.",
+          "agrees": true
+        },
+        {
+          "file_page": 325,
+          "printed_page_as_read": 299,
+          "running_head_as_read": "CH. XXIV. V. 44, 45. ST. MATTHEW. 299",
+          "agrees": true
+        },
+        {
+          "file_page": 362,
+          "printed_page_as_read": 336,
+          "running_head_as_read": "336 ST. MATTHEW. CH. XXVI. V. 41—44.",
+          "agrees": true
+        },
+        {
+          "file_page": 399,
+          "printed_page_as_read": 373,
+          "running_head_as_read": "CH. XXVIII. V. 8—10. ST. MATTHEW. 373",
+          "agrees": true
+        },
+        {
+          "file_page": 436,
+          "printed_page_as_read": 410,
+          "running_head_as_read": "410 ST. MARK. CH. V. V. 14, 15.",
+          "agrees": true
+        },
+        {
+          "file_page": 473,
+          "printed_page_as_read": 447,
+          "running_head_as_read": "CH, IX. V. ST. MARK, 447",
+          "agrees": true
+        },
+        {
+          "file_page": 510,
+          "printed_page_as_read": null,
+          "running_head_as_read": "ST. MARK. CH. XIV. V. 50—55.",
+          "agrees": false
+        },
+        {
+          "file_page": 547,
+          "printed_page_as_read": 521,
+          "running_head_as_read": "V. 9—11. ST. LUKE. 521",
+          "agrees": true
+        },
+        {
+          "file_page": 584,
+          "printed_page_as_read": 555,
+          "running_head_as_read": "555 ST. LUKE. CH. V. V. 36—39.",
+          "agrees": false
+        },
+        {
+          "file_page": 621,
+          "printed_page_as_read": 595,
+          "running_head_as_read": "CH. X. 22—30. ST. LUKE. 595",
+          "agrees": true
+        },
+        {
+          "file_page": 658,
+          "printed_page_as_read": 632,
+          "running_head_as_read": "632 ST. LUKE. CH. V. 15—18.",
+          "agrees": true
+        },
+        {
+          "file_page": 696,
+          "printed_page_as_read": 670,
+          "running_head_as_read": "670 ST. LUKE. CH. XVIF. V. 19—21.",
+          "agrees": true
+        },
+        {
+          "file_page": 733,
+          "printed_page_as_read": null,
+          "running_head_as_read": "CII. XXII. V. ST, LUKE. 70?",
+          "agrees": false
+        },
+        {
+          "file_page": 770,
+          "printed_page_as_read": 744,
+          "running_head_as_read": "744 ST. JOHN. CH. I. V. 14.",
+          "agrees": true
+        },
+        {
+          "file_page": 807,
+          "printed_page_as_read": null,
+          "running_head_as_read": "CH. IV. V. 3—7. ST. JOLIN,",
+          "agrees": false
+        },
+        {
+          "file_page": 844,
+          "printed_page_as_read": 518,
+          "running_head_as_read": "518 ST. JOHN. CH. VI. V. 40, 41.",
+          "agrees": false
+        },
+        {
+          "file_page": 881,
+          "printed_page_as_read": 855,
+          "running_head_as_read": "CH. VIIT. V. 58, 59. JOHN. 855",
+          "agrees": true
+        }
+      ],
+      "body_fixtures_agreeing": 16,
+      "front_matter_fixtures": [
+        {
+          "file_page": 1,
+          "running_head_as_read": "EXPOSITION",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 3,
+          "running_head_as_read": "EXPOSITION OF",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 9,
+          "running_head_as_read": "THE PREFACE.",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 10,
+          "running_head_as_read": "iv THE PREFACE.",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 11,
+          "running_head_as_read": "THE PREFACE. v",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        },
+        {
+          "file_page": 12,
+          "running_head_as_read": "vi THE PREFACE.",
+          "printed_page_as_read": null,
+          "note": "front matter: no arabic printed page"
+        }
+      ],
+      "back_matter_fixtures": [
+        {
+          "file_page": 882,
+          "running_head_as_read": null,
+          "printed_page_as_read": null,
+          "note": "back matter: beyond the printed numbering"
+        },
+        {
+          "file_page": 883,
+          "running_head_as_read": "The minutes, Philadelphia of October, Baptist 1807, Association, recommended in its official",
+          "printed_page_as_read": null,
+          "note": "back matter: beyond the printed numbering"
+        }
+      ]
+    }
+  }
+}

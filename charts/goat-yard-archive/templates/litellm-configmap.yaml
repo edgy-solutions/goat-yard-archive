@@ -16,12 +16,18 @@ data:
       # nodes (Strix Halo) should NOT be added to this list without separate
       # determinism characterization.
 {{- range .Values.litellm.ollamaNodes }}
+{{- $url := . }}{{- $order := "" }}
+{{- if kindIs "map" . }}{{- $url = required "litellm.ollamaNodes: a map entry needs url" .url }}{{- $order = .order | default "" }}{{- end }}
       - model_name: qwen3-embedding
         litellm_params:
           model: ollama/qwen3-embedding:latest
-          api_base: {{ . | quote }}
+          api_base: {{ $url | quote }}
           keep_alive: -1
           num_ctx: 4096
+          timeout: {{ required "litellm.router.embedTimeoutS is required" $.Values.litellm.router.embedTimeoutS }}
+{{- if $order }}
+          order: {{ $order }}
+{{- end }}
 {{- end }}
       # --- BAML ROUTER MODELS (Gemma 4 Edge) ---
       # Round-robin across all Ollama nodes for redundancy. seed=0 +
@@ -34,10 +40,16 @@ data:
       # CommentaryChunk as "source text" — long Gill verses (esp. Romans /
       # Hebrews / footnoted chunks) regularly exceed 2k.
 {{- range .Values.litellm.ollamaNodes }}
+{{- $url := . }}{{- $order := "" }}
+{{- if kindIs "map" . }}{{- $url = required "litellm.ollamaNodes: a map entry needs url" .url }}{{- $order = .order | default "" }}{{- end }}
       - model_name: local-router
         litellm_params:
           model: ollama/gemma4:e4b
-          api_base: {{ . | quote }}
+          api_base: {{ $url | quote }}
+          timeout: {{ required "litellm.router.routerTimeoutS is required" $.Values.litellm.router.routerTimeoutS }}
+{{- if $order }}
+          order: {{ $order }}
+{{- end }}
           keep_alive: -1
           num_ctx: 16384
           temperature: 0.0
@@ -49,6 +61,15 @@ data:
               temperature: 0.0
               seed: 0
 {{- end }}
+    # Failure handling (20d item 4 follow-on, ruling 20f). The pinned build's
+    # defaults are a 6000 s request timeout, 2 retries and cooldown after 3
+    # fails. Unknown keys here are logged and IGNORED by the proxy, so the
+    # drill reads them back from the running pod.
+    router_settings:
+      num_retries: {{ .Values.litellm.router.numRetries }}
+      allowed_fails: {{ .Values.litellm.router.allowedFails }}
+      cooldown_time: {{ .Values.litellm.router.cooldownTimeS }}
+      enable_weighted_failover: {{ .Values.litellm.router.enableWeightedFailover }}
     litellm_settings:
       success_callback: ["langfuse"]
       failure_callback: ["langfuse"]

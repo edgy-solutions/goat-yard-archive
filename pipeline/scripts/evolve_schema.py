@@ -2,9 +2,10 @@
 """
 Non-destructive schema evolution for Weaviate.
 
-Unlike setup_weaviate_schema.py (which deletes-and-recreates collections,
-losing all data), this script adds new properties to existing collections
-without disturbing the data. Idempotent: safe to re-run.
+Unlike setup_weaviate_schema.py (which only creates missing collections,
+and with --reset-delete-all-data deletes-and-recreates them, losing all
+data), this script adds new properties to existing collections without
+disturbing the data. Idempotent: safe to re-run.
 
 Currently adds the search_key + categories properties to TheologicalEntity
 as defined in ADR-0005 Phase 1.

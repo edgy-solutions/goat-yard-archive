@@ -10,12 +10,21 @@ metadata:
     app.kubernetes.io/managed-by: {{ .Release.Service }}
 spec:
   replicas: {{ .Values.ui.replicaCount }}
+  {{- include "goat-yard-archive.oneAtATime" .Values.ui | nindent 2 }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "goat-yard-archive.name" . }}-ui
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
+      annotations:
+        # D-007: `envFrom` below is resolved once, at container start, so
+        # without these a config-only or secret-only upgrade would update the
+        # object, roll nothing, and leave this container on the old values.
+        # Hashed over the rendered templates, not the values. A digest of the
+        # Secret, never its contents. See docs/defects/D-007-*.md.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
       labels:
         app.kubernetes.io/name: {{ include "goat-yard-archive.name" . }}-ui
         app.kubernetes.io/instance: {{ .Release.Name }}
@@ -26,7 +35,7 @@ spec:
       {{- end }}
       containers:
         - name: ui
-          image: "{{ .Values.ui.image.repository }}:{{ .Values.ui.image.tag }}"
+          image: {{ include "goat-yard-archive.image" .Values.ui.image | quote }}
           imagePullPolicy: {{ .Values.ui.image.pullPolicy }}
           ports:
             - name: http
@@ -58,12 +67,6 @@ spec:
             path: {{ .Values.ui.persistence.hostPath }}
             type: Directory
         {{- end }}
-      {{- with .Values.ui.nodeSelector | default .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.ui.tolerations | default .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "goat-yard-archive.publicPlacement" (dict "root" $ "c" .Values.ui "name" "ui") | nindent 6 }}
+{{- include "goat-yard-archive.publicPdb" (dict "root" $ "c" .Values.ui "name" "ui") }}
 {{- end }}

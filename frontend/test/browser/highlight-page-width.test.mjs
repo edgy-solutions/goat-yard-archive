@@ -3,13 +3,14 @@
 // So did the wider pages of volume 4; volumes 2, 5, 6 and 9, and the rest of 4, drift the same way by less.  The box positions are in the pixels of the page pictures, which
 // are 5400 high in every volume but differ in width: 3584 (volumes 1 and 3, and part of 4), 3424 (volumes 2, 5, 6, 9 and
 // the rest of 4), 3360 (volumes 7 and 8).  The gallery scaled every volume but 1 by a width of 3360.
-// Each test serves a picture one eighth of a real page's size and shape, cites a box in the right-hand column, and
+// Each test serves a picture of a real page's size and shape, cites a box in the right-hand column, and
 // reads the drawn box's edges back from the canvas.  Volume 7 is the control: its width was always right, so a probe
 // that cannot find or measure the drawn box fails there.
 //   npx --no-install vite build --outDir <dist> && DIST=<dist> env -u TMPDIR unshare --user --map-current-user --net node --test --test-concurrency=1 test/browser/highlight-page-width.test.mjs   (from frontend/)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
+import { readFileSync } from 'node:fs';
 import { openSite, DESKTOP, BOOKS, cannedAnswer, askAndWait } from './harness.mjs';
 
 const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
@@ -30,7 +31,19 @@ function png(w, h) {
 }
 
 // The cited words: right-hand column, in page pixels.
-const BOX = { x: 2600, y: 1000, w: 650, h: 150 };   // ends at 3250, inside the narrowest page (3360)
+// HB 20261224: only rectangles at least MIN_HIGHLIGHT_WIDTH wide are drawn (c012d82), so the box is that wide (read from
+// the source, not copied), keeping its right edge at 3250, inside the narrowest page (3360).
+// Reading never throws at import: a failed read leaves NaN, and the named test below fails (as do the box tests).
+let MIN_HIGHLIGHT_WIDTH = NaN;
+try {
+    MIN_HIGHLIGHT_WIDTH = Number(/export const MIN_HIGHLIGHT_WIDTH = (\d+);/.exec(
+        readFileSync(new URL('../../src/highlightBoxes.ts', import.meta.url), 'utf8'))?.[1]);
+} catch { /* reported by the named test */ }
+test('MIN_HIGHLIGHT_WIDTH can be read from src/highlightBoxes.ts', () => {
+    assert.ok(MIN_HIGHLIGHT_WIDTH > 0, 'could not read MIN_HIGHLIGHT_WIDTH from src/highlightBoxes.ts');
+});
+const BOX_W = MIN_HIGHLIGHT_WIDTH + 26;
+const BOX = { x: 3250 - BOX_W, y: 1000, w: BOX_W, h: 150 };
 const PAGE_H = 5400;
 
 /** The drawn box's outer edges, as fractions of the picture's shown width and height, or null if none is drawn yet. */
@@ -52,7 +65,9 @@ for (const [vol, pageW] of [[7, 3360], [3, 3584], [2, 3424], [4, 3424], [4, 3584
     test(`volume ${vol} (pages ${pageW} x ${PAGE_H}): the yellow box is drawn over the cited words`, async () => {
         const answer = cannedAnswer(2);
         Object.assign(answer.evidence[0], { vol, page: 40, scan: [{ vol, page: 40, boxes: [BOX] }] });
-        const pic = png(pageW / 8, PAGE_H / 8);
+        // HB 20261224: the real page size.  The gallery scales boxes by the picture's own natural size (F17), so a
+        // shrunken picture with full-size box coordinates puts the box below the picture.
+        const pic = png(pageW, PAGE_H);
         const scans = Object.fromEntries([39, 40, 41].map((p) => [`/scans/vol${vol}_page${p}_image${vol}.png`, [200, pic, 'image/png']]));
         const s = await openSite({ size: DESKTOP, api: { ...BOOKS, '/api/search': () => [200, answer] }, scans });
         try {

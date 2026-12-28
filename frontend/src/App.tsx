@@ -18,7 +18,8 @@ import HighlightedContent from './components/HighlightedContent';
 import { TextWithVerses } from './components/TextWithVerses';
 import { STATUS_PAGE_URL } from './content/statusPage.ts';
 import { sendSearch, SEARCH_TIMEOUT_MS } from './searchRequest.ts';
-import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport } from './visibleText.ts';
+import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForReport, rangeGapNote, rateLimitSentence } from './visibleText.ts';
+import { citedAfter, footnoteNumber, footnotesForProse, noteLabelsInText } from './answerFootnotes.ts';
 
 // Palette removed as requested (reverting to single yellow highlight on selection)
 
@@ -26,6 +27,13 @@ import { stripSentenceIds, citationLabel, SEARCH_ERROR_SENTENCE, errorDetailForR
 
 // ... (Inside App function component)
 
+
+import { viewerBadgeLabel, type PageMappings } from './printedPages';
+import { captionTarget, visiblePageFor } from './viewerFocus';
+import { galleryPages as galleryPagesFor, emptyViewerMessage } from './galleryPages.ts';
+import { expandSentenceIdRange } from './citationRange';
+import { shownCitation } from './sentenceCitation';
+import { initialEvidence } from './initialEvidence';
 
 interface Rect { x: number; y: number; w: number; h: number; }
 
@@ -41,13 +49,28 @@ interface EvidenceItem {
     verse_ref?: string;
     citation: string;
     vol: number;
+    // The scan FILE page — an internal handle that resolves the PNG. Never
+    // render it: file 106 of volume 1 is printed page 18 (D-009).
     page: number;
+    // The number a reader can use, or null for a leaf that has none (front
+    // matter, back matter). `printed_page_basis` says which.
+    printed_page?: number | null;
+    printed_page_basis?: string | null;
     // scan can be legacy Rect[] or new ScanPageHighlight[]
     scan: Rect[] | ScanPageHighlight[] | null;
     score: number;
     footnotes?: string[];
     entities?: string[];
-    sentence_data?: { sentence_id: string; text: string }[];
+    // page, citation, printed_page and printed_page_basis (F45) are the sentence's
+    // own, present only on data ingested after F45; see sentenceCitation.ts.
+    sentence_data?: {
+        sentence_id: string;
+        text: string;
+        page?: number;
+        citation?: string;
+        printed_page?: number | null;
+        printed_page_basis?: string | null;
+    }[];
     lemma?: string;
 }
 
@@ -56,6 +79,11 @@ interface SearchResponse {
     citations: string[];
     evidence: EvidenceItem[];
     verified: boolean;
+    // D-009. Per-volume printed-page mapping for the volumes this response
+    // mentions, so the gallery and the viewer badge can label a leaf the
+    // evidence list does not contain. An absent key means no printed number
+    // can be stated for that volume — show none, never the file page.
+    page_mappings?: PageMappings;
     // Sentence IDs (bare form, no brackets) whose Gill quote couldn't be
     // verified — paraphrased, KJV-only, or no quote attached at all. Used
     // to apply the warning color + icon to the specific citation pills in
@@ -74,27 +102,12 @@ interface SearchResponse {
     // clickable amber pills inside the reasoning panel.
     partial_match_sids?: string[];
     trace_id?: string;
-}
-
-// The model occasionally produces range-style sentence citations like
-// `[MATTHEW_24_45_S02-S04]` to indicate a quote spanning sentences S02
-// through S04 of the same verse. Expand to individual sentence IDs so each
-// can be rendered as its own citation button (matching the comma-separated
-// list path) and matched against retrieved evidence.
-function expandSentenceIdRange(id: string): string[] {
-    // Pattern: anything ending in `_Saa-Sbb` where aa and bb are zero-padded digits.
-    const m = id.match(/^(.+_S)(\d+)-S(\d+)$/);
-    if (!m) return [id];
-    const [, prefix, startStr, endStr] = m;
-    const start = parseInt(startStr, 10);
-    const end = parseInt(endStr, 10);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return [id];
-    const padTo = startStr.length;
-    const result: string[] = [];
-    for (let n = start; n <= end; n++) {
-        result.push(`${prefix}${String(n).padStart(padTo, '0')}`);
-    }
-    return result;
+    // backend SearchResponse.answer_unavailable: generation failed; `answer` holds a fixed sentence.
+    answer_unavailable?: boolean;
+    // backend SearchResponse.unsupported_query: a scripture reference this release does not serve.
+    unsupported_query?: string | null;
+    // backend SearchResponse.range_verses_without_commentary: verses in the requested range Gill does not comment on.
+    range_verses_without_commentary?: string[];
 }
 
 // Extract every sentence-ID cited in the answer text, using the same
@@ -162,7 +175,12 @@ function App() {
     const [citationClicks, setCitationClicks] = useState(0);
     const activeIds = useMemo(() => (focusedSentenceId ? [focusedSentenceId] : []),
         [focusedSentenceId, citationClicks]); // citationClicks: a new array per click
-    const [visiblePage, setVisiblePage] = useState<number | null>(null);
+    // The page the gallery last reported, with the evidence it was reported for: a page reported for one verse
+    // must not caption the next (visiblePageFor in viewerFocus.ts).
+    const [visibleState, setVisibleState] = useState<{ ev: EvidenceItem | null; page: number } | null>(null);
+    const activeEvidenceRef = useRef<EvidenceItem | null>(null);
+    activeEvidenceRef.current = activeEvidence;
+    const visiblePage = visiblePageFor(visibleState, activeEvidence);
 
     // Handle Deep Linking (e.g. ?view=privacy)
     useEffect(() => {
@@ -193,7 +211,7 @@ function App() {
             // showing, and the passage in the scan panel labelled as the panel labels it.
             pageView: view,
             passage: activeEvidence
-                ? `${activeEvidence.verse_ref || activeEvidence.citation} · Vol. ${activeEvidence.vol} — Page ${visiblePage || activeEvidence.page}`.slice(0, MAX_PASSAGE)
+                ? `${activeEvidence.verse_ref || activeEvidence.citation} · ${viewerBadgeLabel(activeEvidence.vol, captionTarget(activeEvidence.page, highlightPages, visiblePage), response?.page_mappings)}`.slice(0, MAX_PASSAGE)
                 : null,
             // After a failed search the server's own words go with the report, never on the page
             // (Chris, 2026-12-20).  One line, at most 500 characters.
@@ -265,6 +283,9 @@ function App() {
     const [errorKind, setErrorKind] = useState<
         null | 'rate_limit' | 'backend_unavailable' | 'bad_request' | 'other'
     >(null);
+    // Which limit a 429 reached: the body's "limit" word ('signed_in' or 'anonymous'), read once from the
+    // body already parsed in handleSearch. Only the word is kept; the page never shows the server's text.
+    const [rateLimitKind, setRateLimitKind] = useState<unknown>(null);
 
     // The question is passed in: Retry and the example questions used to set the box and then search
     // with the old (empty) value, so they did nothing.  A second search is not started while one runs.
@@ -274,6 +295,7 @@ function App() {
         setLoading(true);
         setError(null);
         setErrorKind(null);
+        setRateLimitKind(null);
         setResponse(null);
         setActiveEvidence(null);
         setFocusedSentenceId(null);
@@ -305,9 +327,11 @@ function App() {
                 // (Chris, 2026-12-20).  The body is read once: a second read of a used body throws, and
                 // that used to turn a non-JSON 429 into "unable to reach".
                 let errorMsg = `Server Error: ${res.status}`;
+                let limitWord: unknown = null;
                 const errText = await res.text().catch(() => '');
                 try {
                     const errorJson = JSON.parse(errText);
+                    limitWord = errorJson?.limit;
                     if (errorJson?.detail) {
                         errorMsg = typeof errorJson.detail === 'string' ? errorJson.detail : JSON.stringify(errorJson.detail);
                     }
@@ -319,6 +343,7 @@ function App() {
                 // tone (rate-limit explanation vs unavailable banner vs generic).
                 if (res.status === 429) {
                     setErrorKind('rate_limit');
+                    setRateLimitKind(limitWord);
                     throw new Error(errorMsg);
                 }
                 if (res.status >= 500) {
@@ -366,7 +391,7 @@ function App() {
                         (s: { sentence_id: string }) => s.sentence_id && citedSids.has(s.sentence_id)
                     )
                 );
-                setActiveEvidence(firstCited || data.evidence[0]);
+                setActiveEvidence(initialEvidence<EvidenceItem>(data, firstCited));
             } else {
                 setActiveEvidence(null);
             }
@@ -398,73 +423,15 @@ function App() {
         }
     };
 
-    // Prepare Pages for Gallery (Prev + Highlighted + Next)
-    const getGalleryPages = (ev: EvidenceItem | null) => {
-        if (!ev) return [];
-
-        let pages: { vol: number; page: number; url: string; boxes: Rect[] }[] = [];
-        let minPage = ev.page;
-        let maxPage = ev.page;
-        let vol = ev.vol;
-        let highlights: ScanPageHighlight[] = [];
-
-        // Normalize Scan Data
-        if (ev.scan) {
-            if (Array.isArray(ev.scan) && ev.scan.length > 0 && 'page' in ev.scan[0]) {
-                // New Format
-                highlights = ev.scan as ScanPageHighlight[];
-            } else if (Array.isArray(ev.scan)) {
-                // Old Format (Rect[]) - assume current page
-                highlights = [{ vol: ev.vol, page: ev.page, boxes: ev.scan as Rect[] }];
-            } else {
-                // Single Object Rect
-                highlights = [{ vol: ev.vol, page: ev.page, boxes: [ev.scan as Rect] }];
-            }
-        }
-
-        if (highlights.length > 0) {
-            minPage = Math.min(...highlights.map(h => h.page));
-            maxPage = Math.max(...highlights.map(h => h.page));
-            vol = highlights[0].vol; // Assume single volume for now
-        }
-
-        // Add Context Pages (One before, One after)
-        const startPage = Math.max(1, minPage - 1);
-        const endPage = maxPage + 1; // Limit logic?
-
-        for (let p = startPage; p <= endPage; p++) {
-            // Find boxes for this page
-            const h = highlights.find(x => x.page === p && x.vol === vol);
-            pages.push({
-                vol: vol,
-                page: p,
-                // Suffix is the volume number, not an image index — extract_images.py
-                // writes page{N}_image{volume}.png, which setup_minio.py uploads as
-                // vol{volume}_page{N}_image{volume}.png. Hardcoding _image1 only ever
-                // worked while volume 1 was the sole volume.
-                url: `/scans/vol${vol}_page${p}_image${vol}.png`,
-                boxes: h ? h.boxes : []
-            });
-        }
-
-        return pages;
-    };
-
-    // We need Original Dims for the scan. 
-    // In a real app, this should come from Metadata or config. 
-    // We'll hardcode or use MOCK_CITATION dims for now as a default
+    // No fixed scan size. The highlight boxes are in the scan's own pixels,
+    // and the scans are served as they were measured (setup_minio.py uploads
+    // the page PNGs unchanged). Their widths differ by volume (3360, 3424,
+    // 3584) and, in volumes 4 and 8, from page to page, so any fixed size puts
+    // the box off the words on some page. With null, the viewers scale by the
+    // image's own naturalWidth and naturalHeight.
     const getOriginalDims = (ev: EvidenceItem | null) => {
-        if (!ev) return null;
-
-        // Dimensions specific to each volume based on original scans
-        if (ev.vol === 1) {
-            return { w: 3584, h: 5400 };
-        } else if (ev.vol === 7) {
-            return { w: 3360, h: 5400 };
-        }
-
-        // Default / Fallback (Let logic default to naturalWidth or these dims)
-        return { w: 3360, h: 5400 };
+        void ev;
+        return null as { w: number; h: number } | null;
     };
 
     // Mobile State
@@ -602,15 +569,35 @@ function App() {
     const backdropPress = useRef({ down: false, up: false });
 
     // Memoize the pages so we don't re-trigger ScanGallery's auto-scroll on every render (like when visiblePage updates)
-    const galleryPages = useMemo(() => getGalleryPages(activeEvidence), [activeEvidence]);
+    // The mapping is part of the memo key: the printed label on every leaf is
+    // derived from it, so a response carrying a different mapping must
+    // relabel. Leaving it out would keep one volume's labels on another
+    // volume's answer until the evidence object happened to change.
+    const galleryPages = useMemo(
+        () => galleryPagesFor(activeEvidence, response?.page_mappings),
+        [activeEvidence, response?.page_mappings]);
 
     // Memoize dimensions to avoid recreating object on every render
     const originalDims = useMemo(() => getOriginalDims(activeEvidence), [activeEvidence]);
 
+    // The leaves the citation actually claims -- the ones carrying a
+    // highlight rectangle. The badge needs this to tell "the reader is
+    // looking at the cited page" from "the reader scrolled to a context
+    // leaf", which are different statements about one citation. D-008.
+    const highlightPages = useMemo(
+        () => galleryPages.filter(p => p.boxes.length > 0).map(p => p.page),
+        [galleryPages]);
+
+    // F45: the page and citation the visitor sees for the active evidence -- the focused
+    // sentence's own when the gallery holds its page, else the chunk's.
+    const shown = activeEvidence
+        ? shownCitation(activeEvidence, focusedSentenceId, galleryPages.map(p => p.page))
+        : null;
+
     // Stable handler for visibility changes
     // useCallback ensures this function reference doesn't change unless dependencies do
     const handleVisiblePageChange = useCallback((p: number) => {
-        setVisiblePage(p);
+        setVisibleState({ ev: activeEvidenceRef.current, page: p });
     }, []);
 
     return (
@@ -702,7 +689,7 @@ function App() {
                     {/* Error Banner */}
                     {error && errorKind === 'rate_limit' && (
                         <div role="alert" className="bg-amber-50/50 border-l-4 border-amber-700/50 text-amber-900 p-4 rounded-r shadow-sm text-sm backdrop-blur-sm">
-                            <span className="italic font-serif text-[#5D4037]">{SEARCH_ERROR_SENTENCE.rate_limit}</span>
+                            <span className="italic font-serif text-[#5D4037]">{rateLimitSentence(rateLimitKind)}</span>
                         </div>
                     )}
 
@@ -793,7 +780,13 @@ function App() {
                                         not floating above — trims the gap above the answer. */}
                                     <div className="flex justify-between items-center mb-2">
                                         <span className="text-4xl leading-none text-[#E5E0D8] font-serif pointer-events-none select-none">“</span>
-                                        {response.verified ? (
+                                        {response.answer_unavailable || response.unsupported_query || (response.evidence?.length ?? 0) === 0 ? (
+                                            // No passage was quoted: nothing came back, the reference is
+                                            // not served, or the answer failed. Not a failed check.
+                                            <span className="text-[10px] text-stone-600 bg-stone-50 px-2 py-1 rounded-full border border-stone-200 font-ui uppercase tracking-wider">
+                                                No Passage Quoted
+                                            </span>
+                                        ) : response.verified ? (
                                             <span className="flex items-center text-[10px] text-green-800 bg-green-50/80 px-2 py-1 rounded-full border border-green-100 font-bold uppercase tracking-wider font-ui backdrop-blur-sm">
                                                 ✓ Verified Source
                                             </span>
@@ -812,12 +805,15 @@ function App() {
                                     </div>
                                     <div className="prose prose-lg max-w-none text-[#2C241B] leading-relaxed font-serif">
                                         {(() => {
-                                        // Footnote definitions for the answer come from the evidence
-                                        // chunks it quotes. Merge + dedup so the answer prose can render
-                                        // `[^N]` markers as popups the same way the evidence pane does.
-                                        const answerFootnotes = Array.from(new Set(
-                                            (response.evidence || []).flatMap(ev => ev.footnotes || [])
-                                        ));
+                                        // Footnote definitions for each stretch of prose come from the
+                                        // passages cited right after it (answerFootnotes.ts), not from
+                                        // one list merged over every passage (prod report B7).
+                                        const citationIds = (p: string) => p
+                                            .replace(/^\[+|\]+$/g, '')
+                                            .split(',')
+                                            .map(s => s.trim())
+                                            .filter(Boolean)
+                                            .flatMap(expandSentenceIdRange);
                                         return response.answer.split('\n').map((line, i) => {
                                             // Allow `-` inside the citation pattern so range citations like
                                             // `[MATTHEW_24_45_S02-S04]` are matched (then expanded below).
@@ -826,22 +822,6 @@ function App() {
                                             // here at least suppresses the raw bracket text from the UI even
                                             // when the ID won't resolve to a real chunk.
                                             const parts = line.split(/(\[[A-Za-z0-9_, -]+\])/g);
-                                            // The notes for prose part k are those of the passages its own citation
-                                            // names: the next citation tag on the line.  Notes are numbered from 1 on
-                                            // every page, so the merged list can hold two different notes "[1]", and
-                                            // the first of them is not the one this sentence quotes.  Only when the
-                                            // sentence has no citation that names a passage is the merged list used.
-                                            const notesFor = (k: number): string[] => {
-                                                for (let j = k + 1; j < parts.length; j++) {
-                                                    if (!/^\[[A-Za-z0-9_, -]+\]$/.test(parts[j])) continue;
-                                                    const ids = parts[j].replace(/^\[+|\]+$/g, '').split(',')
-                                                        .map(s => s.trim()).filter(Boolean).flatMap(expandSentenceIdRange);
-                                                    const cited = (response.evidence || []).filter(ev =>
-                                                        ev.sentence_data?.some(s => ids.includes(s.sentence_id)));
-                                                    return cited.length ? cited.flatMap(ev => ev.footnotes || []) : answerFootnotes;
-                                                }
-                                                return answerFootnotes;
-                                            };
                                             return (
                                                 <div key={i} className="mb-4">
                                                     {parts.map((part, partIdx) => {
@@ -884,8 +864,8 @@ function App() {
                                                                                         onClick={(e) => handleCitationClick(match, id, e)}
                                                                                         className={`font-bold cursor-pointer px-2 py-1 rounded-md text-[10px] transition-all font-ui tracking-wide no-underline ${pillClass}`}
                                                                                         title={isUnverified
-                                                                                            ? `Unverified — Gill quote could not be confirmed against ${citationLabel(match.verse_ref, match.citation)}`
-                                                                                            : `View Source: ${citationLabel(match.verse_ref, match.citation)}`
+                                                                                            ? `Unverified — Gill quote could not be confirmed against ${citationLabel(match.verse_ref, shownCitation(match, id).citation)}`
+                                                                                            : `View Source: ${citationLabel(match.verse_ref, shownCitation(match, id).citation)}`
                                                                                         }
                                                                                     >
                                                                                         {isUnverified && <span className="mr-1" aria-hidden="true">⚠️</span>}
@@ -909,11 +889,12 @@ function App() {
                                                         // superscript popups + click-to-scroll, matching the
                                                         // evidence pane. TextWithVerses also renders markdown
                                                         // (italics/bold) and Gill verse refs — a superset of what
-                                                        // ReactMarkdown did here. Footnotes are those of the
-                                                        // passage this sentence cites (notesFor above).
+                                                        // ReactMarkdown did here. Footnotes come from the
+                                                        // passages cited right after this stretch of prose.
                                                         return (
                                                             <span key={partIdx}>
-                                                                <TextWithVerses text={stripSentenceIds(part)} renderMarkdown={true} footnotes={notesFor(partIdx)} />
+                                                                <TextWithVerses text={stripSentenceIds(part)} renderMarkdown={true}
+                                                                    footnotes={footnotesForProse(citedAfter(parts, partIdx, citationIds), response.evidence || [])} />
                                                             </span>
                                                         );
                                                     })}
@@ -922,6 +903,15 @@ function App() {
                                         });
                                         })()}
                                     </div>
+
+                                    {/* A requested range with a verse Gill does not comment on; shown only when
+                                        passages came back (the no-passage answer already says it). Same classes
+                                        as the reasoning panel's small note below. */}
+                                    {(response.evidence?.length ?? 0) > 0 && rangeGapNote(response.range_verses_without_commentary) !== null && (
+                                        <p className="text-xs text-[#5D4037] leading-relaxed font-ui mt-2">
+                                            {rangeGapNote(response.range_verses_without_commentary)}
+                                        </p>
+                                    )}
 
                                     {/*
                                      * Reasoning panel — shown when the bot refused to produce a
@@ -943,8 +933,8 @@ function App() {
                                                 review.
                                             </p>
                                             <div className="text-sm text-[#3E2723] font-serif italic leading-relaxed">
-                                                {response.reasoning.split(/(\[[A-Z0-9_]+_S\d+\])/g).map((part, idx) => {
-                                                    const m = part.match(/^\[([A-Z0-9_]+_S\d+)\]$/);
+                                                {response.reasoning.split(/(\[[A-Za-z0-9_]+_S\d+\])/g).map((part, idx) => {
+                                                    const m = part.match(/^\[([A-Za-z0-9_]+_S\d+)\]$/);
                                                     if (m) {
                                                         const sid = m[1];
                                                         const isPartialMatch = response.partial_match_sids?.includes(sid);
@@ -994,9 +984,9 @@ function App() {
                                 <h3 className="text-xs font-bold uppercase text-[#81645A] tracking-widest font-ui flex items-center gap-2">
                                     <span className="w-1.5 h-1.5 bg-[#8D6E63] rounded-full"></span>
                                     Primary Source Evidence
-                                    {activeEvidence.citation && (
+                                    {shown?.citation && (
                                         <span className="text-[#866C63] font-normal normal-case tracking-normal ml-1 hidden sm:inline">
-                                            {activeEvidence.citation}
+                                            {shown.citation}
                                         </span>
                                     )}
                                 </h3>
@@ -1034,11 +1024,7 @@ function App() {
                                             textToSearch += " " + activeEvidence.sentence_data.map((s: { text?: string }) => s.text || "").join(" ");
                                         }
 
-                                        const matches = textToSearch.matchAll(/\[\^(\d+)\]/g);
-                                        const activeIDs = new Set<string>();
-                                        for (const m of matches) {
-                                            activeIDs.add(m[1]);
-                                        }
+                                        const activeIDs = new Set<string>(noteLabelsInText(textToSearch));
 
                                         if (activeIDs.size === 0) return null;
 
@@ -1047,10 +1033,8 @@ function App() {
                                                 <h4 className="font-bold text-[#81645A] uppercase mb-2 font-ui tracking-wider text-[10px]">Original Footnotes</h4>
                                                 <ul className="space-y-2 text-[#5D4037]/80">
                                                     {activeEvidence.footnotes.map((fn, idx) => {
-                                                        const match = fn.match(/^\[(\d+)\]/);
-                                                        if (!match) return null;
-
-                                                        const id = match[1];
+                                                        const id = footnoteNumber(fn);
+                                                        if (id === null) return null;
                                                         if (!activeIDs.has(id)) return null;
 
                                                         return (
@@ -1116,6 +1100,8 @@ function App() {
                         defaultImage={defaultImage}
                         originalDims={originalDims}
                         onVisiblePageChange={handleVisiblePageChange}
+                        citedPage={shown ? shown.page : null}
+                        emptyMessage={emptyViewerMessage(activeEvidence, galleryPages)}
                     />
 
                     {/* Minimalist Overlay Label (Splash Only) */}
@@ -1134,7 +1120,10 @@ function App() {
                     {activeEvidence && (
                         <div className="absolute top-6 right-6 pointer-events-none z-10 text-right">
                             <div className="text-sm font-ui tracking-wide uppercase bg-[#1A1410]/80 px-3 py-1 rounded-full backdrop-blur-sm border border-[#8D6E63]/30 shadow-sm text-white/90">
-                                Vol. {activeEvidence.vol} — Page {visiblePage || activeEvidence.page}
+                                {viewerBadgeLabel(
+                                    activeEvidence.vol,
+                                    captionTarget(shown ? shown.page : activeEvidence.page, highlightPages, visiblePage),
+                                    response?.page_mappings)}
                             </div>
                         </div>
                     )}
