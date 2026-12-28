@@ -164,8 +164,9 @@ function test_app_filters_the_boxes_where_the_gallery_pages_are_built(): void {
     ok(gp.indexOf('boxes: h ? columnWideBoxes(h.boxes) : []') !== -1,
         'galleryPages gives each leaf the filtered set');
     eq((gp.match(/h\.boxes/g) || []).length, 1, 'h.boxes is read once, through the filter');
-    // Other names may share the import (main's #83 added emptyViewerMessage to it).
-    ok(/import\s*\{[^}]*\bgalleryPages\b(\s+as\s+\w+)?[^}]*\}\s*from\s*'\.\/galleryPages(\.ts)?'/.test(app), 'App.tsx imports galleryPages');
+    // Other names may share the import (main's #83 added emptyViewerMessage to it),
+    // but galleryPages must itself be an imported name, never only an alias.
+    ok(/import\s*\{(?:[^}]*,)?\s*galleryPages\b(?:\s+as\s+\w+)?\s*(?:,[^}]*)?\}\s*from\s*'\.\/galleryPages(\.ts)?'/.test(app), 'App.tsx imports galleryPages');
     eq((app.match(/h\.boxes/g) || []).length, 0, 'App.tsx reads no raw h.boxes');
     eq((app.match(/columnWideBoxes|\.scan\b/g) || []).length, 0, 'App.tsx builds no boxes of its own');
 }

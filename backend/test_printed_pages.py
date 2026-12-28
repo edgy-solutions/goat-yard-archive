@@ -530,8 +530,9 @@ def test_scan_url_still_resolves_from_the_file_page():
     assert url in gp, "the scan URL template changed"
     assert "printed" not in url
     assert "/scans/vol" not in app, "App.tsx builds a page-scan URL of its own"
-    # Other names may share the import (main's #83 added emptyViewerMessage to it).
-    assert re.search(r"import\s*\{[^}]*\bgalleryPages\b(\s+as\s+\w+)?[^}]*\}\s*from\s*'\./galleryPages(\.ts)?'", app)
+    # Other names may share the import (main's #83 added emptyViewerMessage to it),
+    # but galleryPages must itself be an imported name, never only an alias.
+    assert re.search(r"import\s*\{(?:[^}]*,)?\s*galleryPages\b(?:\s+as\s+\w+)?\s*(?:,[^}]*)?\}\s*from\s*'\./galleryPages(\.ts)?'", app)
     # The gallery row carries both: the file page under `page`, the label
     # separately.
     assert "printedLabel: pageLabel(vol, p, mappings)" in gp
