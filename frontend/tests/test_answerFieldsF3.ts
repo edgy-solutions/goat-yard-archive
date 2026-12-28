@@ -103,9 +103,9 @@ function test_range_gap_note_is_null_for_nothing(): void {
 }
 
 function test_range_gap_note_wording(): void {
-    eq(rangeGapNote(['Genesis 1:3']), "Gill's commentary has no entry for Genesis 1:3.", 'one ref');
-    eq(rangeGapNote(['Genesis 1:3', 'Genesis 1:5']), "Gill's commentary has no entry for Genesis 1:3, Genesis 1:5.", 'two refs');
-    eq(rangeGapNote(['  Genesis 1:3 ', '', ' Genesis 1:5']), "Gill's commentary has no entry for Genesis 1:3, Genesis 1:5.", 'trimmed');
+    eq(rangeGapNote(['Genesis 1:3']), "No commentary on Genesis 1:3 was found in the volumes on this site.", 'one ref');
+    eq(rangeGapNote(['Genesis 1:3', 'Genesis 1:5']), "No commentary on Genesis 1:3, Genesis 1:5 was found in the volumes on this site.", 'two refs');
+    eq(rangeGapNote(['  Genesis 1:3 ', '', ' Genesis 1:5']), "No commentary on Genesis 1:3, Genesis 1:5 was found in the volumes on this site.", 'trimmed');
 }
 
 function test_app_badge_first_condition_is_exact_once_and_first(): void {

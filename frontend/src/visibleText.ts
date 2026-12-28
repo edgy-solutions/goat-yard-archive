@@ -51,7 +51,7 @@ export const SEARCH_ERROR_SENTENCE: Record<SearchErrorKind, string> = {
 // sentence (backend/main.py), or null when there are none. Refs are used as sent, trimmed.
 export function rangeGapNote(refs?: string[] | null): string | null {
     const kept = (refs || []).map(r => (r || '').trim()).filter(Boolean);
-    return kept.length === 0 ? null : "Gill's commentary has no entry for " + kept.join(', ') + '.';
+    return kept.length === 0 ? null : "No commentary on " + kept.join(', ') + ' was found in the volumes on this site.';
 }
 
 // The sentence for a visitor who is signed in and has reached the signed-in daily limit (F8): no number,

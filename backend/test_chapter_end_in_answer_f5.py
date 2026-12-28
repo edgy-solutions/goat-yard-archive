@@ -98,7 +98,7 @@ check("ORDINARY: an ordinary label is read", sids("x [NUMBERS_10_5_S01] y") == [
 check("TWO: two labels are both read, in order",
       sids("[NUMBERS_10_5_S01] and [NUMBERS_10_End_S02]") == ["NUMBERS_10_5_S01", "NUMBERS_10_End_S02"])
 check("NONE: an answer with no label is still refused",
-      sids("Gill's commentary has no entry for this verse.") == [])
+      sids("No commentary on this verse was found in the volumes on this site.") == [])
 check("BARE: a label outside brackets is not read, as before", sids("see NUMBERS_10_End_S01 here") == [])
 check("NOT-A-LABEL: bracketed words without an S-number are not read", sids("[Vol 1, p. 900] [End_note]") == [])
 G = "[NUMBERS_10_5_S01, NUMBERS_10_End_S01]"
