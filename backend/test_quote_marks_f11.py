@@ -141,9 +141,10 @@ def test_each_non_mark_code_point_alone_is_treated_as_before():
 
 
 def test_plain_english_quote_normalizes_as_before():
-    # No combining marks and nothing NFD changes: the result must equal the old pipeline step for step.
+    # No combining marks and nothing NFD changes: the result must equal the old pipeline step for step,
+    # plus the R1 letter fold (read-through 19): the ae ligature now folds to "ae" after lowercasing.
     s = 'He said: "the scape-goat; [work] (sic) ' + u(0x201C) + "curly" + u(0x201D) + " 12 " + u(AE_LIGATURE) + 'on_x"'
-    old = re.sub(r"\s+", " ", OLD_NON_WORD_RE.sub(" ", s.replace("_", " ").lower())).strip()
+    old = re.sub(r"\s+", " ", OLD_NON_WORD_RE.sub(" ", s.replace("_", " ").lower().replace(u(AE_LIGATURE), "ae"))).strip()
     assert unicodedata.normalize("NFD", s) == s
     assert bot._normalize_for_quote_match(s) == old, (bot._normalize_for_quote_match(s), old)
 
