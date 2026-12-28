@@ -24,8 +24,8 @@ api:
     # ghcr.io/<USERNAME>/<REPO_NAME>/backend
     repository: ghcr.io/edgy-solutions/goat-yard-archive/backend
     pullPolicy: Always
-    # The 0.3.5-rc2 backend artefact: CI run 50940593468 from
-    # release-0.3.5 @ 1569993 (tag 0.3.5-rc2, 2026-12-22). Manifest-list digest, read from the
+    # The 0.3.5-rc3 backend artefact: CI run 52375339376 from
+    # laneA1/pin-035-20261220 @ 4b24cfc (tag 0.3.5-rc3, 2026-12-28). Manifest-list digest, read from the
     # build log. Prod and gya-test pin the SAME pair (test_image_helper:
     # test_prod_ships_the_pairing_the_gate_actually_scored): prod receives it
     # only after the gya-test gate passes on this pair and Chris approves the
@@ -35,7 +35,7 @@ api:
     # digest WINS over tag, so the tag below is inert while this is set; it is
     # kept only as the fallback for a deliberate un-pin. `:latest` is never a
     # deploy target (ruling, Chris 2026-10-18).
-    digest: "sha256:9699928b94cfd74c05567ed5cabb6b6a01df3e09bb0c1474f6b4d4b0d1adac94"
+    digest: "sha256:3517e122e6a5aea6f8588d14245e8baf33e83b05d59a2f6cdd3bd585950a8c52"
     tag: "0.3.2"
   service:
     type: ClusterIP
@@ -221,8 +221,8 @@ ui:
     # ghcr.io/<USERNAME>/<REPO_NAME>/frontend
     repository: ghcr.io/edgy-solutions/goat-yard-archive/frontend
     pullPolicy: Always
-    # The 0.3.5-rc2 frontend artefact: CI run 50940593468 from
-    # release-0.3.5 @ 1569993 (tag 0.3.5-rc2, 2026-12-22). Manifest-list digest, read from the
+    # The 0.3.5-rc3 frontend artefact: CI run 52375339376 from
+    # laneA1/pin-035-20261220 @ 4b24cfc (tag 0.3.5-rc3, 2026-12-28). Manifest-list digest, read from the
     # build log. Prod and gya-test pin the SAME pair (test_image_helper:
     # test_prod_ships_the_pairing_the_gate_actually_scored): prod receives it
     # only after the gya-test gate passes on this pair and Chris approves the
@@ -232,7 +232,7 @@ ui:
     # digest WINS over tag, so the tag below is inert while this is set; it is
     # kept only as the fallback for a deliberate un-pin. `:latest` is never a
     # deploy target (ruling, Chris 2026-10-18).
-    digest: "sha256:b772a7feb6758e6a38b0064adb07e0eb017ad5d4f1147a86111074d59de4d38a"
+    digest: "sha256:cd521a09731ea8c03f28acdb9e48d2d8a13bda259341526431571840eb21530a"
     tag: "0.3.0"
   service:
     type: ClusterIP
