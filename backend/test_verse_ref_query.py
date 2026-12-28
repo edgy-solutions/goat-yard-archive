@@ -242,8 +242,18 @@ ns = mutant("m = _REF_RE.fullmatch(cleaned)", "m = _REF_RE.search(cleaned)",
             "fullmatch")
 emb = ("Why did God have Ishmael circumcised when (according to Genesis "
        "17:19-21) the covenant ran through Isaac?")
+#
+# Two inputs, because the book group now takes up to three words and a lead-in
+# like "according to Genesis" is swallowed as a (non-key) book name, which hides
+# the mutant on the first sentence. The second STARTS with a reference and
+# continues with prose; production fullmatch must return None for both, and the
+# arm detects the mutant if EITHER input exposes it.
+emb2 = "Genesis 17:19-21 and the covenant with Isaac"
 check("MUT-FULLMATCH: embedded reference starts hijacking the query",
-      mutant_result(ns, emb) is not None, repr(mutant_result(ns, emb)))
+      parse_verse_query(emb) is None and parse_verse_query(emb2) is None
+      and (mutant_result(ns, emb) is not None
+           or mutant_result(ns, emb2) is not None),
+      "emb=%r emb2=%r" % (mutant_result(ns, emb), mutant_result(ns, emb2)))
 
 # MUT-CHAPTER: without the refusal, "num 6" returns a VerseQuery for verse
 # nothing -- or crashes. Either way it stops being a clear message.
