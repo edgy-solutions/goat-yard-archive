@@ -29,7 +29,7 @@ K8S_NAME = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 # allow-list, not a shape: an upper-case shape also admits a key ID or a hex
 # credential written in capitals (cold review, 2026-12-22). A new name is added
 # here on purpose.
-SECRET_KEY_NAMES = {"TUNNEL_TOKEN", "LANGFUSE_USER_ID_KEY"}
+SECRET_KEY_NAMES = {"TUNNEL_TOKEN", "LANGFUSE_USER_ID_KEY", "LANGFUSE_SECRET_KEY"}
 EXPECTED_STATIC = 9
 
 results = []

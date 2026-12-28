@@ -336,5 +336,13 @@ litellm:
     enableWeightedFailover: true
   langfuse:
     publicKey: ""
-    secretKey: ""
     host: "https://cloud.langfuse.com"
+    # The Langfuse secret key is read from a Secret that the operator creates and
+    # rotates (0.4.0). The chart never holds the key and never makes this Secret.
+    #   existingSecret empty: LANGFUSE_SECRET_KEY is not set in the LiteLLM pod, so
+    #   its Langfuse callback has no key (before 0.4.0 the empty default set it to "").
+    #   existingSecret set: the pod will not start until that Secret and key exist.
+    # A `litellm.langfuse.secretKey` value is refused, so that no key is passed as a value.
+    secretKeyFrom:
+      existingSecret: ""
+      secretKey: LANGFUSE_SECRET_KEY
