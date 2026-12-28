@@ -7,7 +7,8 @@ import { Toaster, toast } from 'sonner';
 import ReportModal, { type ReportContextKind, type ReportResult } from './components/ReportModal';
 import ResponseActions from './components/ResponseActions';
 import About from './pages/About';
-import Contact from './pages/Contact';
+import WhoWeAre from './pages/WhoWeAre';
+import Declaration from './pages/Declaration';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
 import { useDialogFocus } from './hooks/useDialogFocus';
@@ -170,7 +171,9 @@ function App() {
         const viewParam = params.get('view');
         if (viewParam === 'privacy') setView('privacy');
         if (viewParam === 'terms') setView('terms');
-        if (viewParam === 'contact') setView('contact');
+        // ?view=contact is kept so links to the old Contact page land on its replacement.
+        if (viewParam === 'contact' || viewParam === 'who-we-are') setView('who');
+        if (viewParam === 'declaration') setView('declaration');
     }, []);
 
     // User Feedback State
@@ -488,7 +491,7 @@ function App() {
     }, []);
 
     // Navigation State
-    const [view, setView] = useState<'chat' | 'about' | 'contact' | 'privacy' | 'terms'>('chat');
+    const [view, setView] = useState<'chat' | 'about' | 'who' | 'declaration' | 'privacy' | 'terms'>('chat');
 
     // Dynamic Book Availability
     const [availableBooks, setAvailableBooks] = useState<string[]>([]);
@@ -591,9 +594,9 @@ function App() {
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
     });
-    const overlayOpen = view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms';
+    const overlayOpen = view === 'about' || view === 'who' || view === 'declaration' || view === 'privacy' || view === 'terms';
     const overlayRef = useDialogFocus<HTMLDivElement>(overlayOpen, view);
-    const OVERLAY_LABEL: Record<string, string> = { about: 'About', contact: 'Contact', privacy: 'Privacy', terms: 'Terms' };
+    const OVERLAY_LABEL: Record<string, string> = { about: 'About', who: 'Who We Are', declaration: 'Declaration', privacy: 'Privacy', terms: 'Terms' };
     // A click or tap on the dimmed page around the box closes it, but only when the press both began and ended there.
     // A press that starts on one side and is let go on the other (selecting the box's text, say) still fires a click
     // on the dimmed page, and must not close the box.  Each click clears the record, so a click with no press at all
@@ -638,8 +641,15 @@ function App() {
                     <div ref={overlayRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={OVERLAY_LABEL[view]} className="w-full max-w-4xl max-h-[85vh] overflow-hidden rounded-xl shadow-2xl border border-[#D7CCC8] bg-[#FDFBF7] animate-in zoom-in-95 duration-200 flex flex-col outline-none">
                         <div className="flex-1 overflow-y-auto custom-scrollbar">
                             {view === 'about' && <About onClose={closeOverlay} />}
-                            {view === 'contact' && <Contact onClose={closeOverlay} onReport={() => handleReportOpen()} />}
-                            {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => setView('contact')} />}
+                            {view === 'who' && (
+                                <WhoWeAre
+                                    onClose={closeOverlay}
+                                    onOpenDeclaration={() => setView('declaration')}
+                                    onTellUs={() => { setView('chat'); handleReportOpen(); }}
+                                />
+                            )}
+                            {view === 'declaration' && <Declaration onClose={closeOverlay} onBack={() => setView('who')} />}
+                            {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => setView('who')} />}
                             {view === 'terms' && <Terms onClose={closeOverlay} />}
                         </div>
                     </div>
@@ -654,7 +664,7 @@ function App() {
                 {/* Header - Minimalist */}
                 <Header
                     onOpenAbout={() => setView('about')}
-                    onOpenContact={() => setView('contact')}
+                    onOpenWhoWeAre={() => setView('who')}
                 />
 
                 {/* Main Content Area - 50/50 split, padded by the search bar's measured height */}

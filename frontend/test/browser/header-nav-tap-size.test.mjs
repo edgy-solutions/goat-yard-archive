@@ -1,4 +1,4 @@
-// What a visitor saw: the header's About and Contact buttons were bare text in a 12 px font with no padding, about
+// What a visitor saw: the header's About and Who We Are buttons were bare text in a 12 px font with no padding, about
 // 16 px tall, so on a phone a thumb often missed them or hit the wrong one.  They are now at least 24 px tall (the
 // WCAG 2.2 minimum target size) and still no taller than the title block, so a one-row header bar does not grow.
 // Checked on a phone and a desktop.  The keyboard focus ring already showed on main (Chrome's own); its test guards
@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { openSite, PHONE, DESKTOP, BOOKS } from './harness.mjs';
 
 const MIN = 24; // px, WCAG 2.2 success criterion 2.5.8 (target size, minimum)
-const NAMES = ['About', 'Contact'];
+const NAMES = ['About', 'Who We Are'];
 
 const box = (s, name) => s.ev(`(()=>{for(const b of document.querySelectorAll('.header-container button')){
     if(b.textContent.trim()!==${JSON.stringify(name)})continue;const r=b.getBoundingClientRect();
@@ -46,7 +46,7 @@ const tab = async (s) => {
 };
 
 for (const [label, size] of [['phone', PHONE], ['desktop', DESKTOP]]) {
-    test(`${label}: About and Contact are at least ${MIN} px in each direction`, async () => {
+    test(`${label}: About and Who We Are are at least ${MIN} px in each direction`, async () => {
         const s = await openSite({ size, api: { ...BOOKS } });
         try {
             let checked = 0;
@@ -63,7 +63,7 @@ for (const [label, size] of [['phone', PHONE], ['desktop', DESKTOP]]) {
         } finally { await done(s); }
     });
 
-    test(`${label}: the keyboard focus ring shows on About and Contact`, async () => {
+    test(`${label}: the keyboard focus ring shows on About and Who We Are`, async () => {
         const s = await openSite({ size, api: { ...BOOKS } });
         try {
             const seen = {};

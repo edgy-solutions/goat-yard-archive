@@ -1,9 +1,9 @@
-// What a visitor saw: small secondary text (the header's About and Contact, the line under the home heading, "You asked",
+// What a visitor saw: small secondary text (the header's About and Who We Are, the line under the home heading, "You asked",
 // Helpful / Report Issue, the footer's Privacy / Terms / Write to us, Close buttons, the example-card labels, the search
-// and report-form placeholders and the Privacy, Terms, About and Contact pages) was pale grey-brown on cream, #8D6E63
+// and report-form placeholders and the Privacy, Terms, About and Who We Are pages) was pale grey-brown on cream, #8D6E63
 // (4.31:1 on #F9F7F1) or #A1887F (3.09:1), below the 4.5:1 that WCAG AA asks for small text.  They are now #81645A and #866C63.  The dark gallery footer's #8D6E63
 // (4.09:1 on #15100D) is now #98796E (4.76:1 on the footer's #15100D, 4.60:1 on the #1A1410 pane above it): the same hue made LIGHTER, since a darker brown is worse on a dark background.
-// The test opens the site at desktop and phone width, reaches eight states (home, an answer shown, About, Contact, Privacy,
+// The test opens the site at desktop and phone width, reaches eight states (home, an answer shown, About, Who We Are, Privacy,
 // Terms, the "Write to us" form, the report form) and, for every visible element with its own text (or an input with a
 // placeholder) whose computed colour is one of the old or new colours, or within 12 in every RGB channel of one of them,
 // computes the WCAG ratio of the colour the visitor sees (the element's colour with its own alpha and every ancestor's
@@ -118,7 +118,7 @@ const STATES = [
     ['home', async () => null],
     ['answer', async (s) => { await askAndWait(s, 'dogs'); return null; }],
     ['About', async (s) => { await s.press(await s.centreOf('nav button', 'About')); await waitFor(s, OVERLAY); return OVERLAY; }],
-    ['Contact', async (s) => { await s.press(await s.centreOf('nav button', 'Contact')); await waitFor(s, OVERLAY); return OVERLAY; }],
+    ['Who We Are', async (s) => { await s.press(await s.centreOf('nav button', 'Who We Are')); await waitFor(s, OVERLAY); return OVERLAY; }],
     ['Privacy', async (s) => { await s.press(await s.centreOf('footer button', 'Privacy')); await waitFor(s, OVERLAY); return OVERLAY; }],
     ['Terms', async (s) => { await s.press(await s.centreOf('footer button', 'Terms')); await waitFor(s, OVERLAY); return OVERLAY; }],
     ['Write to us form', async (s) => { await s.press(await s.centreOf('footer button', 'Write to us')); await waitFor(s, OVERLAY); return OVERLAY; }],

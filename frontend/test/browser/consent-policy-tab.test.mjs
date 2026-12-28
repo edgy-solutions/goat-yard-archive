@@ -10,7 +10,7 @@
 //   P2 privacy:  the same for /?view=privacy.
 //   P3 close:    from /?view=terms, close the Terms with its Close button; the consent box then shows, focus is inside
 //                it, and window.__ph has no 'opt_in'.  Once more with Escape instead of the button.
-//   P4 contact:  from /?view=privacy, use the Privacy text's own "Contact Form" link; the consent box shows over Contact.
+//   P4 who we are:  from /?view=privacy, use the Privacy text's own "Who We Are" link; the consent box shows over Who We Are.
 //   P5 control:  open / with no view; the consent box shows at once, as before.
 // The test's own server answers /api/books (the only /api call App makes on load) with {"books":["Matthew"]}; any other
 // /api path gets 404 {} and is listed on stderr at the end.
@@ -148,7 +148,7 @@ async function escape(s) {
     await s.sleep(300);
 }
 
-// Everything the test needs to know, from the page.  `overlay` is the Terms/Privacy/Contact box (role=dialog with an
+// Everything the test needs to know, from the page.  `overlay` is the Terms/Privacy/Who We Are box (role=dialog with an
 // aria-label); `consent` the consent box (aria-labelledby="consent-title").
 const STATE = `(()=>{
   const ov=document.querySelector('[role=dialog][aria-label]'), co=document.querySelector('[aria-labelledby="consent-title"]');
@@ -222,19 +222,19 @@ for (const [name, size] of [['desktop 1366x900', DESKTOP], ['phone 390x844', PHO
         });
     }
 
-    test(`${name} P4 contact: the Contact Form link in Privacy brings the consent box over Contact`, async () => {
+    test(`${name} P4 who we are: the Who We Are link in Privacy brings the consent box over Who We Are`, async () => {
         await withPage(size, '?view=privacy', async (s) => {
             await waitFor(s, (x) => x.overlay === 'Privacy', 5000);
             await s.sleep(800);
-            const pos = await rectOf(s, 'button', 'Contact Form');
-            assert.ok(pos, 'control: the Privacy text has no Contact Form link');
-            await s.ev(`document.querySelector('[role=dialog][aria-label]').querySelectorAll('button').forEach(b=>{if(b.textContent.trim()==='Contact Form')b.scrollIntoView({block:'center'})})`);
-            const pos2 = await rectOf(s, 'button', 'Contact Form');
-            assert.equal(pos2.reached, true, `control: the Contact Form link cannot be pressed; the centre of it is covered by: ${pos2.hit}`);
+            const pos = await rectOf(s, 'button', 'Who We Are');
+            assert.ok(pos, 'control: the Privacy text has no Who We Are link');
+            await s.ev(`document.querySelector('[role=dialog][aria-label]').querySelectorAll('button').forEach(b=>{if(b.textContent.trim()==='Who We Are')b.scrollIntoView({block:'center'})})`);
+            const pos2 = await rectOf(s, 'button', 'Who We Are');
+            assert.equal(pos2.reached, true, `control: the Who We Are link cannot be pressed; the centre of it is covered by: ${pos2.hit}`);
             await s.press(pos2);
-            const st = await waitFor(s, (x) => x.overlay === 'Contact' && x.consents === 1, 3000);
-            assert.equal(st.overlay, 'Contact', 'control: Contact did not open');
-            assert.equal(st.consents, 1, `the consent box did not show over Contact (found ${st.consents})`);
+            const st = await waitFor(s, (x) => x.overlay === 'Who We Are' && x.consents === 1, 3000);
+            assert.equal(st.overlay, 'Who We Are', 'control: Who We Are did not open');
+            assert.equal(st.consents, 1, `the consent box did not show over Who We Are (found ${st.consents})`);
             assert.equal(st.consentHit.inside, true, `the consent box is covered by: ${st.consentHit.hit}`);
         });
     });

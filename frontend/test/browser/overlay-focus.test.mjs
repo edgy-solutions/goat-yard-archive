@@ -1,4 +1,4 @@
-// What a visitor saw: on a desktop, About, Contact, Privacy, Terms and the feedback form ("Write to us") open over the
+// What a visitor saw: on a desktop, About, Who We Are, Privacy, Terms and the feedback form ("Write to us") open over the
 // page, but keyboard focus stayed on the button that opened them.  A keyboard visitor's Tab went on through the page
 // behind the dimmed backdrop (the search box, the footer) before, if ever, reaching the overlay, and after Close focus
 // fell to the top of the page, so the visitor had to Tab back from the start to where they were.
@@ -75,7 +75,7 @@ async function heldIn(s, sel, what) {
 
 const CASES = [
     ['About', 'nav button', 'About', PAGE, 'Close'],
-    ['Contact', 'nav button', 'Contact', PAGE, 'Close'],
+    ['Who We Are', 'nav button', 'Who We Are', PAGE, 'Close'],
     ['Privacy', 'footer button', 'Privacy', PAGE, 'Close'],
     ['Terms', 'footer button', 'Terms', PAGE, 'Close'],
     ['the feedback form', 'footer button', 'Write to us', FORM, 'Cancel'],
@@ -99,39 +99,73 @@ for (const [what, sel, text, overlay, close] of CASES) {
     });
 }
 
-test('desktop: the feedback form opened from Contact holds focus over Contact; closing each gives focus back in turn', async () => {
+// Ported from main's "the feedback form opened from Who We Are holds focus over Who We Are".  Who We Are has no form that
+// opens over it, so the second layer is the Declaration its "Read the Declaration." button swaps in (same overlay,
+// a different page); closing it gives focus back to the header's "Who We Are" (spec_p11_port_contact_tests.md).
+test('desktop: the Declaration opened from Who We Are holds focus inside the overlay; Close gives focus back to "Who We Are"', async () => {
     const s = await openSite({ size: DESKTOP, api: API() });
     try {
         await askAndWait(s, 'who is blessed');
-        await s.press(await opener(s, 'nav button', 'Contact'));
+        await s.press(await opener(s, 'nav button', 'Who We Are'));
         await s.sleep(500);
-        await s.press(await opener(s, `${PAGE} button`, 'Submit Feedback'));
+        await heldIn(s, PAGE, 'Who We Are');
+        await s.press(await opener(s, `${PAGE} button`, 'Read the Declaration.'));
         await s.sleep(500);
-        assert.ok(await s.ev(`!!document.querySelector(${JSON.stringify(FORM)})`), '"Submit Feedback" did not open the feedback form');
-        await heldIn(s, FORM, 'the feedback form over Contact');
-        await s.press(await closer(s, FORM, 'Cancel'));
+        assert.equal(await s.ev(`document.querySelector(${JSON.stringify(PAGE)})?.querySelector('[role=dialog]')?.getAttribute('aria-label')`), 'Declaration', '"Read the Declaration." did not show the Declaration');
+        await heldIn(s, PAGE, 'the Declaration over Who We Are');
+        const c = await closer(s, PAGE, 'Close');
+        assert.ok(c, 'no "Close" button in the Declaration');
+        await s.press(c);
         await s.sleep(500);
-        assert.equal(await onOpener(s, 'Submit Feedback'), true, `after Cancel, focus is not back on "Submit Feedback" but on: ${await focusIn(s, 'none')}`);
-        await heldIn(s, PAGE, 'Contact, after the form closed');
-        await s.press(await closer(s, PAGE, 'Close'));
-        await s.sleep(500);
-        assert.equal(await onOpener(s, 'Contact'), true, `after Close, focus is not back on "Contact" but on: ${await focusIn(s, 'none')}`);
+        assert.equal(await s.ev(`!!document.querySelector(${JSON.stringify(PAGE)})`), false, 'Close did not close the Declaration');
+        assert.equal(await onOpener(s, 'Who We Are'), true, `after Close, focus is not back on "Who We Are" but on: ${await focusIn(s, 'none')}`);
     } finally { await done(s); }
 });
 
-test('desktop: following Privacy\'s link to Contact keeps focus inside the overlay', async () => {
+// "Tell us." swaps Who We Are for the feedback form.  Focus is held inside the form (as the old Contact test checked);
+// after Cancel it is on a visible, focusable control, never the page body.  The name "Who We Are" pins CURRENT behaviour:
+// the overlay's cleanup focuses the header's "Who We Are" in the same commit in which the form mounts, so that is the
+// form's opener.  If the opener is deliberately changed, update the name here.
+test('desktop: the feedback form opened by "Tell us." holds focus; Cancel leaves focus on a visible control (currently the header "Who We Are"), not the page body', async () => {
+    const s = await openSite({ size: DESKTOP, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        await s.press(await opener(s, 'nav button', 'Who We Are'));
+        await s.sleep(500);
+        assert.equal(await s.ev(`!!document.querySelector(${JSON.stringify(PAGE)})`), true, 'Who We Are did not open');
+        await s.press(await opener(s, `${PAGE} button`, 'Tell us.'));
+        await s.sleep(600);
+        assert.equal(await s.ev(`!!document.querySelector(${JSON.stringify(FORM)})`), true, '"Tell us." did not open the feedback form');
+        assert.equal(await s.ev(`!!document.querySelector(${JSON.stringify(PAGE)})`), false, 'Who We Are stayed open behind the feedback form');
+        await heldIn(s, FORM, 'the feedback form opened by "Tell us."');
+        const c = await closer(s, FORM, 'Cancel');
+        assert.ok(c, 'no "Cancel" button in the feedback form');
+        await s.press(c);
+        await s.sleep(500);
+        assert.equal(await s.ev(`!!document.querySelector(${JSON.stringify(FORM)})`), false, 'Cancel did not close the feedback form');
+        const f = await s.ev(`(()=>{const a=document.activeElement;if(!a||a===document.body||a===document.documentElement)return null;
+          const r=a.getBoundingClientRect();return {tag:a.tagName,name:(a.getAttribute('aria-label')||a.textContent||'').trim(),visible:r.width>0&&r.height>0&&getComputedStyle(a).visibility!=='hidden',
+            focusable:a.tabIndex>=0&&!a.disabled}})()`);
+        assert.ok(f, 'after Cancel, focus fell to the page body');
+        assert.equal(f.visible, true, `after Cancel, focus is on an element that cannot be seen: ${JSON.stringify(f)}`);
+        assert.equal(f.focusable, true, `after Cancel, focus is on an element a keyboard cannot use: ${JSON.stringify(f)}`);
+        assert.equal(f.name, 'Who We Are', `after Cancel, focus is on "${f.name}", not the header's "Who We Are" (pins current behaviour)`);
+    } finally { await done(s); }
+});
+
+test('desktop: following Privacy\'s link to Who We Are keeps focus inside the overlay', async () => {
     const s = await openSite({ size: DESKTOP, api: API() });
     try {
         await askAndWait(s, 'who is blessed');
         await s.press(await opener(s, 'footer button', 'Privacy'));
         await s.sleep(500);
-        const link = await s.ev(`(()=>{const o=document.querySelector(${JSON.stringify(PAGE)});const e=o&&[...o.querySelectorAll('button,a')].find(b=>/contact/i.test(b.textContent)&&b.getBoundingClientRect().width>0);
+        const link = await s.ev(`(()=>{const o=document.querySelector(${JSON.stringify(PAGE)});const e=o&&[...o.querySelectorAll('button,a')].find(b=>/who we are/i.test(b.textContent)&&b.getBoundingClientRect().width>0);
           if(!e)return null;e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,t:e.textContent.trim()}})()`);
-        assert.ok(link, 'Privacy has no visible link to Contact');
+        assert.ok(link, 'Privacy has no visible link to Who We Are');
         await s.press(link);
         await s.sleep(500);
-        assert.ok(await s.ev(`(()=>{const o=document.querySelector(${JSON.stringify(PAGE)});return !!o&&/Submit Feedback/.test(o.textContent)})()`), `"${link.t}" did not open Contact`);
-        await heldIn(s, PAGE, 'Contact, opened from Privacy');
+        assert.ok(await s.ev(`(()=>{const o=document.querySelector(${JSON.stringify(PAGE)});return !!o&&/Tell us\./.test(o.textContent)})()`), `"${link.t}" did not open Who We Are`);
+        await heldIn(s, PAGE, 'Who We Are, opened from Privacy');
     } finally { await done(s); }
 });
 

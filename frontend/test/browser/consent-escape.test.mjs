@@ -1,19 +1,19 @@
 // What a visitor saw: a signed-in visitor with no recorded consent sees the consent box ("Update to Legal Terms") over
-// everything (z-[210]); its only ways out are to agree or to sign out.  On /?view=contact, or on Contact opened from the
-// Privacy text, the box shows over the Contact overlay (it waits only for Privacy and Terms).  The visitor pressed Escape;
-// App's window keydown listener closed Contact behind the box, unseen, while the box stayed.  The box now takes Escape
+// everything (z-[210]); its only ways out are to agree or to sign out.  On /?view=who-we-are, or on Who We Are opened from the
+// Privacy text, the box shows over the Who We Are overlay (it waits only for Privacy and Terms).  The visitor pressed Escape;
+// App's window keydown listener closed Who We Are behind the box, unseen, while the box stayed.  The box now takes Escape
 // first (a capture-phase keydown listener on window, active only while the box is showing) and marks it handled, so App
 // leaves the page alone.  (/?view=about does not open About, and the page behind the box cannot be used, so About is not tested.)
 // Each case runs at 1366x900 and at 390x844 against the REAL src/App.tsx (test/browser/consent-policy-tab/, used as it
 // is: a page that renders App, with its Clerk and PostHog imports stubbed), with the stub's signed-in user who has no consent:
-//   E1 contact:   open /?view=contact; wait for the consent box; press Escape; wait 500 ms.  The Contact overlay is still
+//   E1 who we are:   open /?view=who-we-are; wait for the consent box; press Escape; wait 500 ms.  The Who We Are overlay is still
 //                 on the page, the consent box is still showing, and window.__ph has no 'opt_in'.
-//   E2 privacy link to contact: open /?view=privacy, use the Privacy text's own "Contact Form" link (as consent-policy-tab
-//                 P4); the box shows over Contact; press Escape; Contact and the box are still there.
-//   E3 signed out (control): /?view=contact; wait for the box; sign out through the box's own "Sign out" button (the
-//                 button was used, not window.__signOut()); the box goes; press Escape; the Contact overlay closes.
-//   E6 sign in again: open /?view=contact; wait for the box and Contact; window.__signOut(), wait until no box;
-//                 window.__signIn(), wait for the box; wait 300 ms; Escape; wait 500 ms; Contact and the box are still there.
+//   E2 privacy link to who we are: open /?view=privacy, use the Privacy text's own "Who We Are" link (as consent-policy-tab
+//                 P4); the box shows over Who We Are; press Escape; Who We Are and the box are still there.
+//   E3 signed out (control): /?view=who-we-are; wait for the box; sign out through the box's own "Sign out" button (the
+//                 button was used, not window.__signOut()); the box goes; press Escape; the Who We Are overlay closes.
+//   E6 sign in again: open /?view=who-we-are; wait for the box and Who We Are; window.__signOut(), wait until no box;
+//                 window.__signIn(), wait for the box; wait 300 ms; Escape; wait 500 ms; Who We Are and the box are still there.
 //                 Why E6 exists: here the box's listener is added after App last re-registered its own, so only a
 //                 capture-phase listener runs first (E1 and E2 pass with a bubble-phase one, by registration order).
 //   E4 privacy (control): /?view=privacy; no consent box is on the page (paused); Escape closes the Privacy overlay.
@@ -153,7 +153,7 @@ async function escape(s, wait = 300) {
     await s.sleep(wait);
 }
 
-// `overlay` is the About/Contact/Privacy/Terms box (role=dialog with an aria-label); `consents` counts the consent box
+// `overlay` is the About/Who We Are/Privacy/Terms box (role=dialog with an aria-label); `consents` counts the consent box
 // (aria-labelledby="consent-title"); consentHit says whether the centre of the consent box is the box itself.
 const STATE = `(()=>{
   const ov=document.querySelector('[role=dialog][aria-label]'), co=document.querySelector('[aria-labelledby="consent-title"]');
@@ -192,43 +192,43 @@ async function escapeLeavesTheLayer(s, label) {
 }
 
 for (const [name, size] of [['desktop 1366x900', DESKTOP], ['phone 390x844', PHONE]]) {
-    test(`${name} E1 contact: Escape with the consent box showing leaves Contact open`, async () => {
-        await withPage(size, '?view=contact', (s) => escapeLeavesTheLayer(s, 'Contact'));
+    test(`${name} E1 who we are: Escape with the consent box showing leaves Who We Are open`, async () => {
+        await withPage(size, '?view=who-we-are', (s) => escapeLeavesTheLayer(s, 'Who We Are'));
     });
 
-    test(`${name} E2 privacy link to contact: Escape with the box over Contact leaves Contact open`, async () => {
+    test(`${name} E2 privacy link to who we are: Escape with the box over Who We Are leaves Who We Are open`, async () => {
         await withPage(size, '?view=privacy', async (s) => {
             await waitFor(s, (x) => x.overlay === 'Privacy', 5000);
             await s.sleep(800);
             const find = () => s.ev(`(()=>{const o=document.querySelector('[role=dialog][aria-label]');if(!o)return null;
-              const e=[...o.querySelectorAll('button')].find(b=>b.textContent.trim()==='Contact Form');if(!e)return null;
+              const e=[...o.querySelectorAll('button')].find(b=>b.textContent.trim()==='Who We Are');if(!e)return null;
               e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;
               const h=document.elementFromPoint(x,y);return {x,y,reached:!!(h&&e.contains(h))}})()`);
             const pos = await find();
-            assert.ok(pos, 'control: the Privacy text has no Contact Form link');
-            assert.equal(pos.reached, true, 'control: the Contact Form link cannot be pressed');
+            assert.ok(pos, 'control: the Privacy text has no Who We Are link');
+            assert.equal(pos.reached, true, 'control: the Who We Are link cannot be pressed');
             await s.press(pos);
-            await waitFor(s, (x) => x.overlay === 'Contact' && x.consents === 1, 3000);
-            await escapeLeavesTheLayer(s, 'Contact');
+            await waitFor(s, (x) => x.overlay === 'Who We Are' && x.consents === 1, 3000);
+            await escapeLeavesTheLayer(s, 'Who We Are');
         });
     });
 
-    test(`${name} E6 sign in again: Escape with the box back over Contact leaves Contact open`, async () => {
-        await withPage(size, '?view=contact', async (s) => {
-            await waitFor(s, (x) => x.consents === 1 && x.overlay === 'Contact', 5000);
+    test(`${name} E6 sign in again: Escape with the box back over Who We Are leaves Who We Are open`, async () => {
+        await withPage(size, '?view=who-we-are', async (s) => {
+            await waitFor(s, (x) => x.consents === 1 && x.overlay === 'Who We Are', 5000);
             await s.ev('window.__signOut()');
             const gone = await waitFor(s, (x) => x.consents === 0, 3000);
             assert.equal(gone.consents, 0, 'control: the consent box did not go after sign-out');
             await s.ev('window.__signIn()');
             await waitFor(s, (x) => x.consents === 1, 3000);
             await s.sleep(300);
-            await escapeLeavesTheLayer(s, 'Contact');
+            await escapeLeavesTheLayer(s, 'Who We Are');
         });
     });
 
-    test(`${name} E3 signed out (control): with no box, Escape closes Contact`, async () => {
-        await withPage(size, '?view=contact', async (s) => {
-            await waitFor(s, (x) => x.consents === 1 && x.overlay === 'Contact', 5000);
+    test(`${name} E3 signed out (control): with no box, Escape closes Who We Are`, async () => {
+        await withPage(size, '?view=who-we-are', async (s) => {
+            await waitFor(s, (x) => x.consents === 1 && x.overlay === 'Who We Are', 5000);
             // The box's own Sign out button, pressed by a click (a tap on the phone).
             const pos = await s.ev(`(()=>{const co=document.querySelector('[aria-labelledby="consent-title"]');
               const b=co&&[...co.querySelectorAll('button')].find(b=>b.textContent.trim()==='Sign out');if(!b)return null;
@@ -237,10 +237,10 @@ for (const [name, size] of [['desktop 1366x900', DESKTOP], ['phone 390x844', PHO
             await s.press(pos);
             const gone = await waitFor(s, (x) => x.consents === 0, 3000);
             assert.equal(gone.consents, 0, 'control: the consent box did not go after Sign out');
-            assert.equal(gone.overlay, 'Contact', 'control: Contact closed by itself');
+            assert.equal(gone.overlay, 'Who We Are', 'control: Who We Are closed by itself');
             await escape(s);
             const st = await waitFor(s, (x) => x.overlay === null, 3000);
-            assert.equal(st.overlay, null, 'Escape did not close Contact once the box was gone');
+            assert.equal(st.overlay, null, 'Escape did not close Who We Are once the box was gone');
         });
     });
 
