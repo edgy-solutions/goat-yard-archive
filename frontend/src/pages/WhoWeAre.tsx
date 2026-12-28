@@ -11,7 +11,7 @@ interface WhoWeAreProps {
     onJoinGathering?: () => void;
 }
 
-const linkClass = 'text-amber-800 hover:text-amber-600 hover:underline';
+const linkClass = 'text-amber-800 underline hover:text-amber-600';
 const buttonLinkClass = `${linkClass} bg-transparent border-0 p-0 cursor-pointer font-serif`;
 
 // A value Chris has not supplied yet, shown in the words of his draft so the page cannot pass for finished.
@@ -31,7 +31,7 @@ const WhoWeAre: React.FC<WhoWeAreProps> = ({ onClose, onOpenDeclaration, onTellU
         <div className="min-h-full bg-[#FDFBF7] text-[#3E2723] font-serif">
             <div className="sticky top-0 z-50 bg-[#FDFBF7] border-b border-[#D7CCC8] px-6 py-4 flex justify-between items-center shadow-sm">
                 <h1 className="text-xl font-bold text-[#3E2723]">{W.title}</h1>
-                <button onClick={onClose} className="text-[#8D6E63] hover:text-[#3E2723] text-sm font-bold px-3 py-1 bg-[#EFEBE9] rounded hover:bg-[#D7CCC8] transition-colors">
+                <button onClick={onClose} className="text-[#81645A] hover:text-[#3E2723] text-sm font-bold px-3 py-1 bg-[#EFEBE9] rounded hover:bg-[#D7CCC8] transition-colors">
                     Close
                 </button>
             </div>
