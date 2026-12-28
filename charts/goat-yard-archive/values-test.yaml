@@ -14,11 +14,15 @@ api:
     # (Previous comment said gya-minio — that was incorrect and the wrong DNS
     # name was returning 404 from the backend.)
     MINIO_HTTP_ENDPOINT: "http://gya-frontend-minio.gya-test.svc.cluster.local:9000"
-    # Per-stage debug captures ON here: evals/determinism_harness.py needs them,
-    # and this is the namespace it is pointed at. Production stays "0" in
-    # values.yaml. Anyone who can reach this backend can read the bot's unshown
-    # work for their own query -- that is the trade this namespace accepts.
-    GYA_DEBUG_STAGES: "1"
+    # Per-stage debug captures OFF here, as on live (ruling, Chris 2026-12-22:
+    # "the debug flag is off for gate runs"). gya-test is a gate, and a gate
+    # that runs with a data-exposure channel open that live keeps shut is not
+    # measuring live. evals/determinism_harness.py still needs captures: that
+    # is a DIAGNOSTIC run, made by a deploy that adds
+    #   --set-string api.env.GYA_DEBUG_STAGES=1
+    # and it is not a gate run. charts/test_gyatest_parity.py refuses an
+    # allowed-difference entry for this key, so it cannot be declared away.
+    GYA_DEBUG_STAGES: "0"
   
     # ADR-0009 structured answer path ON for the one-week gya-test soak
     # (ruling, Chris 2026-10-11). Production stays "0" in values.yaml until the
