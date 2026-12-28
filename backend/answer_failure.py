@@ -39,9 +39,9 @@ rather than a cleanup done in passing.
 """
 from typing import Optional
 
-# The two failure kinds this path can produce.
+# The failure kinds this path can produce (KIND_TIMEOUT, below, is the third).
 #
-# Both strings are already members of stage_health.ANSWER_DEGRADED_REASONS.
+# Every one of them is a member of stage_health.ANSWER_DEGRADED_REASONS.
 # They are spelled here rather than imported so this module stays importable
 # on its own, and backend/test_d006_no_provider_error_in_answer.py asserts the
 # membership -- so a rename on either side fails a test instead of silently
@@ -62,11 +62,20 @@ TEXT_GENERATION = (
     "The answer could not be generated for this question. Nothing from the "
     "commentary is shown, rather than an answer that could not be checked.")
 
-USER_TEXTS = frozenset({TEXT_ASSERTION, TEXT_GENERATION})
+# The answer deadline stopped generation (read-through 18, F5). Not produced by
+# classify(): main.py sets it in its asyncio.TimeoutError branch. The sentence
+# is byte-identical to the one that branch used to hold inline. The kind is
+# stage_health's existing "llm_timeout" reason, so /health/stages counts a
+# timeout as a known degradation and not as an unclassified signal.
+KIND_TIMEOUT = "llm_timeout"
+TEXT_TIMEOUT = "The learned Doctor's quill moves slowly, and the ink has dried before a response could be penned. Please try again."
+
+USER_TEXTS = frozenset({TEXT_ASSERTION, TEXT_GENERATION, TEXT_TIMEOUT})
 
 _TEXT_FOR_KIND = {
     KIND_ASSERTION: TEXT_ASSERTION,
     KIND_GENERATION: TEXT_GENERATION,
+    KIND_TIMEOUT: TEXT_TIMEOUT,
 }
 
 # Import-time guard. A future edit that reintroduces an interpolation site in
