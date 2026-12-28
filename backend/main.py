@@ -1175,6 +1175,15 @@ async def search(request: Request, req: SearchRequest):
                     reasoning_text = (getattr(pred, "reasoning", "") or "")
                     answer_sids = _SID_IN_ANSWER_RE.findall(pred.answer or "")
                     refused = len(answer_sids) == 0
+                    # A refusal is never verified. The bot passes an uncited
+                    # answer through with no quote failures, so
+                    # `not quote_failures` above is True for it, and the page
+                    # showed "Verified Source" over a refusal. Nothing was
+                    # quoted, so nothing is verified: the same rule as the
+                    # early exits ("Prod report B1 side finding", above).
+                    # Read-through 18, F3. Everything else keeps the line above.
+                    if refused:
+                        verified = False
                     # When refused, identify SIDs the model named in its reasoning
                     # that are real (i.e. in the retrieved context). These become
                     # the "you can still click these to read what the model

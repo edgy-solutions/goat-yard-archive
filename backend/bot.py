@@ -1427,8 +1427,9 @@ class GroundedGillBot(dspy.Module):
                 return dspy.Prediction(answer=flat_refusal, citations=[], raw_answer=pred.answer)
 
             # No uncited verbatim assertion → a legitimate refusal (flat or
-            # gap-statement informative). Pass it through verbatim as a Verified
-            # Negative, regardless of prose wording.
+            # gap-statement informative). Pass it through unchanged, regardless
+            # of prose wording. main.py shows it as not verified (a refusal
+            # quotes nothing, so nothing is verified).
             # The one exception is the prompt's own fixed flat-refusal sentence,
             # which is shown in the reader's wording (structured_answer).
             if structured_answer.PROMPT_FLAT_REFUSAL_MARK in pred.answer:
