@@ -52,6 +52,10 @@ data:
   {{- if .Values.api.env.GILL_STRUCTURED_ANSWER }}
   GILL_STRUCTURED_ANSWER: {{ .Values.api.env.GILL_STRUCTURED_ANSWER | quote }}
   {{- end }}
+  {{- if .Values.api.env.SEARCH_CHECK_CACHE_S }}
+  # /api/health/search: seconds one real search is reused (backend/search_check.py).
+  SEARCH_CHECK_CACHE_S: {{ .Values.api.env.SEARCH_CHECK_CACHE_S | quote }}
+  {{- end }}
   {{- if .Values.api.env.LITELLM_PROXY_URL }}
   LITELLM_PROXY_URL: {{ .Values.api.env.LITELLM_PROXY_URL | quote }}
   {{- end }}

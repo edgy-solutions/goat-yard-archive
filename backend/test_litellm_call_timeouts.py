@@ -184,14 +184,24 @@ def test_the_SUCCESS_path_still_returns_the_vector():
 
 def _page_timeout_ms(root):
     """The page's search timeout in ms, read from the page's source: the second
-    argument of the one `controller.abort(), X)` in App.tsx. X is a literal, or a
-    name imported into App.tsx and defined once as `export const X = N` there."""
+    argument of the one `controller.abort(), X)` in App.tsx whose block sends the
+    search with `sendSearch(`. A block runs from its abort to the first
+    `clearTimeout(` after it, or to the next abort if that comes first; an abort with
+    neither after it has no block. Other aborts, such as the feedback form's, are not
+    the search's. X is a literal, or a name imported into
+    App.tsx and defined once as `export const X = N` there."""
     import re as _re
     src = os.path.join(root, "frontend", "src")
     with open(os.path.join(src, "App.tsx")) as f:
         app = f.read()
-    args = _re.findall(r"controller\.abort\(\),\s*([A-Za-z_][A-Za-z0-9_]*|[0-9_]+)\)", app)
-    assert len(args) == 1, args
+    aborts = list(_re.finditer(r"controller\.abort\(\),\s*([A-Za-z_][A-Za-z0-9_]*|[0-9_]+)\)", app))
+    assert aborts, "no controller.abort() timeout in App.tsx"
+    def _block(i, m):
+        ends = [e for e in (app.find("clearTimeout(", m.end()),
+                            aborts[i + 1].start() if i + 1 < len(aborts) else -1) if e >= 0]
+        return app[m.end():min(ends)] if ends else ""
+    args = [m.group(1) for i, m in enumerate(aborts) if "sendSearch(" in _block(i, m)]
+    assert len(args) == 1, ([m.group(1) for m in aborts], args)
     arg = args[0]
     if arg[0].isdigit():
         return int(arg.replace("_", ""))

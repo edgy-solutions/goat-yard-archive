@@ -7,6 +7,15 @@ metadata:
     app: litellm
 spec:
   replicas: 1
+  # RULING_20261220x item 3. Surge first: the new pod starts beside the old one,
+  # and the old one is removed only once the new one is Ready. These are the
+  # values Kubernetes already derived for one replica (25% surge rounds up to 1,
+  # 25% unavailable rounds down to 0); written out so the property is stated.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: litellm
@@ -31,6 +40,22 @@ spec:
             - "4000"
           ports:
             - containerPort: 4000
+          {{- with .Values.litellm.readinessProbe }}
+          {{- if .enabled }}
+          # RULING_20261220x item 3. Without a readiness probe the Service sent
+          # searches to a new pod ~25 s before LiteLLM finished starting, and every
+          # query embedding in that window failed. Gate: on gya-test the pod goes
+          # Ready, and a LiteLLM restart under repeated searches fails none.
+          readinessProbe:
+            httpGet:
+              path: {{ .path | quote }}
+              port: 4000
+            initialDelaySeconds: {{ .initialDelaySeconds }}
+            periodSeconds: {{ .periodSeconds }}
+            timeoutSeconds: {{ .timeoutSeconds }}
+            failureThreshold: {{ .failureThreshold }}
+          {{- end }}
+          {{- end }}
           env:
             - name: LANGFUSE_PUBLIC_KEY
               value: {{ .Values.litellm.langfuse.publicKey | quote }}

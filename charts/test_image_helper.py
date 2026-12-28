@@ -37,12 +37,12 @@ _CHART = os.path.join(_HERE, "goat-yard-archive")
 API_REPO = "ghcr.io/edgy-solutions/goat-yard-archive/backend"
 UI_REPO = "ghcr.io/edgy-solutions/goat-yard-archive/frontend"
 DIGEST = "sha256:ac37c84fed147f96fb14c276a8fb51869d6b6d765257959e578bc6366d0c7d8e"
-# What gya-test is pinned to as committed (release 0.3.3, smoked 2026-10-18).
-PINNED_TEST_DIGEST = "sha256:2fce1e3467d5f53e4f0700cdd51530db86cc85c8ef7231f091c6e69509b11433"
-# What gya-test is ACTUALLY serving for the ui, read 2026-10-25. This one is
-# as-running rather than a smoked release artefact, and the pin says so; the
-# test below is still the same check -- that it has not drifted back to a tag.
-PINNED_TEST_UI_DIGEST = "sha256:f386254ee465b77ceee57b3f11ad8f1742e8f6d671e1fa71452aa819c1996da4"
+# The pair gya-test and prod are pinned to as committed: the 0.3.5-rc3 artefacts,
+# CI run 52375339376 (rc1's and rc2's pairs, never deployed, are superseded). Updated
+# together with both values files (3bb6313 had moved values-test.yaml to 0.3.4
+# and left these behind, so three checks failed).
+PINNED_TEST_DIGEST = "sha256:3517e122e6a5aea6f8588d14245e8baf33e83b05d59a2f6cdd3bd585950a8c52"
+PINNED_TEST_UI_DIGEST = "sha256:cd521a09731ea8c03f28acdb9e48d2d8a13bda259341526431571840eb21530a"
 
 VALUES_FILES = ["values.yaml", "values-test.yaml",
                 "values-frontend.yaml", "values-backend.yaml"]
