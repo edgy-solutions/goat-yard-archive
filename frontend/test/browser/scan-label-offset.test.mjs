@@ -2,7 +2,8 @@
 // (printed = file page - 26), so file page 42 reads "Page 16" and file page 41 reads "Page 15".  A response with no
 // mapping for the volume reads "Page not mapped": the file page is never substituted.
 // The scan of file page 42 cannot be fetched, so the visitor reads the label in the "scan not available" note
-// (printedPages.ts pageLabel; ScanGallery.tsx renders `{printedLabel} — scan not available.`).
+// (printedPages.ts pageLabel; on 0.3.5 ScanGallery.tsx renders `{printedLabel}: the scan is not available.`;
+// 0.4.0 words it `{printedLabel} — scan not available.`).
 //   npm run build && node --test --test-concurrency=1 test/browser/scan-label-offset.test.mjs   (from frontend/)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,7 +59,7 @@ async function labels(mappings) {
 test('offset 26: file page 42 is labelled "Page 16" and file page 41 "Page 15", never the file page', async () => {
     const v = await labels({ '7': { offset: 26, file_page_first: 1, file_page_last: 900 } });
     assert.ok(v.note, `no "not available" note on file page 42 (${JSON.stringify(v)})`);
-    assert.equal(v.note, 'Page 16 — scan not available.');
+    assert.equal(v.note, 'Page 16: the scan is not available.');
     assert.ok(!/42/.test(v.note), 'the note shows the scan file page 42');
     assert.equal(v.label41, 'Page 15');
     assert.equal(v.alt41, 'Page 15');
@@ -67,6 +68,6 @@ test('offset 26: file page 42 is labelled "Page 16" and file page 41 "Page 15", 
 test('no mapping for the volume: the label is "Page not mapped", the file page is not substituted', async () => {
     const v = await labels(null);
     assert.ok(v.note, `no "not available" note on file page 42 (${JSON.stringify(v)})`);
-    assert.equal(v.note, 'Page not mapped — scan not available.');
+    assert.equal(v.note, 'Page not mapped: the scan is not available.');
     assert.equal(v.label41, 'Page not mapped');
 });
