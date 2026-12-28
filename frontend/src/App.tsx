@@ -10,6 +10,8 @@ import About from './pages/About';
 import Contact from './pages/Contact';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
+import Updates from './pages/Updates';
+import UpdatesBox from './components/UpdatesBox';
 import { useDialogFocus } from './hooks/useDialogFocus';
 import Footer from './components/Footer';
 import SearchBar from './components/SearchBar';
@@ -171,6 +173,7 @@ function App() {
         if (viewParam === 'privacy') setView('privacy');
         if (viewParam === 'terms') setView('terms');
         if (viewParam === 'contact') setView('contact');
+        if (viewParam === 'updates') setView('updates');
     }, []);
 
     // User Feedback State
@@ -488,7 +491,7 @@ function App() {
     }, []);
 
     // Navigation State
-    const [view, setView] = useState<'chat' | 'about' | 'contact' | 'privacy' | 'terms'>('chat');
+    const [view, setView] = useState<'chat' | 'about' | 'contact' | 'privacy' | 'terms' | 'updates'>('chat');
 
     // Dynamic Book Availability
     const [availableBooks, setAvailableBooks] = useState<string[]>([]);
@@ -591,9 +594,9 @@ function App() {
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
     });
-    const overlayOpen = view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms';
+    const overlayOpen = view === 'about' || view === 'contact' || view === 'privacy' || view === 'terms' || view === 'updates';
     const overlayRef = useDialogFocus<HTMLDivElement>(overlayOpen, view);
-    const OVERLAY_LABEL: Record<string, string> = { about: 'About', contact: 'Contact', privacy: 'Privacy', terms: 'Terms' };
+    const OVERLAY_LABEL: Record<string, string> = { about: 'About', contact: 'Contact', privacy: 'Privacy', terms: 'Terms', updates: 'Updates' };
     // A click or tap on the dimmed page around the box closes it, but only when the press both began and ended there.
     // A press that starts on one side and is let go on the other (selecting the box's text, say) still fires a click
     // on the dimmed page, and must not close the box.  Each click clears the record, so a click with no press at all
@@ -641,6 +644,7 @@ function App() {
                             {view === 'contact' && <Contact onClose={closeOverlay} onReport={() => handleReportOpen()} />}
                             {view === 'privacy' && <Privacy onClose={closeOverlay} onOpenContact={() => setView('contact')} />}
                             {view === 'terms' && <Terms onClose={closeOverlay} />}
+                            {view === 'updates' && <Updates onClose={closeOverlay} />}
                         </div>
                     </div>
                 </div>
@@ -736,6 +740,13 @@ function App() {
                                     Report a problem
                                 </button>
                             </div>
+                            {/* Answered by the Worker and Kit only, so it works while /api is down (Chris, 2026-12-20).
+                                Heading and frame are inside the box, so nothing shows unless sign-up is open. */}
+                            <UpdatesBox
+                                list="back_online"
+                                heading="Want to know when it is back?"
+                                className="mt-4 pt-3 border-t border-stone-300/70"
+                            />
                         </div>
                     )}
 
@@ -1090,7 +1101,7 @@ function App() {
                             search pill does; without it a tap on Privacy, Terms or Write to us did nothing on a phone.
                             Only the buttons: the rest of the strip still lets a drag through to the answer. */}
                         <div className="md:hidden mt-2 [&_button]:pointer-events-auto">
-                            <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
+                            <Footer variant="main" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} onOpenUpdates={() => setView('updates')} />
                         </div>
                     </div>
                 </div>
@@ -1151,7 +1162,7 @@ function App() {
                         </div>
                         {/* Desktop: Full footer with copyright, privacy, terms, powered by, text via */}
                         <div className="hidden md:block">
-                            <Footer variant="full" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} />
+                            <Footer variant="full" onOpenPrivacy={() => setView('privacy')} onOpenTerms={() => setView('terms')} onReport={() => handleReportOpen()} onOpenUpdates={() => setView('updates')} />
                         </div>
                     </div>
                 </div>
