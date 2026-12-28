@@ -7,5 +7,6 @@ const ph = {
     opt_out_capturing() { optedIn = false; },
     identify() { window.__identified = (window.__identified || 0) + 1; },
     reset() {},
+    get_distinct_id: () => "anon-0", // a PostHog anonymous id: the new N34 check reads it on the consented path
 };
 export const usePostHog = () => ph;
