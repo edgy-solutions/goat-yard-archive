@@ -522,14 +522,19 @@ def test_main_declares_and_serves_the_printed_page_fields():
 def test_scan_url_still_resolves_from_the_file_page():
     # D-009's acceptance names this explicitly. The split renames what is
     # SHOWN; it must not change what resolves a PNG, or every scan 404s.
+    # The page builder lives in galleryPages.ts (moved out of App.tsx in the
+    # read-through 21 fix); App.tsx must still build the gallery through it.
+    gp = _ts_code(os.path.join(FRONTEND_SRC, "galleryPages.ts"))
     app = _ts_code(os.path.join(FRONTEND_SRC, "App.tsx"))
     url = "`/scans/vol${vol}_page${p}_image${vol}.png`"
-    assert url in app, "the scan URL template changed"
+    assert url in gp, "the scan URL template changed"
     assert "printed" not in url
+    assert "/scans/vol" not in app, "App.tsx builds a page-scan URL of its own"
+    assert re.search(r"import\s*\{\s*galleryPages(\s+as\s+\w+)?\s*\}\s*from\s*'\./galleryPages(\.ts)?'", app)
     # The gallery row carries both: the file page under `page`, the label
     # separately.
-    assert "printedLabel: pageLabel(vol, p, mappings)" in app
-    assert re.search(r"page:\s*p\b", app)
+    assert "printedLabel: pageLabel(vol, p, mappings)" in gp
+    assert re.search(r"page:\s*p\b", gp)
 
 
 def test_gallery_renders_the_printed_label_not_the_file_page():

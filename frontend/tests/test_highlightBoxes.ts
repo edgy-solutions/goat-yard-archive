@@ -156,11 +156,17 @@ function test_a_passage_with_no_column_wide_box_opens_its_page_unhighlighted(): 
 // --- where the rule is applied -------------------------------------------
 
 function test_app_filters_the_boxes_where_the_gallery_pages_are_built(): void {
+    // The page builder lives in galleryPages.ts (moved out of App.tsx in the
+    // read-through 21 fix); App.tsx must build the gallery through it.
+    const gp = code(join(SRC, 'galleryPages.ts'));
     const app = code(join(SRC, 'App.tsx'));
-    ok(/import\s*\{\s*columnWideBoxes\s*\}\s*from\s*'\.\/highlightBoxes'/.test(app), 'App.tsx imports columnWideBoxes');
-    ok(app.indexOf('boxes: h ? columnWideBoxes(h.boxes) : []') !== -1,
-        'getGalleryPages gives each leaf the filtered set');
-    eq((app.match(/h\.boxes/g) || []).length, 1, 'h.boxes is read once, through the filter');
+    ok(/import\s*\{\s*columnWideBoxes\s*\}\s*from\s*'\.\/highlightBoxes(\.ts)?'/.test(gp), 'galleryPages.ts imports columnWideBoxes');
+    ok(gp.indexOf('boxes: h ? columnWideBoxes(h.boxes) : []') !== -1,
+        'galleryPages gives each leaf the filtered set');
+    eq((gp.match(/h\.boxes/g) || []).length, 1, 'h.boxes is read once, through the filter');
+    ok(/import\s*\{\s*galleryPages(\s+as\s+\w+)?\s*\}\s*from\s*'\.\/galleryPages(\.ts)?'/.test(app), 'App.tsx imports galleryPages');
+    eq((app.match(/h\.boxes/g) || []).length, 0, 'App.tsx reads no raw h.boxes');
+    eq((app.match(/columnWideBoxes|\.scan\b/g) || []).length, 0, 'App.tsx builds no boxes of its own');
 }
 
 function test_the_gallery_draws_and_scrolls_from_page_boxes_only(): void {
