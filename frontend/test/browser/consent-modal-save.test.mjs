@@ -21,8 +21,9 @@ const out = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-dist-'));
 // skipped test, a failed test or a browser close() that throws leave no temporary folder behind.  A process killed
 // by a signal (SIGINT, SIGTERM, a --test-timeout kill) skips exit hooks and can still leave it in the temp folder.
 process.on('exit', () => fs.rmSync(out, { recursive: true, force: true }));
+const keyBefore = process.env.VITE_POSTHOG_KEY;
 process.env.VITE_POSTHOG_KEY = 'phc_consentmodalsavetest';   // made up: the build only needs one to be set
-await build({
+try { await build({
     root, configFile: false, logLevel: 'error', plugins: [react()],
     // PostHog starts only for a signed-in visitor who has accepted, and only when the build has a key
     // (src/posthogStart.ts). Give the build a made-up key; posthog-js itself is a stub, so init sends nothing.
@@ -33,7 +34,10 @@ await build({
         { find: /^posthog-js$/, replacement: path.join(root, 'posthog-core-stub.js') },
     ] },
     build: { outDir: out, emptyOutDir: true, minify: false },
-});
+}); } finally {
+    // The key is for this build only: a later build in the same process must not see it.
+    if (keyBefore === undefined) delete process.env.VITE_POSTHOG_KEY; else process.env.VITE_POSTHOG_KEY = keyBefore;
+}
 process.env.DIST = out;
 const { openSite, DESKTOP } = await import('./harness.mjs');
 
@@ -73,6 +77,8 @@ test('when saving the answer fails, the box says so in an alert and the button w
         assert.equal(after, null, `after a retry that saved, the box is still open: ${JSON.stringify(after)}`);
         assert.equal(await s.ev('window.__updateCalls'), 2, 'the retry did not try to save');
         assert.equal(await s.ev('window.__optIns || 0'), 1, 'the updated user did not reach the component (tracking never switched on)');
+        assert.equal(await s.ev('window.__phInits || 0'), 1, 'PostHog was not started exactly once before tracking was switched on');
+        assert.equal(await s.ev('window.__optInsBeforeInit || 0'), 0, 'tracking was switched on before PostHog started');
         await s.sleep(1000);
         assert.equal(await state(), null, 'the box opened again after the answer was saved');
         // "Box gone" must not mean "page gone": the page and the component's root are still there, with no page errors.

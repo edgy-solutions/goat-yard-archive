@@ -3,7 +3,12 @@
 let optedIn = false;
 const ph = {
     has_opted_in_capturing: () => optedIn,
-    opt_in_capturing() { optedIn = true; window.__optIns = (window.__optIns || 0) + 1; },
+    // An opt-in before posthog-js init ran (posthog-core-stub.js) is counted apart, so a test can tell
+    // "switched on after PostHog started" from "switched on with PostHog never started".
+    opt_in_capturing() {
+        optedIn = true; window.__optIns = (window.__optIns || 0) + 1;
+        if (!window.__phInits) window.__optInsBeforeInit = (window.__optInsBeforeInit || 0) + 1;
+    },
     opt_out_capturing() { optedIn = false; },
     identify() { window.__identified = (window.__identified || 0) + 1; },
     reset() {},
