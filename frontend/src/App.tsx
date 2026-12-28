@@ -224,13 +224,12 @@ function App() {
     // "thank you" only then (Chris, 2026-12-20: success shows only when the server confirms it).
     // The reply address goes only to /api/feedback, never to analytics (Chris, choice 4: used only to
     // answer that person).
+    // Analytics gets the issue type and the trace ID only: never what they wrote, the question or anything else
+    // (Chris, ruling 24n).  What they wrote goes only to /api/feedback, below, which is unchanged.
     const handleReportSubmit = async (issueType: string, description: string, replyEmail: string): Promise<ReportResult> => {
         posthog.capture('user_feedback_submitted', {
             issue_type: issueType,
-            description: description,
-            user_query: reportContext?.query,
-            retrieved_chunk_ids: reportContext?.evidenceIds,
-            $set: { has_reported_issue: true }
+            trace_id: reportContext?.traceId ?? null,
         });
 
         const controller = new AbortController();
@@ -604,7 +603,8 @@ function App() {
     return (
         <div className="flex h-[100dvh] overflow-hidden font-serif bg-cream text-coffee relative selection:bg-[#E6D5B8] selection:text-[#2C241B]">
             <Toaster position="top-center" richColors />
-            <AnalyticsManager />
+            {/* Paused over Terms and Privacy: the consent box links to them in a new tab, where it would cover them. */}
+            <AnalyticsManager paused={view === 'privacy' || view === 'terms'} />
 
             <ReportModal
                 isOpen={reportModalOpen}
@@ -645,7 +645,7 @@ function App() {
                 />
 
                 {/* Main Content Area - 50/50 split, padded by the search bar's measured height */}
-                <div className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 flex flex-col" style={{ paddingBottom: searchBarHeight }}>
+                <main className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 flex flex-col" style={{ paddingBottom: searchBarHeight }}>
 
                     {/* Empty State */}
                     {!response && !loading && !error && (
@@ -766,7 +766,8 @@ function App() {
                                     <div className="text-[10px] uppercase tracking-wider text-[#81645A] font-ui mb-0.5 font-bold">
                                         You asked
                                     </div>
-                                    <div className="text-base text-[#5D4037] font-serif italic leading-snug">
+                                    {/* ph-mask: the question shown back is typed input, so it is hidden in replays too (ruling 16b1a0111da5adfe) */}
+                                    <div className="ph-mask text-base text-[#5D4037] font-serif italic leading-snug">
                                         {lastSearchedQuery}
                                     </div>
                                 </div>
@@ -967,7 +968,6 @@ function App() {
 
                                     <div className="mt-4 flex justify-end">
                                         <ResponseActions
-                                            responseId={lastSearchedQuery}
                                             traceId={currentTraceId}
                                             onReport={() => handleReportOpen('answer')}
                                         />
@@ -1052,7 +1052,7 @@ function App() {
                         </div>
                     )}
 
-                </div>
+                </main>
 
                 {/* Floating Search Bar - with gradient fade backdrop */}
                 <div ref={searchBarRef} className="absolute bottom-0 left-0 right-0 pointer-events-none z-20">

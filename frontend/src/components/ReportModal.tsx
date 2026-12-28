@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 
 // Where the report was made from; the server accepts exactly these (worker/feedback.js CONTEXTS).
@@ -61,6 +61,22 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
         }
     }, [isOpen, firstType]);
 
+    // Counts openings and closings, so a reply can tell whether the form it was sent from is still the one showing.
+    const openingRef = useRef(0);
+    useEffect(() => { openingRef.current += 1; }, [isOpen]);
+
+    // Send is disabled while sending, so the browser drops focus to the page body; after a refusal, put it where the visitor must act, once Send is enabled again.
+    const [focusAfter, setFocusAfter] = useState<'email' | 'send' | null>(null);
+    const emailRef = useRef<HTMLInputElement>(null);
+    const sendRef = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        if (!isOpen) { setFocusAfter(null); return; }
+        if (focusAfter && !sending) {
+            (focusAfter === 'email' ? emailRef : sendRef).current?.focus();
+            setFocusAfter(null);
+        }
+    }, [focusAfter, sending, isOpen]);
+
     const boxRef = useDialogFocus<HTMLDivElement>(isOpen);
 
     if (!isOpen) return null;
@@ -77,24 +93,31 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
         setSending(true);
         setFailed(false);
         setBadEmail(false);
+        const opening = openingRef.current;
+        const sentDescription = description;
+        const sentReplyEmail = replyEmail;
         const result = await onSubmit(issueType, description, replyEmail);
         setSending(false);
         if (result === 'received') {
-            setDescription('');
-            setReplyEmail('');
-            onClose();
+            // The reply may land in a later opening of the form: clear only what was sent, close only the same opening.
+            setDescription(d => d === sentDescription ? '' : d);
+            setReplyEmail(m => m === sentReplyEmail ? '' : m);
+            if (openingRef.current === opening) onClose();
         } else if (result === 'invalid_reply_email') {
             // Nothing was stored; keep what they wrote and point at the address.
             setBadEmail(true);
+            if (openingRef.current === opening) setFocusAfter('email');
         } else {
             // Keep what they wrote; say plainly that it did not arrive.
             setFailed(true);
+            if (openingRef.current === opening) setFocusAfter('send');
         }
     };
 
     return (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-            <div ref={boxRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="report-modal-title" className="bg-[#FFFDF5] w-full max-w-md rounded-lg shadow-2xl border border-[#8D6E63] overflow-hidden animate-in zoom-in-95 duration-200 outline-none">
+            {/* max-h-full + overflow-y-auto: on a short screen (a phone held sideways) the box scrolls, so Send can be reached. */}
+            <div ref={boxRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="report-modal-title" className="bg-[#FFFDF5] w-full max-w-md max-h-full overflow-y-auto rounded-lg shadow-2xl border border-[#8D6E63] animate-in zoom-in-95 duration-200 outline-none">
                 <div className="bg-[#EFEBE9] px-6 py-4 border-b border-[#D7CCC8] flex justify-between items-center">
                     <h3 id="report-modal-title" className="text-[#3E2723] font-bold uppercase tracking-wide">Write to us</h3>
                     <button onClick={onClose} aria-label="Close" title="Close" className="text-[#81645A] hover:text-[#3E2723] transition-colors">✕</button>
@@ -149,6 +172,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                         <label htmlFor="report-reply-email" className="block text-xs font-bold uppercase text-[#5D4037] mb-2 tracking-wider">Your email, if you would like a reply (Optional)</label>
                         <input
                             id="report-reply-email"
+                            ref={emailRef}
                             type="email"
                             autoComplete="email"
                             className="w-full p-3 border border-[#BCAAA4] rounded bg-white text-[#3E2723] placeholder-[#866C63] focus:outline-none focus:ring-2 focus:ring-[#8D6E63] focus:border-transparent font-serif shadow-inner text-sm"
@@ -191,6 +215,7 @@ const ReportModal: React.FC<ReportModalProps> = ({ isOpen, kind, onClose, onSubm
                         </button>
                         <button
                             type="submit"
+                            ref={sendRef}
                             disabled={sending}
                             className="disabled:opacity-60 bg-wood text-gold px-6 py-2 rounded font-bold uppercase tracking-wide hover:bg-[#2D1B18] transition-colors shadow-md border border-[#2D1B18] text-sm"
                         >

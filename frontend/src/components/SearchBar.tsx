@@ -21,7 +21,7 @@ export default function SearchBar({ onSearch, loading, searchCount }: SearchBarP
     const submit = () => onSearch(query);
 
     return (
-        <div className="max-w-3xl mx-auto shadow-[0_20px_40px_-12px_rgba(0,0,0,0.15)] rounded-full bg-white border border-[#E5E0D8]/50 p-1.5 flex items-center transition-all hover:shadow-[0_25px_50px_-12px_rgba(0,0,0,0.2)] pointer-events-auto ring-1 ring-[#E5E0D8]/50">
+        <div role="search" className="max-w-3xl mx-auto shadow-[0_20px_40px_-12px_rgba(0,0,0,0.15)] rounded-full bg-white border border-[#E5E0D8]/50 p-1.5 flex items-center transition-all hover:shadow-[0_25px_50px_-12px_rgba(0,0,0,0.2)] pointer-events-auto ring-1 ring-[#E5E0D8]/50">
             <input
                 className="flex-1 px-4 py-2 bg-transparent text-[#2C241B] placeholder-[#866C63] focus:outline-none font-ui text-sm sm:text-base leading-relaxed"
                 placeholder="Ask a question..."

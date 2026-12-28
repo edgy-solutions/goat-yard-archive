@@ -3,7 +3,8 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useUser, useClerk } from '@clerk/clerk-react';
 import { usePostHog } from 'posthog-js/react';
 
-export default function AnalyticsManager() {
+// paused: the Terms or Privacy text is showing (App.tsx), and the box must not cover what it asks the visitor to read.
+export default function AnalyticsManager({ paused = false }: { paused?: boolean } = {}) {
     const { user, isSignedIn, isLoaded } = useUser();
     const { signOut } = useClerk();
     const posthog = usePostHog();
@@ -13,7 +14,7 @@ export default function AnalyticsManager() {
     const [signingOut, setSigningOut] = useState(false);
     const [signOutFailed, setSignOutFailed] = useState(false);
     // Keyboard focus: into the box when it opens, kept inside it, and back to where it was when it closes.
-    const boxRef = useDialogFocus<HTMLDivElement>(showConsentModal);
+    const boxRef = useDialogFocus<HTMLDivElement>(showConsentModal && !paused);
     // Which sign-out attempt is current.  Clerk reporting the visitor signed out ends every attempt so far, so a
     // signOut() that rejects after that (even after the visitor has signed in again) is not shown as a failure.
     const signOutAttempt = useRef(0);
@@ -134,7 +135,17 @@ export default function AnalyticsManager() {
         }
     };
 
-    if (!showConsentModal) return null;
+    // While the box shows, Escape must not close the page behind it (App's listener skips a key already handled);
+    // capture phase so this runs first.
+    useEffect(() => {
+        if (!showConsentModal || paused) return;
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') e.preventDefault(); };
+        window.addEventListener('keydown', onKey, true);
+        return () => window.removeEventListener('keydown', onKey, true);
+    }, [showConsentModal, paused]);
+
+    // Paused: nothing drawn, but showConsentModal and the effect above are untouched, so the box returns when paused ends.
+    if (!showConsentModal || paused) return null;
 
     // Force Consent Modal
     // z-[210], above the feedback form (z-[200], rendered after this): if the box opens while the form is open (a
