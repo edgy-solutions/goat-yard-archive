@@ -27,19 +27,20 @@ const chunk = (type, data) => {
     const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(t));
     return Buffer.concat([len, t, sum]);
 };
-/** A valid white greyscale PNG, 3360 wide and `H` tall.  HB 20261224: the real scan width, because the gallery scales
- *  boxes by the picture's own natural size (F17), so boxes in scan pixels (and the 1024 px width floor) need a
- *  picture in that frame.  A picture's frame is its own natural height: 5400, or 10800 for the tall one. */
+/** A valid white greyscale PNG, 336 wide and `H` tall (a real scan is 3360 x 5400).
+ *  0.3.5 (20261228): this branch draws boxes in the API's originalDims frame (5400), not in the picture's own
+ *  natural size: that is F17, which is 0.4.0 only.  So the 0.3.5 copy of this test keeps the pre-F17 frame; the
+ *  D-008 wait and the desktop B2 case carried from 0.4.0 are unchanged. */
 const makePng = (H) => {
-    const W = 3360;
+    const W = 336;
     const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8;
     const raw = Buffer.alloc((W + 1) * H, 255);
     for (let y = 0; y < H; y++) raw[y * (W + 1)] = 0;
     return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
         chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 };
-const PNG_STD = makePng(5400);
-const PNG_TALL = makePng(10800);   // vol. 8 page 42 is twice as tall, so a page measured before it loads is measured wrong
+const PNG_STD = makePng(540);
+const PNG_TALL = makePng(1080);   // vol. 8 page 42 is twice as tall, so a page measured before it loads is measured wrong
 
 const CITES = ['Matthew 5:1', 'Mark 1:1', 'Luke 1:1', 'John 1:1'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -82,8 +83,7 @@ const look = (s, page, y, h) => s.ev(`(()=>{
     const img = host.querySelector('img');
     if (!img) return { host: true, img: false };
     const c = sc.getBoundingClientRect(), r = img.getBoundingClientRect();
-    const fh = img.naturalHeight || 5400;   // the box frame is the picture's own height (F17)
-    const top = r.top + (${y} / fh) * r.height, bottom = r.top + ((${y} + ${h}) / fh) * r.height;
+    const top = r.top + (${y} / 5400) * r.height, bottom = r.top + ((${y} + ${h}) / 5400) * r.height;
     return { host: true, img: true, src: img.getAttribute('src'), loaded: img.complete && img.naturalWidth > 0,
              imgH: r.height, top, bottom, cTop: c.top, cBottom: c.bottom, scrollTop: sc.scrollTop,
              inView: c.height > 0 && r.height > 0 && top >= c.top && bottom <= c.bottom };
