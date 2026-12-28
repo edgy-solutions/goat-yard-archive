@@ -1022,6 +1022,18 @@ class GillSignature(dspy.Signature):
         desc="A list of Sentence IDs quoted in the answer, exactly matching the text, e.g. ['[GENESIS_46_06_S01]', '[MATTHEW_04_09_S03]']"
     )
 
+# Shown when the answer cites a passage that was not among those found
+# (prod report A4). It was "Verification Failed: Cited sources not found in
+# context. Missing: [LABEL]": the reader saw an internal label and an error.
+# main.py marks the answer unverified from Prediction.verification_failed,
+# never from this text.
+CITATION_CHECK_FAILED = (
+    "This answer is not shown because it could not be checked against Gill's "
+    "text: it cited a passage that was not among those found for your "
+    "question. Please ask again, or ask about a single verse."
+)
+
+
 class GroundedGillBot(dspy.Module):
     def __init__(self):
         super().__init__()
@@ -1216,16 +1228,20 @@ class GroundedGillBot(dspy.Module):
                 # resort: it discards the informative content, so it must NOT be
                 # the primary path — the structural guarantee that informative
                 # refusals carry their SIDs is ADR-0009's typed-schema job.)
-                flat_refusal = (
-                    "I regret that the provided extracts from the Doctor's writings "
-                    "do not appear to address this specific inquiry. Could it be that "
-                    f"you are looking for something not in the library ({available_books})?"
-                )
+                flat_refusal = structured_answer.FLAT_REFUSAL_TEMPLATE.format(
+                    available_books=available_books)
                 return dspy.Prediction(answer=flat_refusal, citations=[], raw_answer=pred.answer)
 
             # No uncited verbatim assertion → a legitimate refusal (flat or
             # gap-statement informative). Pass it through verbatim as a Verified
             # Negative, regardless of prose wording.
+            # The one exception is the prompt's own fixed flat-refusal sentence,
+            # which is shown in the reader's wording (structured_answer).
+            if structured_answer.PROMPT_FLAT_REFUSAL_MARK in pred.answer:
+                return dspy.Prediction(
+                    answer=structured_answer.FLAT_REFUSAL_TEMPLATE.format(
+                        available_books=available_books),
+                    citations=[], raw_answer=pred.answer)
             return dspy.Prediction(answer=pred.answer, citations=[], raw_answer=pred.answer)
 
         # ---------------------------------------------------------
@@ -1319,9 +1335,14 @@ class GroundedGillBot(dspy.Module):
             print(f"DEBUG: labels matched without regard to case: {case_rewrites}")
 
         if not citation_found:
+             # The labels go to the log and the debug capture, not to the reader.
+             print(f"DEBUG: citation check failed; labels not in context: {missing_cits}")
              return dspy.Prediction(
-                 answer=f"Verification Failed: Cited sources not found in context. Missing: {missing_cits}",
-                 citations=[]
+                 answer=CITATION_CHECK_FAILED,
+                 citations=[],
+                 verification_failed=True,
+                 missing_citations=list(missing_cits),
+                 raw_answer=pred.answer,
              )
 
         # ---------------------------------------------------------

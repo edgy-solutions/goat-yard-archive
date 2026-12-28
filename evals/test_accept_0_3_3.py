@@ -122,8 +122,8 @@ check("...and checksum/secret with it, the other half of 7f68d52",
 # owns; the chapter item uses it as a denylist, so a drifted copy would make
 # that item pass on silence.
 sa_py = read("backend/structured_answer.py")
-check("REGRET_PREFIX is still backend/structured_answer.py's sentence",
-      acc.REGRET_PREFIX in sa_py, True)
+check("one of REGRET_PREFIXES is still backend/structured_answer.py's sentence",
+      any(p in sa_py for p in acc.REGRET_PREFIXES), True)
 check("...and structured_answer.py really defines the template (the probe "
       "did not miss)", "FLAT_REFUSAL_TEMPLATE" in sa_py, True)
 

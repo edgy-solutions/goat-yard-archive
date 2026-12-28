@@ -141,6 +141,34 @@ class VerseQuery(object):
         return "VerseQuery(%s, refs=%r)" % (self.kind, self.refs)
 
 
+def _cross_chapter_message(book, chapter, start, end_chapter, end_verse):
+    """The refusal for a range that crosses chapters, with a next step that
+    is itself a query the parser serves.
+
+    Verse counts per chapter are not known here, so the first chapter's part
+    is named as "to the end of chapter N" rather than invented as a range.
+    The earlier text passed the start verse twice and suggested a one-verse
+    "range" (Numbers 6:27-27).
+    """
+    asked = "%s %d:%d-%d:%d" % (book, chapter, start, end_chapter, end_verse)
+    if end_chapter < chapter:
+        return ("That range runs backwards across chapters: %s. Did you mean "
+                "%s %d:%d-%d:%d? A range crossing chapters is not supported "
+                "yet; ask for each chapter separately."
+                % (asked, book, end_chapter, end_verse, chapter, start))
+    if end_verse == 1:
+        last = "%s %d:1" % (book, end_chapter)
+    else:
+        last = "%s %d:1-%d" % (book, end_chapter, end_verse)
+    if end_chapter > chapter + 1:
+        between = " then chapter by chapter up to"
+    else:
+        between = " then"
+    return ("A range crossing chapters is not supported yet: %s. Ask for each "
+            "chapter separately: %s %d:%d to the end of chapter %d,%s %s."
+            % (asked, book, chapter, start, chapter, between, last))
+
+
 def parse_verse_query(raw):
     """None if this is not a bare reference; VerseQuery if served; raises
     VerseQueryRefused if it is a reference this release does not serve.
@@ -181,10 +209,8 @@ def parse_verse_query(raw):
 
     if second_chapter is not None and int(second_chapter) != chapter:
         raise VerseQueryRefused(
-            "A range crossing chapters is not supported yet: %s %d:%d-%s:%s. "
-            "Ask for each chapter separately (%s %d:%d-%d)."
-            % (book.title(), chapter, start, second_chapter, last_verse,
-               book.title(), chapter, start, start),
+            _cross_chapter_message(book.title(), chapter, start,
+                                   int(second_chapter), int(last_verse)),
             "cross_chapter")
 
     end = int(last_verse)

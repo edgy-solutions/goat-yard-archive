@@ -126,23 +126,23 @@ def test_flat_refusal_renders_canonical_wording_not_the_models():
 
 
 def test_flat_refusal_trips_the_eval_refusal_markers():
-    """evals/run_eval.py keys `is_refusal` on these two substrings."""
-    markers = ("regret that the provided extracts",
-               "do not appear to address this specific inquiry")
+    """evals/run_eval.py keys `is_refusal` on the 0.4.0 sentence's two phrases."""
+    markers = ("the extracts found for this question do not address it",
+               "the library holds")
     ans = _answer(refusal=GillRefusal(mode="flat", gap_statement="g", adjacent_phrases=[]))
     prose, _, _ = sa.render(ans, BOOKS)
     assert all(m in prose.lower() for m in markers)
+    assert "not in the library" not in prose
 
 
-def test_flat_refusal_string_matches_the_dspy_paths_constant():
-    """If bot.py's fallback wording ever drifts from this module's, both must move."""
+def test_flat_refusal_string_is_owned_here_and_used_by_the_dspy_path():
+    """bot.py's forward has no copy of the sentence; it formats this module's."""
     from backend import bot
     import inspect
     src = inspect.getsource(bot.GroundedGillBot.forward)
-    assert "I regret that the provided extracts from the Doctor's writings " in src
-    assert "do not appear to address this specific inquiry. Could it be that " in src
-    assert "I regret that the provided extracts from the Doctor's writings " in sa.FLAT_REFUSAL_TEMPLATE
-    assert "do not appear to address this specific inquiry. Could it be that " in sa.FLAT_REFUSAL_TEMPLATE
+    assert src.count("structured_answer.FLAT_REFUSAL_TEMPLATE.format(") == 2
+    assert "not in the library" not in src
+    assert "I regret that the provided extracts from the Doctor's writings " not in src
 
 
 # --------------------------------------------------------------------------
