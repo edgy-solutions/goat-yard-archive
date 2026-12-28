@@ -13,7 +13,7 @@ const Updates: React.FC<UpdatesProps> = ({ onClose }) => {
                 <h1 className="text-[#3E2723] font-serif font-bold text-xl uppercase tracking-wide">Email Updates</h1>
                 <button
                     onClick={onClose}
-                    className="text-[#8D6E63] hover:text-[#3E2723] flex items-center gap-2 font-bold px-3 py-1 rounded hover:bg-[#D7CCC8]/30 transition-colors"
+                    className="text-[#81645A] hover:text-[#3E2723] flex items-center gap-2 font-bold px-3 py-1 rounded hover:bg-[#D7CCC8]/30 transition-colors"
                     title="Close"
                 >
                     <span className="text-lg">✕</span>

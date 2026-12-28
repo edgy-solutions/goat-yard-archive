@@ -115,7 +115,7 @@ const UpdatesBox: React.FC<UpdatesBoxProps> = ({ list, heading, className, close
                     aria-describedby={`${id}-note ${id}-message`}
                     aria-invalid={shown === 'invalid_email'}
                     onChange={(e) => { setEmail(e.target.value); if (shown !== 'sending') setShown('idle'); }}
-                    className="flex-1 p-3 border border-[#BCAAA4] rounded bg-white text-[#3E2723] placeholder-[#A1887F] focus:outline-none focus:ring-2 focus:ring-[#8D6E63] focus:border-transparent font-serif shadow-inner text-sm"
+                    className="flex-1 p-3 border border-[#BCAAA4] rounded bg-white text-[#3E2723] placeholder-[#866C63] focus:outline-none focus:ring-2 focus:ring-[#8D6E63] focus:border-transparent font-serif shadow-inner text-sm"
                 />
                 <button
                     type="submit"
