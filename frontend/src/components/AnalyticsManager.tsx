@@ -39,6 +39,20 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
                 signOutAttempt.current += 1;
                 saveAttempt.current += 1;
             }
+            // The old account's analytics identity goes too (ruling 24m: an account switch must clear it).  A switch is
+            // Clerk swapping accounts in this tab, or a page that loads signed in as this account while PostHog's
+            // storage still holds another account's id, and that account's opt-in: PostHog keeps both across loads.
+            // Only a Clerk id (user_...) counts as an old identity: PostHog's own anonymous ids never start with
+            // "user_", and those are kept.  This runs on every signed-in render, before the consent branches below,
+            // because posthog.reset() also clears the opt-in (opt_out_capturing_by_default then opts the visitor out):
+            // a reset after opt_in_capturing() would leave a consented account opted out, and its identify unsent.
+            const stored = posthog.get_distinct_id();
+            const swapped = lastUserId.current !== null && lastUserId.current !== user.id;
+            const storedOther = typeof stored === 'string' && stored.startsWith('user_') && stored !== user.id;
+            if (swapped || storedOther) {
+                if (posthog.has_opted_in_capturing()) posthog.opt_out_capturing();
+                posthog.reset();
+            }
             lastUserId.current = user.id;
 
             // Check if they actually agreed (Clerk's Native Field or our Backfill)
@@ -53,10 +67,7 @@ export default function AnalyticsManager({ paused = false }: { paused?: boolean 
                     posthog.opt_in_capturing();
 
                     // Identify them now that it is safe
-                    posthog.identify(user.id, {
-                        email: user.primaryEmailAddress?.emailAddress,
-                        role: user.publicMetadata?.role
-                    });
+                    posthog.identify(user.id);
                 }
                 // Ensure modal is closed if they have consented
                 setShowConsentModal(false);

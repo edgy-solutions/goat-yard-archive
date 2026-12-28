@@ -180,3 +180,12 @@
     padding: 1.5rem;
     /* No extra room at the end: the content wrapper is padded by the search bar's measured height (App.tsx). */
 }
+
+/* A phone under 600 px tall (e.g. 320 x 568): the search bar, with the privacy line under the search box, leaves the
+   open passage too little room, so the discreet "Library Index" label under it is left out there (App.tsx).  The
+   passage must end where the bar begins (test/browser/evidence-under-search-bar.test.mjs). */
+@media (max-width: 767px) and (max-height: 600px) {
+    .library-index-line {
+        display: none;
+    }
+}

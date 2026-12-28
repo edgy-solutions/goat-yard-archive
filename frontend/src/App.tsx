@@ -657,7 +657,7 @@ function App() {
                     onOpenContact={() => setView('contact')}
                 />
 
-                {/* Main Content Area - 50/50 split, padded by the search bar's measured height */}
+                {/* Main Content Area - 50/50 split, padded by the search bar's measured height (privacy line included) */}
                 <main className="content-wrapper-responsive flex-1 px-4 md:px-8 pt-3 md:pt-4 flex flex-col" style={{ paddingBottom: searchBarHeight }}>
 
                     {/* Empty State */}
@@ -1075,11 +1075,29 @@ function App() {
                     {/* Minimal gradient fade - just enough to blend search bar edge */}
                     <div className="h-4 md:h-6 bg-gradient-to-t from-[#FAF9F5] to-transparent pointer-events-none"></div>
 
-                    <div className="bg-[#FAF9F5] pb-6 px-4 md:px-6">
+                    <div className="bg-[#FAF9F5] pb-3 md:pb-6 px-4 md:px-6">
                         <SearchBar onSearch={handleSearch} loading={loading} searchCount={searchCount} />
 
-                        {/* Available Books - Discreet Bottom Label */}
-                        <div className="text-center mt-3">
+                        {/* Privacy line under the search box (ruling f149556b8e9b1148).  On a phone the bar keeps 12 px less room
+                            below (pb-3) and this line sits 4 px closer (mt-1): with the line the bar was 10 px too tall
+                            for a 320 x 568 screen, where the open passage must end where the bar begins
+                            (evidence-under-search-bar). */}
+                        <div className="text-center mt-1 md:mt-2">
+                            <span className="text-xs text-[#6D4C41] font-ui tracking-wide">
+                                Questions are logged to improve the site.{' '}
+                                <button
+                                    type="button"
+                                    onClick={() => setView('privacy')}
+                                    className="pointer-events-auto underline hover:text-[#3E2723] bg-transparent border-0 px-1 py-2 -my-2 cursor-pointer"
+                                >
+                                    Privacy
+                                </button>.
+                            </span>
+                        </div>
+
+                        {/* Available Books - Discreet Bottom Label.  Hidden on a phone under 600 px tall (index.css),
+                            where the bar with the privacy line would push the open passage under it. */}
+                        <div className="library-index-line text-center mt-1">
                             <span className="text-[10px] text-[#866C63] font-ui tracking-wide">
                                 {availableBooks.length > 0 ? `Library Index: ${availableBooks.join(", ")}` : "Indexing Library..."}
                             </span>
