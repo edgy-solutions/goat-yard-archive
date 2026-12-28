@@ -14,7 +14,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                 <h1 className="text-[#3E2723] font-serif font-bold text-xl uppercase tracking-wide">Privacy Policy</h1>
                 <button
                     onClick={onClose}
-                    className="text-[#8D6E63] hover:text-[#3E2723] flex items-center gap-2 font-bold px-3 py-1 rounded hover:bg-[#D7CCC8]/30 transition-colors"
+                    className="text-[#81645A] hover:text-[#3E2723] flex items-center gap-2 font-bold px-3 py-1 rounded hover:bg-[#D7CCC8]/30 transition-colors"
                     title="Close"
                 >
                     <span className="text-lg">✕</span>
@@ -26,7 +26,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
 
                 {/* Date Header */}
                 <div className="border-b border-[#D7CCC8] pb-6 mb-8">
-                    <p className="text-[#8D6E63] font-serif italic">Last updated: December 31, 2025</p>
+                    <p className="text-[#81645A] font-serif italic">Last updated: December 31, 2025</p>
                 </div>
 
                 {/* Main Content */}
@@ -43,7 +43,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">1. WHAT INFORMATION DO WE COLLECT?</h2>
                         <p className="mb-2"><strong>Personal information you disclose to us</strong></p>
                         <p className="mb-4">We collect personal information that you voluntarily provide to us when you register on the Services, express an interest in obtaining information about us or our products and Services, or otherwise when you contact us.</p>
-                        <ul className="list-disc pl-5 space-y-1 marker:text-[#8D6E63]">
+                        <ul className="list-disc pl-5 space-y-1 marker:text-[#81645A]">
                             <li>Usernames</li>
                             <li>Email addresses (Authentication Data)</li>
                             <li>Usage Data (Search queries, reading history)</li>
@@ -54,7 +54,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                     <div className="bg-[#EFEBE9] border-l-4 border-[#8D6E63] p-6 my-6 rounded-r shadow-inner">
                         <h2 className="text-xl font-bold text-[#3E2723] mb-3 uppercase tracking-wider">2. WHAT GOES WHERE</h2>
                         <p className="mb-4">These are the outside services the site uses, and what each one gets.</p>
-                        <ul className="list-disc pl-5 space-y-4 marker:text-[#8D6E63]">
+                        <ul className="list-disc pl-5 space-y-4 marker:text-[#81645A]">
                             <li>
                                 <strong>Cloudflare</strong> delivers these pages and carries your searches to our server.
                                 Like any web host, it sees your IP address.
@@ -77,8 +77,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                                 {' '}It records the pages you view, what you click, and a replay of your screen.
                                 What you type is hidden in the replay, and so is your question where the page shows it back to you.
                                 It also gets your email address.
-                                If you mark an answer as helpful while signed in, PostHog gets your question with it.
-                                If you use "Write to us" or "Report a problem" while signed in, PostHog also gets what you wrote, the question on screen if there was one, and which passages were found for it.
+                                If you mark an answer as helpful, or use "Write to us" or "Report a problem", while signed in, PostHog gets only which kind of message it was and a reference to the answer's record, if there is one: never your question or what you wrote.
                                 <span className="block mt-1">
                                     If you are not signed in, nothing you do is recorded.
                                     While you are not signed in, this site makes no contact with PostHog and keeps no PostHog ID in your browser.
@@ -152,7 +151,7 @@ const Privacy: React.FC<PrivacyProps> = ({ onClose, onOpenContact }) => {
                             <p className="font-bold text-[#3E2723]">Edgy Solutions</p>
                             <p>Rogersville, AL 35652</p>
                             <p>United States</p>
-                            <p className="mt-4"><strong>Email:</strong> privacy@goatyardarchive.org</p>
+                            <p className="mt-4"><strong>Email:</strong> <a href="mailto:privacy@goatyardarchive.org" className="text-amber-800 underline hover:text-amber-600">privacy@goatyardarchive.org</a></p>
                             <p><strong>Support:</strong> <button onClick={onOpenContact} className="text-amber-800 underline hover:text-[#3E2723] bg-transparent border-0 p-0 cursor-pointer">Contact Form</button></p>
                         </div>
                     </section>

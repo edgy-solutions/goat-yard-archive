@@ -4,16 +4,16 @@ import { isPostHogStarted } from '../posthogStart';
 import { toast } from 'sonner';
 
 interface ResponseActionsProps {
-    responseId: string;
     traceId?: string | null;
     onReport: () => void;
 }
 
-const ResponseActions: React.FC<ResponseActionsProps> = ({ responseId, traceId, onReport }) => {
+const ResponseActions: React.FC<ResponseActionsProps> = ({ traceId, onReport }) => {
     const posthog = usePostHog();
 
     const handlePositive = async () => {
-        if (isPostHogStarted()) posthog.capture('feedback_positive', { responseId });
+        // The trace ID only, never the question (Chris, ruling 24n). Nothing at all until PostHog is started.
+        if (isPostHogStarted()) posthog.capture('feedback_positive', { trace_id: traceId ?? null });
         toast.success("Thanks for the feedback!");
 
         // Also send to backend feedback endpoint
@@ -36,8 +36,8 @@ const ResponseActions: React.FC<ResponseActionsProps> = ({ responseId, traceId, 
     };
 
     return (
-        <div className="flex gap-3 text-xs text-[#8D6E63] items-center">
-            <span className="opacity-60 uppercase tracking-widest text-[10px]">Feedback:</span>
+        <div className="flex gap-3 text-xs text-[#81645A] items-center">
+            <span className="uppercase tracking-widest text-[10px]">Feedback:</span>
             <button
                 onClick={handlePositive}
                 className="hover:text-green-700 hover:bg-green-50 px-2 py-1 rounded transition-colors flex items-center gap-1 border border-transparent hover:border-green-200"
