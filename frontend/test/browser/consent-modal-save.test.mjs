@@ -21,12 +21,17 @@ const out = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-dist-'));
 // skipped test, a failed test or a browser close() that throws leave no temporary folder behind.  A process killed
 // by a signal (SIGINT, SIGTERM, a --test-timeout kill) skips exit hooks and can still leave it in the temp folder.
 process.on('exit', () => fs.rmSync(out, { recursive: true, force: true }));
+process.env.VITE_POSTHOG_KEY = 'phc_consentmodalsavetest';   // made up: the build only needs one to be set
 await build({
     root, configFile: false, logLevel: 'error', plugins: [react()],
-    resolve: { alias: {
-        '@clerk/clerk-react': path.join(root, 'clerk-stub.js'),
-        'posthog-js/react': path.join(root, 'posthog-stub.js'),
-    } },
+    // PostHog starts only for a signed-in visitor who has accepted, and only when the build has a key
+    // (src/posthogStart.ts). Give the build a made-up key; posthog-js itself is a stub, so init sends nothing.
+    // The exact-match pattern keeps 'posthog-js/react' on its own stub.
+    resolve: { alias: [
+        { find: '@clerk/clerk-react', replacement: path.join(root, 'clerk-stub.js') },
+        { find: 'posthog-js/react', replacement: path.join(root, 'posthog-stub.js') },
+        { find: /^posthog-js$/, replacement: path.join(root, 'posthog-core-stub.js') },
+    ] },
     build: { outDir: out, emptyOutDir: true, minify: false },
 });
 process.env.DIST = out;
