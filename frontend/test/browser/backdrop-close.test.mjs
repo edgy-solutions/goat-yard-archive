@@ -131,6 +131,33 @@ test('desktop: after a click on the dimmed page closed Who We Are, Enter on its 
     } finally { await done(s); }
 });
 
+// Keyboard path of "Tell us.": Enter on it opens the feedback form alone and it stays open (the old Contact test's
+// "does not close Contact behind it"); Escape then closes the form and the page is back at the start view.
+test('desktop: Enter on Who We Are\'s "Tell us." opens the feedback form alone and it stays open; Escape returns to the start view', async () => {
+    const s = await openSite({ size: DESKTOP, api: API() });
+    const press = async (type, key, code) => s.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, ...(type === 'keyDown' ? { text: key === 'Enter' ? '\r' : '', unmodifiedText: key === 'Enter' ? '\r' : '' } : {}) });
+    try {
+        await askAndWait(s, 'who is blessed');
+        await openFrom(s, 'nav button', 'Who We Are');
+        assert.ok(await isOpen(s, PAGE), 'Who We Are did not open');
+        const got = await s.ev(`(()=>{const b=[...document.querySelectorAll(${JSON.stringify(PAGE + ' button')})].find(e=>e.textContent.trim()==='Tell us.'&&e.getBoundingClientRect().width>0);if(!b)return false;b.scrollIntoView({block:'center'});b.focus();return document.activeElement===b})()`);
+        assert.ok(got, 'could not put keyboard focus on "Tell us."');
+        await press('keyDown', 'Enter', 13);
+        await press('keyUp', 'Enter', 13);
+        await s.sleep(600);
+        assert.equal(await isOpen(s, FORM), true, 'Enter on "Tell us." did not open the feedback form');
+        assert.equal(await isOpen(s, PAGE), false, 'Who We Are stayed open behind the feedback form');
+        await s.sleep(600);
+        assert.equal(await isOpen(s, FORM), true, 'the feedback form closed by itself after Enter on "Tell us."');
+        await press('rawKeyDown', 'Escape', 27);
+        await press('keyUp', 'Escape', 27);
+        await s.sleep(500);
+        assert.equal(await isOpen(s, FORM), false, 'Escape did not close the feedback form');
+        assert.equal(await isOpen(s, PAGE), false, 'Escape left an overlay open');
+        assert.equal(await s.ev(`document.body.textContent.includes('Paragraph 1:')`), true, 'after Escape the answer is not on screen (not the start view)');
+    } finally { await done(s); }
+});
+
 for (const [button, buttons] of [['right', 2], ['middle', 4]]) {
     test(`desktop: after a ${button} click on the dimmed page around Who We Are, Enter on its "Read the Declaration." button does not close it`, async () => {
         const s = await openSite({ size: DESKTOP, api: API() });

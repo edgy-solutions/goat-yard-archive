@@ -80,10 +80,10 @@ test('desktop: Escape closes the feedback form opened from the footer and leaves
     } finally { await done(s); }
 });
 
-// Ported from main's "over Contact, Escape closes the feedback form only ...".  Who We Are has no feedback form
-// that opens over it ("Tell us." closes the overlay; on this branch it then showed no form, so its ports were removed), so the two layers become Who We Are
-// and the Declaration it links to ("Read the Declaration." swaps the overlay's page in place).  Escape closes the
-// overlay at once, a held key closes nothing more, and the history ends where it started (spec_p11_port_contact_tests.md).
+// Ported from main's "over Contact, Escape closes the feedback form only ...".  The feedback form no longer opens
+// over Who We Are ("Tell us." replaces the overlay with the form; that case is the "Tell us." test below), so
+// this one uses Who We Are and the Declaration it links to ("Read the Declaration." swaps the overlay's page in
+// place).  Escape closes the overlay at once, a held key closes nothing more, and the history ends where it started.
 test('desktop: over Who We Are, Escape on the Declaration it opened closes the overlay in one press; a held key closes nothing before it', async () => {
     const s = await openSite({ size: DESKTOP, api: API() });
     try {

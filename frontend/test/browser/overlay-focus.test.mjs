@@ -122,6 +122,37 @@ test('desktop: the Declaration opened from Who We Are holds focus inside the ove
     } finally { await done(s); }
 });
 
+// "Tell us." swaps Who We Are for the feedback form.  Focus is held inside the form (as the old Contact test checked);
+// after Cancel it is on a visible, focusable control, never the page body.  The name "Who We Are" pins CURRENT behaviour:
+// the overlay's cleanup focuses the header's "Who We Are" in the same commit in which the form mounts, so that is the
+// form's opener.  If the opener is deliberately changed, update the name here.
+test('desktop: the feedback form opened by "Tell us." holds focus; Cancel leaves focus on a visible control (currently the header "Who We Are"), not the page body', async () => {
+    const s = await openSite({ size: DESKTOP, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        await s.press(await opener(s, 'nav button', 'Who We Are'));
+        await s.sleep(500);
+        assert.equal(await s.ev(`!!document.querySelector(${JSON.stringify(PAGE)})`), true, 'Who We Are did not open');
+        await s.press(await opener(s, `${PAGE} button`, 'Tell us.'));
+        await s.sleep(600);
+        assert.equal(await s.ev(`!!document.querySelector(${JSON.stringify(FORM)})`), true, '"Tell us." did not open the feedback form');
+        assert.equal(await s.ev(`!!document.querySelector(${JSON.stringify(PAGE)})`), false, 'Who We Are stayed open behind the feedback form');
+        await heldIn(s, FORM, 'the feedback form opened by "Tell us."');
+        const c = await closer(s, FORM, 'Cancel');
+        assert.ok(c, 'no "Cancel" button in the feedback form');
+        await s.press(c);
+        await s.sleep(500);
+        assert.equal(await s.ev(`!!document.querySelector(${JSON.stringify(FORM)})`), false, 'Cancel did not close the feedback form');
+        const f = await s.ev(`(()=>{const a=document.activeElement;if(!a||a===document.body||a===document.documentElement)return null;
+          const r=a.getBoundingClientRect();return {tag:a.tagName,name:(a.getAttribute('aria-label')||a.textContent||'').trim(),visible:r.width>0&&r.height>0&&getComputedStyle(a).visibility!=='hidden',
+            focusable:a.tabIndex>=0&&!a.disabled}})()`);
+        assert.ok(f, 'after Cancel, focus fell to the page body');
+        assert.equal(f.visible, true, `after Cancel, focus is on an element that cannot be seen: ${JSON.stringify(f)}`);
+        assert.equal(f.focusable, true, `after Cancel, focus is on an element a keyboard cannot use: ${JSON.stringify(f)}`);
+        assert.equal(f.name, 'Who We Are', `after Cancel, focus is on "${f.name}", not the header's "Who We Are" (pins current behaviour)`);
+    } finally { await done(s); }
+});
+
 test('desktop: following Privacy\'s link to Who We Are keeps focus inside the overlay', async () => {
     const s = await openSite({ size: DESKTOP, api: API() });
     try {
