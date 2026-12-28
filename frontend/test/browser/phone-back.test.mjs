@@ -1,4 +1,4 @@
-// What a visitor saw: on a phone, after asking a question, they opened About (or Contact, Privacy, Terms) or
+// What a visitor saw: on a phone, after asking a question, they opened About (or Who We Are, Privacy, Terms) or
 // tapped "View Scan" on an answer, then pressed the system Back button.  Those screens are plain page state with
 // no history entry, so Back left the site altogether and the answer was lost.
 // What they see now: Back closes the overlay or the scan view and they are on the answer, still on the site.
@@ -51,13 +51,13 @@ for (const [size, label] of [[PHONE, 'phone'], [DESKTOP, 'desktop']]) {
 }
 
 // Privacy and Terms are not here: on a phone their footer buttons cannot be tapped until the separate footer-taps fix lands.
-for (const name of ['Contact']) {
+for (const name of ['Who We Are']) {
     test(`phone: Back from ${name} closes it and keeps the answer`, async () => {
         const s = await openSite({ size: PHONE, api: API() });
         try {
             await askAndWait(s, 'who is blessed');
-            if (name !== 'Contact') await s.ev(`[...document.querySelectorAll('footer button')].find(b => b.textContent.trim() === ${JSON.stringify(name)} && b.getBoundingClientRect().width > 0).scrollIntoView({ block: 'center' })`);
-            const c = name === 'Contact' ? await s.centreOf('nav button', 'Contact') : await s.centreOf('footer button', name);
+            if (name !== 'Who We Are') await s.ev(`[...document.querySelectorAll('footer button')].find(b => b.textContent.trim() === ${JSON.stringify(name)} && b.getBoundingClientRect().width > 0).scrollIntoView({ block: 'center' })`);
+            const c = name === 'Who We Are' ? await s.centreOf('nav button', 'Who We Are') : await s.centreOf('footer button', name);
             assert.ok(c, `no "${name}" button to tap`);
             await s.press(c);
             assert.ok(await s.ev(OVERLAY), `tapping ${name} did not open it`);
@@ -174,20 +174,41 @@ test('phone: a page opened with ?view=privacy shows it and Back closes it, stayi
     } finally { await s.close(); }
 });
 
-test('phone: Back with the feedback form open over Contact closes both and stays on the site', async () => {
+// Ported from main's "Back with the feedback form open over Who We Are closes both".  Who We Are has no form that opens
+// over it; its second layer is the Declaration ("Read the Declaration." swaps it in the same overlay).  Back closes
+// the whole overlay, one history step (spec_p11_port_contact_tests.md).
+test('phone: Back with the Declaration open from Who We Are closes the overlay and stays on the site', async () => {
     const s = await openSite({ size: PHONE, api: API() });
     try {
         await askAndWait(s, 'who is blessed');
         const start = await index(s);
-        await s.press(await s.centreOf('nav button', 'Contact'));
-        await s.ev("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Submit Feedback').click()");
+        await s.press(await s.centreOf('nav button', 'Who We Are'));
+        await s.ev("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Read the Declaration.').click()");
         await s.sleep(400);
+        assert.equal(await s.ev("document.querySelector('[role=dialog]')?.getAttribute('aria-label')"), 'Declaration', '"Read the Declaration." did not show the Declaration');
+        await systemBack(s);
+        assert.equal(await where(s), SITE + '/', 'Back left the site');
+        assert.equal(await s.ev(OVERLAY), null, 'Back did not close Who We Are');
+        assert.equal(await index(s), start, 'Back did not return to the starting entry');
+    } finally { await s.close(); }
+});
+
+// "Tell us." on Who We Are shows the feedback form alone; Back closes it and the visitor stays on the site (round 3).
+test('phone: Back with the feedback form opened by "Tell us." on Who We Are closes it and stays on the site', async () => {
+    const s = await openSite({ size: PHONE, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        const start = await index(s);
+        await s.press(await s.centreOf('nav button', 'Who We Are'));
+        await s.ev("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Tell us.').click()");
+        await s.sleep(600);
         const FORM = "!!document.querySelector('[class*=bg-black]')";
-        assert.equal(await s.ev(FORM), true, 'Submit Feedback did not open the feedback form');
+        assert.equal(await s.ev(FORM), true, '"Tell us." did not open the feedback form');
+        assert.equal(await s.ev(OVERLAY), null, 'Who We Are stayed open behind the feedback form');
         await systemBack(s);
         assert.equal(await where(s), SITE + '/', 'Back left the site');
         assert.equal(await s.ev(FORM), false, 'Back left the feedback form floating over the page');
-        assert.equal(await s.ev(OVERLAY), null, 'Back did not close Contact');
+        assert.equal(await s.ev(OVERLAY), null, 'Who We Are came back after Back');
         assert.equal(await index(s), start, 'Back did not return to the starting entry');
     } finally { await s.close(); }
 });
@@ -231,25 +252,28 @@ test('phone: Cancel on the feedback form opened from the footer leaves no stray 
     } finally { await s.close(); }
 });
 
-test('phone: Cancel on the feedback form over Contact closes only the form; Back then closes Contact', async () => {
+// Ported from main's "Cancel on the feedback form over Who We Are closes only the form; Back then closes Who We Are":
+// the Declaration's own "Back" button returns to Who We Are (one layer); the system Back then closes Who We Are.
+test('phone: "Back" on the Declaration returns to Who We Are only; the system Back then closes Who We Are', async () => {
     const s = await openSite({ size: PHONE, api: API() });
     try {
         await askAndWait(s, 'who is blessed');
         const start = await index(s);
-        await s.press(await s.centreOf('nav button', 'Contact'));
-        await s.ev("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Submit Feedback').click()");
+        await s.press(await s.centreOf('nav button', 'Who We Are'));
+        await s.ev("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Read the Declaration.').click()");
         await s.sleep(400);
-        assert.equal(await FORM_OPEN(s)(), true, 'Submit Feedback did not open the feedback form');
-        const c = await s.centreOf('button', 'Cancel');
-        assert.ok(c, 'no Cancel button on the feedback form');
+        const label = () => s.ev("document.querySelector('[role=dialog]')?.getAttribute('aria-label')");
+        assert.equal(await label(), 'Declaration', '"Read the Declaration." did not show the Declaration');
+        const c = await s.centreOf('button', 'Back');
+        assert.ok(c, 'no "Back" button on the Declaration');
         await s.press(c);
         await s.sleep(600);
-        assert.equal(await FORM_OPEN(s)(), false, 'Cancel did not close the feedback form');
-        assert.ok(await s.ev(OVERLAY), 'Cancel on the form also closed Contact');
-        assert.equal(await index(s), start + 1, 'Cancel on the form moved the history index');
+        assert.equal(await label(), 'Who We Are', '"Back" on the Declaration did not return to Who We Are');
+        assert.ok(await s.ev(OVERLAY), '"Back" on the Declaration also closed the overlay');
+        assert.equal(await index(s), start + 1, '"Back" on the Declaration moved the history index');
         await systemBack(s);
-        assert.equal(await where(s), SITE + '/', 'Back after Cancel left the site');
-        assert.equal(await s.ev(OVERLAY), null, 'Back did not close Contact');
+        assert.equal(await where(s), SITE + '/', 'Back after "Back" left the site');
+        assert.equal(await s.ev(OVERLAY), null, 'Back did not close Who We Are');
         assert.equal(await index(s), start, 'Back did not return to the starting entry');
     } finally { await s.close(); }
 });

@@ -645,7 +645,7 @@ function App() {
                                 <WhoWeAre
                                     onClose={closeOverlay}
                                     onOpenDeclaration={() => setView('declaration')}
-                                    onTellUs={() => { closeOverlay(); handleReportOpen(); }}
+                                    onTellUs={() => { setView('chat'); handleReportOpen(); }}
                                 />
                             )}
                             {view === 'declaration' && <Declaration onClose={closeOverlay} onBack={() => setView('who')} />}

@@ -1,6 +1,6 @@
 // What a visitor sees: on a phone the top bar is wider than the screen, so its right end is cut off: the Sign In
 // button shows only its first letters at the screen's edge (or not at all on a narrow phone), and once signed in
-// the account picture is clipped the same way.  On phones the title block and the About/Contact/Sign In group are
+// the account picture is clipped the same way.  On phones the title block and the About/Who We Are/Sign In group are
 // both forbidden to shrink and the title may not wrap (frontend/src/index.css, "RESPONSIVE HEADER STYLES"), and the
 // page's outer frame hides whatever sticks out, so nothing scrolls into view either.
 //
@@ -42,7 +42,7 @@ for (const width of [320, 360, 390]) {
             assert.ok(g, 'no top bar');
             assert.ok(g.sw <= g.cw + 1, `the top bar's content is ${g.sw} px wide in a ${g.cw} px bar`);
             assert.ok(g.signIn.r <= g.iw && g.signIn.l >= 0, `Sign In spans ${Math.round(g.signIn.l)}-${Math.round(g.signIn.r)} px on a ${g.iw} px screen`);
-            assert.ok(!overlap(g.title, g.nav) && !overlap(g.title, g.signIn), 'the title runs into About/Contact or Sign In');
+            assert.ok(!overlap(g.title, g.nav) && !overlap(g.title, g.signIn), 'the title runs into About/Who We Are or Sign In');
             assert.ok(g.inner - g.signIn.r <= 2, `Sign In ends ${Math.round(g.inner - g.signIn.r)} px short of the bar's right edge`);
             console.log(`# phone ${width}: top bar ${Math.round(g.h)} px tall`);
         } finally {

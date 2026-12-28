@@ -1,7 +1,7 @@
 // What a visitor saw: the feedback form ("Write to us") closes with a button that shows only "✕".  A screen reader
 // was given that symbol as the button's whole name, with no word saying what it does.
-// These tests open the site with an answer on screen, then each overlay a visitor can open (About, Contact, Privacy,
-// Terms and the feedback form on a desktop; About and Contact from a phone's header), and check that every button,
+// These tests open the site with an answer on screen, then each overlay a visitor can open (About, Who We Are, Privacy,
+// Terms and the feedback form on a desktop; About and Who We Are from a phone's header), and check that every button,
 // link, text box and choice a screen reader is given has a name with at least one letter or digit in it.
 //   npx --no-install vite build --outDir <dist> && DIST=<dist> env -u TMPDIR unshare --user --map-current-user --net node --test --test-concurrency=1 test/browser/control-names.test.mjs   (from frontend/)
 import { test } from 'node:test';
@@ -22,13 +22,13 @@ async function controls(s) {
 const CASES = [
     [DESKTOP, 'desktop', null, null, null],
     [DESKTOP, 'desktop', 'nav button', 'About', 'About'],
-    [DESKTOP, 'desktop', 'nav button', 'Contact', 'Contact'],
+    [DESKTOP, 'desktop', 'nav button', 'Who We Are', 'Who We Are'],
     [DESKTOP, 'desktop', 'footer button', 'Privacy', 'Privacy'],
     [DESKTOP, 'desktop', 'footer button', 'Terms', 'Terms'],
     [DESKTOP, 'desktop', 'footer button', 'Write to us', 'Write to us'],
     [PHONE, 'phone', null, null, null],
     [PHONE, 'phone', 'nav button', 'About', 'About'],
-    [PHONE, 'phone', 'nav button', 'Contact', 'Contact'],
+    [PHONE, 'phone', 'nav button', 'Who We Are', 'Who We Are'],
 ];
 for (const [size, where, sel, text, dialog] of CASES) {
     test(`${where}: every control a screen reader is given has a name with a word in it (${text ? text + ' open' : 'an answer on screen'})`, async () => {

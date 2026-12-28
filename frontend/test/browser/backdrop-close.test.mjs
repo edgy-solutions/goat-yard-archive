@@ -1,4 +1,4 @@
-// What a visitor saw: About, Contact, Privacy and Terms open in a box over the page, with the page dimmed around it.
+// What a visitor saw: About, Who We Are, Privacy and Terms open in a box over the page, with the page dimmed around it.
 // Clicking (or, on a phone, tapping) the dimmed part did nothing; the only way out was the box's own Close button,
 // which on a long page may be scrolled out of sight inside the box.
 // These tests open each page as a visitor would, click or tap the dimmed part, and check the box has closed.  The
@@ -15,6 +15,8 @@ const API = () => ({ ...BOOKS, '/api/search': () => [200, cannedAnswer(3)] });
 const PAGE = '.fixed.inset-0.z-\\[100\\]';
 const FORM = '.fixed.inset-0.z-\\[200\\]';
 const done = async (s) => { await s.sleep(500); await s.close(); };
+/** The aria-label of the page overlay's dialog, or null when it is not open (Who We Are's "Read the Declaration." swaps it to "Declaration" in the same overlay; this port stands in for main's "Submit Feedback" Enter check, see spec_p11_port_contact_tests.md). */
+const dlgLabel = (s) => s.ev(`(()=>{const o=document.querySelector(${JSON.stringify(PAGE)});const d=o&&o.querySelector('[role=dialog]');return d?d.getAttribute('aria-label'):null})()`);
 const isOpen = (s, sel) => s.ev(`!!document.querySelector(${JSON.stringify(sel)})`);
 
 /** A point on the dimmed part of overlay `sel` above its box, checked to be the dimmed part itself, or null. */
@@ -36,9 +38,9 @@ async function openFrom(s, sel, text) {
 }
 
 const CASES = [
-    [DESKTOP, 'desktop', 'About', 'nav button'], [DESKTOP, 'desktop', 'Contact', 'nav button'],
+    [DESKTOP, 'desktop', 'About', 'nav button'], [DESKTOP, 'desktop', 'Who We Are', 'nav button'],
     [DESKTOP, 'desktop', 'Privacy', 'footer button'], [DESKTOP, 'desktop', 'Terms', 'footer button'],
-    [PHONE, 'phone', 'About', 'nav button'], [PHONE, 'phone', 'Contact', 'nav button'],
+    [PHONE, 'phone', 'About', 'nav button'], [PHONE, 'phone', 'Who We Are', 'nav button'],
 ];
 for (const [size, where, text, sel] of CASES) {
     test(`${where}: ${size.mobile ? 'a tap' : 'a click'} on the dimmed page around ${text} closes it`, async () => {
@@ -103,7 +105,7 @@ test('desktop: a press on the dimmed page let go over About\'s text does not clo
     } finally { await done(s); }
 });
 
-test('desktop: after a click on the dimmed page closed Contact, Enter on its "Submit Feedback" button, opened again from the keyboard, does not close it', async () => {
+test('desktop: after a click on the dimmed page closed Who We Are, Enter on its "Read the Declaration." button, opened again from the keyboard, does not close it', async () => {
     const s = await openSite({ size: DESKTOP, api: API() });
     const enter = async () => {
         await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' });
@@ -113,42 +115,42 @@ test('desktop: after a click on the dimmed page closed Contact, Enter on its "Su
     const focusButton = (scope, text) => s.ev(`(()=>{const b=[...document.querySelectorAll(${JSON.stringify(scope)})].find(e=>e.textContent.trim()===${JSON.stringify(text)}&&e.getBoundingClientRect().width>0);if(!b)return false;b.focus();return document.activeElement===b})()`);
     try {
         await askAndWait(s, 'who is blessed');
-        await openFrom(s, 'nav button', 'Contact');
+        await openFrom(s, 'nav button', 'Who We Are');
         const p = await dimmed(s, PAGE);
-        assert.ok(p, 'Contact: found no dimmed point above the box to click');
+        assert.ok(p, 'Who We Are: found no dimmed point above the box to click');
         await s.press(p);
         await s.sleep(500);
-        assert.equal(await isOpen(s, PAGE), false, 'a click on the dimmed page did not close Contact');
-        assert.ok(await focusButton('nav button', 'Contact'), 'could not put focus on the header\'s Contact');
+        assert.equal(await isOpen(s, PAGE), false, 'a click on the dimmed page did not close Who We Are');
+        assert.ok(await focusButton('nav button', 'Who We Are'), 'could not put focus on the header\'s Who We Are');
         await enter();
-        assert.ok(await isOpen(s, PAGE), 'Enter on the header\'s Contact did not open it');
-        assert.ok(await focusButton(`${PAGE} button`, 'Submit Feedback'), 'could not put focus on Contact\'s "Submit Feedback"');
+        assert.ok(await isOpen(s, PAGE), 'Enter on the header\'s Who We Are did not open it');
+        assert.ok(await focusButton(`${PAGE} button`, 'Read the Declaration.'), 'could not put focus on Who We Are\'s "Read the Declaration."');
         await enter();
-        assert.ok(await isOpen(s, FORM), 'Enter on "Submit Feedback" did not open the feedback form');
-        assert.equal(await isOpen(s, PAGE), true, 'Enter on "Submit Feedback" also closed Contact behind the form');
+        assert.equal(await dlgLabel(s), 'Declaration', 'Enter on "Read the Declaration." did not show the Declaration in the overlay');
+        assert.equal(await isOpen(s, PAGE), true, 'Enter on "Read the Declaration." also closed Who We Are');
     } finally { await done(s); }
 });
 
 for (const [button, buttons] of [['right', 2], ['middle', 4]]) {
-    test(`desktop: after a ${button} click on the dimmed page around Contact, Enter on its "Submit Feedback" button does not close it`, async () => {
+    test(`desktop: after a ${button} click on the dimmed page around Who We Are, Enter on its "Read the Declaration." button does not close it`, async () => {
         const s = await openSite({ size: DESKTOP, api: API() });
         try {
             await askAndWait(s, 'who is blessed');
-            await openFrom(s, 'nav button', 'Contact');
+            await openFrom(s, 'nav button', 'Who We Are');
             const p = await dimmed(s, PAGE);
-            assert.ok(p, 'Contact: found no dimmed point above the box to click');
+            assert.ok(p, 'Who We Are: found no dimmed point above the box to click');
             await s.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y, button: 'none', buttons: 0 });
             await s.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button, buttons, clickCount: 1 });
             await s.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button, buttons: 0, clickCount: 1 });
             await s.sleep(500);
-            assert.equal(await isOpen(s, PAGE), true, `a ${button} click on the dimmed page closed Contact`);
-            const focused = await s.ev(`(()=>{const b=[...document.querySelectorAll(${JSON.stringify(PAGE + ' button')})].find(e=>e.textContent.trim()==='Submit Feedback'&&e.getBoundingClientRect().width>0);if(!b)return false;b.focus();return document.activeElement===b})()`);
-            assert.ok(focused, 'could not put focus on Contact\'s "Submit Feedback"');
+            assert.equal(await isOpen(s, PAGE), true, `a ${button} click on the dimmed page closed Who We Are`);
+            const focused = await s.ev(`(()=>{const b=[...document.querySelectorAll(${JSON.stringify(PAGE + ' button')})].find(e=>e.textContent.trim()==='Read the Declaration.'&&e.getBoundingClientRect().width>0);if(!b)return false;b.focus();return document.activeElement===b})()`);
+            assert.ok(focused, 'could not put focus on Who We Are\'s "Read the Declaration."');
             await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' });
             await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
             await s.sleep(500);
-            assert.ok(await isOpen(s, FORM), 'Enter on "Submit Feedback" did not open the feedback form');
-            assert.equal(await isOpen(s, PAGE), true, `after a ${button} click on the dimmed page, Enter on "Submit Feedback" also closed Contact behind the form`);
+            assert.equal(await dlgLabel(s), 'Declaration', 'Enter on "Read the Declaration." did not show the Declaration in the overlay');
+            assert.equal(await isOpen(s, PAGE), true, `after a ${button} click on the dimmed page, Enter on "Read the Declaration." also closed Who We Are`);
         } finally { await done(s); }
     });
 }

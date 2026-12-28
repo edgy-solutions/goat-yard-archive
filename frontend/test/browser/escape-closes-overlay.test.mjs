@@ -1,7 +1,7 @@
-// What a visitor saw: on a desktop, About, Contact, Privacy, Terms and the feedback form ("Write to us") opened over
+// What a visitor saw: on a desktop, About, Who We Are, Privacy, Terms and the feedback form ("Write to us") opened over
 // the answer, and the Escape key did nothing.  The only way out was the screen's own Close button.
 // What they see now: Escape closes the top layer, exactly as its Close button does.  The feedback form closes first;
-// over Contact a second Escape then closes Contact.  The history ends where the Close button leaves it (no stray
+// over Who We Are the Declaration it opens closes with it.  The history ends where the Close button leaves it (no stray
 // entry), a held key closes one layer only, and Escape with nothing open changes nothing.
 //   npx vite build --outDir <dist> && DIST=<dist> unshare --user --map-current-user --net node --test --test-concurrency=1 test/browser/escape-closes-overlay.test.mjs   (from frontend/)
 import { test } from 'node:test';
@@ -33,7 +33,7 @@ async function onAnswerAt(s, start, what) {
     assert.equal(await index(s), start, `Escape (${what}) left the history index at ${await index(s)}, not back at ${start}: a stray entry`);
 }
 
-for (const name of ['About', 'Contact']) {
+for (const name of ['About', 'Who We Are']) {
     test(`desktop: Escape closes ${name} and leaves no stray history entry`, async () => {
         const s = await openSite({ size: DESKTOP, api: API() });
         try {
@@ -80,28 +80,51 @@ test('desktop: Escape closes the feedback form opened from the footer and leaves
     } finally { await done(s); }
 });
 
-test('desktop: over Contact, Escape closes the feedback form only; a held key closes nothing more; a second press closes Contact', async () => {
+// Ported from main's "over Contact, Escape closes the feedback form only ...".  Who We Are has no feedback form
+// that opens over it ("Tell us." closes the overlay; on this branch it then showed no form, so its ports were removed), so the two layers become Who We Are
+// and the Declaration it links to ("Read the Declaration." swaps the overlay's page in place).  Escape closes the
+// overlay at once, a held key closes nothing more, and the history ends where it started (spec_p11_port_contact_tests.md).
+test('desktop: over Who We Are, Escape on the Declaration it opened closes the overlay in one press; a held key closes nothing before it', async () => {
     const s = await openSite({ size: DESKTOP, api: API() });
     try {
         await askAndWait(s, 'who is blessed');
         const start = await index(s);
-        await s.press(await s.centreOf('nav button', 'Contact'));
-        // The button sits just below the fold at 1366x900: scroll to it, as a visitor does.
-        await s.ev(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Submit Feedback')?.scrollIntoView({ block: 'center' })`);
+        await s.press(await s.centreOf('nav button', 'Who We Are'));
+        assert.ok(await s.ev(OVERLAY), 'clicking Who We Are did not open it');
+        await s.ev(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Read the Declaration.')?.scrollIntoView({ block: 'center' })`);
         await s.sleep(200);
-        const sub = await s.centreOf('button', 'Submit Feedback');
-        assert.ok(sub, 'no "Submit Feedback" button on Contact');
-        await s.press(sub);
+        const dec = await s.centreOf('button', 'Read the Declaration.');
+        assert.ok(dec, 'no "Read the Declaration." button on Who We Are');
+        await s.press(dec);
         await s.sleep(400);
-        assert.equal(await s.ev(FORM), true, 'Submit Feedback did not open the feedback form');
-        await escape(s);
-        assert.equal(await s.ev(FORM), false, 'Escape did not close the feedback form');
-        assert.ok(await s.ev(OVERLAY), 'Escape on the form also closed Contact');
-        assert.equal(await index(s), start + 1, 'Escape on the form moved the history index');
+        assert.equal(await s.ev(`document.querySelector('[role=dialog]')?.getAttribute('aria-label')`), 'Declaration', '"Read the Declaration." did not show the Declaration');
+        assert.equal(await s.ev(FORM), false, 'the feedback form opened with the Declaration');
         await escape(s, { autoRepeat: true });
-        assert.ok(await s.ev(OVERLAY), 'a held Escape key (a repeat) closed Contact too: one press closed two layers');
+        assert.ok(await s.ev(OVERLAY), 'a held Escape key (a repeat) closed the Declaration');
         await escape(s);
-        await onAnswerAt(s, start, 'Contact');
+        await onAnswerAt(s, start, 'the Declaration over Who We Are');
+    } finally { await done(s); }
+});
+
+// "Tell us." on Who We Are shows the feedback form alone (the overlay is gone); Escape closes the form and the
+// history ends where it was before Who We Are opened (spec_p11_port_contact_tests.md, round 3).
+test('desktop: "Tell us." on Who We Are opens the feedback form alone; Escape closes the form and leaves no stray history entry', async () => {
+    const s = await openSite({ size: DESKTOP, api: API() });
+    try {
+        await askAndWait(s, 'who is blessed');
+        const start = await index(s);
+        await s.press(await s.centreOf('nav button', 'Who We Are'));
+        assert.ok(await s.ev(OVERLAY), 'clicking Who We Are did not open it');
+        await s.ev(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Tell us.')?.scrollIntoView({ block: 'center' })`);
+        await s.sleep(200);
+        const tell = await s.centreOf('button', 'Tell us.');
+        assert.ok(tell, 'no "Tell us." button on Who We Are');
+        await s.press(tell);
+        await s.sleep(600);
+        assert.equal(await s.ev(FORM), true, '"Tell us." did not open the feedback form');
+        assert.equal(await s.ev(OVERLAY), null, 'Who We Are stayed open behind the feedback form');
+        await escape(s);
+        await onAnswerAt(s, start, 'the feedback form opened from Who We Are');
     } finally { await done(s); }
 });
 
