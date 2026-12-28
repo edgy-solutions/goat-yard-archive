@@ -44,7 +44,7 @@ test('phone: the footer strip outside its buttons still lets a touch through', a
             return r.width>0&&r.height>0});if(!f)return null;const r=f.getBoundingClientRect();
             return {x:r.left+3,y:r.top+r.height/2,buttons:f.querySelectorAll('button').length}})()`);
         assert.ok(r, 'no footer is showing at phone width');
-        assert.equal(r.buttons, 3, 'the footer showing is not the one with Privacy, Terms and Write to us');
+        assert.equal(r.buttons, 4, 'the footer showing is not the one with Privacy, Terms, Write to us and Email updates');
         const inFooter = await s.ev(`(()=>{const e=document.elementFromPoint(${r.x},${r.y});return e?!!e.closest('footer'):'nothing there'})()`);
         assert.equal(inFooter, false, 'a touch on the footer strip beside its buttons is caught by the footer');
     } finally {
