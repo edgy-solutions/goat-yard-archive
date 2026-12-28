@@ -21,6 +21,14 @@ data:
   {{- if .Values.api.env.WEAVIATE_GRPC_PORT }}
   WEAVIATE_GRPC_PORT: {{ .Values.api.env.WEAVIATE_GRPC_PORT | quote }}
   {{- end }}
+  # ADR-0016 option 1 (0.4.0): the ordered list of Weaviate copies, as JSON. When set,
+  # the API reads WEAVIATE_COPIES and ignores the four settings above.
+  {{- with .Values.api.env.WEAVIATE_COPIES }}
+  WEAVIATE_COPIES: {{ (kindIs "string" .) | ternary . (toJson .) | quote }}
+  {{- end }}
+  {{- if .Values.api.env.WEAVIATE_COPY_DEADLINE_S }}
+  WEAVIATE_COPY_DEADLINE_S: {{ .Values.api.env.WEAVIATE_COPY_DEADLINE_S | quote }}
+  {{- end }}
   {{- if .Values.api.env.MINIO_HTTP_ENDPOINT }}
   MINIO_HTTP_ENDPOINT: {{ .Values.api.env.MINIO_HTTP_ENDPOINT | quote }}
   {{- end }}

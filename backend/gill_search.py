@@ -11,6 +11,7 @@ from langfuse import observe
 from .bible_mapping import BIBLE_BOOK_MAP
 from .verse_ref_query import parse_verse_query, verse_sort_key
 from . import printed_pages
+from . import weaviate_copies
 import httpx
 
 # Per-attempt limits on the API's own call to LiteLLM (ruling 20f). Without
@@ -27,61 +28,31 @@ EMBED_READ_TIMEOUT_S = float(os.getenv("LITELLM_EMBED_READ_TIMEOUT_S", "40"))
 
 class GillSearchEngine:
     def __init__(self):
-        # reuse connection logic from ingest.py (simplified)
-        weaviate_url = os.getenv("WEAVIATE_URL", "localhost")
-        
         headers = {}
         if os.getenv("OPENROUTER_API_KEY"):
             headers["X-OpenAI-Api-Key"] = os.getenv("OPENROUTER_API_KEY")
 
-        if weaviate_url != "localhost":
-             # Check if scheme exists
-             if "://" not in weaviate_url:
-                 # Logic for "host:port" or "host"
-                 if ":" in weaviate_url:
-                     http_host = weaviate_url.split(":")[0]
-                     try:
-                         http_port = int(weaviate_url.split(":")[-1])
-                     except:
-                         http_port = int(os.getenv("WEAVIATE_PORT", 80))
-                 else:
-                     http_host = weaviate_url
-                     http_port = int(os.getenv("WEAVIATE_PORT", 80))
-             else:
-                  from urllib.parse import urlparse
-                  parsed = urlparse(weaviate_url)
-                  http_host = parsed.hostname
-                  http_port = parsed.port if parsed.port is not None else int(os.getenv("WEAVIATE_PORT", 80))
-             
-             grpc_host = os.getenv("WEAVIATE_GRPC_HOST", http_host)
-             grpc_port = int(os.getenv("WEAVIATE_GRPC_PORT", "50051"))
-             
-             print(f"Connecting to Weaviate at HTTP:{http_host}:{http_port} / gRPC:{grpc_host}:{grpc_port}")
+        # ADR-0016 option 1 (0.4.0): an ordered list of copies, one retry on the
+        # next copy when the active one cannot be reached. With WEAVIATE_COPIES
+        # unset this is the one copy WEAVIATE_URL names, parsed as before.
+        addresses = weaviate_copies.copies_from_env(os.environ)
+        for a in addresses:
+            if a.local:
+                print("Connecting to Weaviate Local")
+            else:
+                print(f"Weaviate copy {a.name}: HTTP:{a.http_host}:{a.http_port} / gRPC:{a.grpc_host}:{a.grpc_port}")
+        self.copies = weaviate_copies.CopySet(
+            addresses, lambda a: weaviate_copies.make_async_client(a, headers))
+        # Handles that route every call through the copies. They exist before
+        # connect(), so a copy that comes up after a failed start is used then.
+        self.chunks = weaviate_copies.CollectionOnCopies(self.copies, "CommentaryChunk")
+        self.entities = weaviate_copies.CollectionOnCopies(self.copies, "TheologicalEntity")
 
-             self.client = weaviate.use_async_with_custom(
-                http_host=http_host,
-                http_port=http_port,
-                http_secure=weaviate_url.startswith("https"),
-                grpc_host=grpc_host,
-                grpc_port=grpc_port,
-                grpc_secure=weaviate_url.startswith("https"),
-                headers=headers,
-                skip_init_checks=True
-            )
-        else:
-            print("Connecting to Weaviate Local")
-            self.client = weaviate.use_async_with_local(headers=headers)
-            
-        self.chunks = None
-        self.entities = None
-        
     async def connect(self):
-        await self.client.connect()
-        self.chunks = self.client.collections.get("CommentaryChunk")
-        self.entities = self.client.collections.get("TheologicalEntity")
-        
+        await self.copies.connect()
+
     async def close(self):
-        await self.client.close()
+        await self.copies.close()
 
     @observe(as_type="span", name="embedding-generation")
     async def _get_embedding(self, text: str) -> List[float]:

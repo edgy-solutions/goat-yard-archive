@@ -88,6 +88,18 @@ api:
     WEAVIATE_GRPC_HOST: "weaviate.gya-backend.svc.cluster.local"
     WEAVIATE_PORT: "80"
     WEAVIATE_GRPC_PORT: "50051"
+    # Two Weaviate copies (ADR-0016 option 1, 0.4.0): an ordered list; the API uses the
+    # first that connects and retries once on the next when a copy cannot be reached.
+    # Empty: the one copy named above, as before. A list of {name, url, grpc}, e.g.
+    #   WEAVIATE_COPIES:
+    #     - {name: b, url: "http://weaviate.gya-backend.svc.cluster.local:80",
+    #        grpc: "weaviate-grpc.gya-backend.svc.cluster.local:50051"}
+    #     - {name: a, url: "http://weaviate.gya-weaviate-a.svc.cluster.local:80",
+    #        grpc: "weaviate-grpc.gya-weaviate-a.svc.cluster.local:50051"}
+    # Taking a copy out of service is removing it here and upgrading this release.
+    WEAVIATE_COPIES: []
+    # Per-copy deadline for one Weaviate call, seconds. PROVISIONAL until the drill.
+    WEAVIATE_COPY_DEADLINE_S: "10"
     APP_ENV: "production"
     LITELLM_PROXY_URL: "http://litellm-service:4000"
     # Per-attempt limits on the API's own call to LiteLLM (ruling 20f). The
