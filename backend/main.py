@@ -297,12 +297,22 @@ app.add_exception_handler(RateLimitExceeded, custom_rate_limit_handler)
 app.include_router(webhook_router)
 app.include_router(bible_router)
 
+# The key for anonymous visitors' Langfuse user id (0.4.0; see trace_identity.py).
+# Read once at start-up. The line printed names the setting's state, never the key.
+_TRACE_KEY = trace_identity.load_key(os.environ)
+print("--- Langfuse anonymous user id: %s is %s; %s ---" % (
+    trace_identity.KEY_SETTING, trace_identity.key_state(os.environ),
+    "anonymous traces carry a keyed hash" if _TRACE_KEY else "every anonymous trace carries 'anon'"))
+
 # Auth Middleware
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     # Attempt to extract User ID from header (Basic parse, full verify in Auth module if desired)
     auth_header = request.headers.get("Authorization")
     request.state.user_id = None
+    # The only place the visitor's address meets the trace id: it goes into the keyed
+    # hash and nowhere else. The search handler reads this value, never the address.
+    request.state.anon_trace_id = trace_identity.anon_visitor_id(get_real_remote_address(request), _TRACE_KEY)
     if auth_header and auth_header.startswith("Bearer "):
         token = auth_header.split(" ")[1]
         from .auth import PyJWKClient, jwt, CLERK_ISSUER
@@ -943,9 +953,10 @@ async def search(request: Request, req: SearchRequest):
             target_lm = lm_auth if (hasattr(request.state, "user_id") and request.state.user_id) else lm_anon
             
             with dspy.context(lm=target_lm):
-                # No visitor address goes to Langfuse (ruling 20261221h): an anonymous
-                # visitor is "anon" until the 0.4.0 keyed hash. See trace_identity.py.
-                user_id = trace_identity.langfuse_user_id(request.state.user_id)
+                # No visitor address goes to Langfuse (rulings 20261221h, 20261221j): an
+                # anonymous visitor is the keyed hash the middleware made, or "anon" when
+                # no key is set. See trace_identity.py.
+                user_id = trace_identity.langfuse_user_id(request.state.user_id, request.state.anon_trace_id)
                 
                 lf_client = None
                 if os.getenv("LANGFUSE_PUBLIC_KEY"):
