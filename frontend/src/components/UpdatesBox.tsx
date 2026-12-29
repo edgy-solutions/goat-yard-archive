@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 // The sign-up box for the email lists (worker/subscribe.js; interface agreed with Lane A1):
 //   <UpdatesBox list="updates" />      news about the library
 //   <UpdatesBox list="back_online" />  one list for "tell me when it is back", for the failure page
+//   <UpdatesBox list="gathering" />    the monthly gathering; Kit emails the call link to those who sign up
 // It shows "check your email" only when the server answered 202; every other answer has its own message.
 // The address goes only to /api/updates/subscribe, never to analytics.
 //
@@ -11,7 +12,7 @@ import React, { useEffect, useState } from 'react';
 // it renders nothing at all (not its heading, not its frame), or the closedNote if one is given.
 // A failed or slow check counts as closed.
 
-export type UpdatesList = 'updates' | 'back_online';
+export type UpdatesList = 'updates' | 'back_online' | 'gathering';
 type Shown = 'idle' | 'sending' | 'check_your_email' | 'invalid_email' | 'slow_down' | 'unavailable';
 
 const MAX_EMAIL = 254; // worker/email.js EMAIL_MAX
@@ -24,6 +25,10 @@ const COPY: Record<UpdatesList, { button: string; note: string }> = {
     back_online: {
         button: 'Tell me when it is back',
         note: 'We will email you when the site is working again. Every email has an unsubscribe link.',
+    },
+    gathering: {
+        button: 'Sign me up',
+        note: 'We will email you the link before each gathering, and you will be on our email list. Every email has an unsubscribe link.',
     },
 };
 

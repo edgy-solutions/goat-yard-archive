@@ -17,6 +17,8 @@
     // wrangler secret put KIT_API_KEY
     "KIT_FORM_UPDATES": "",
     "KIT_FORM_BACK_ONLINE": "",
+    // The monthly gathering's form.  Kit emails the call link to its subscribers; the link is never here.
+    "KIT_FORM_GATHERING": "",
     // Kit tag id of back_online_told: the people already sent the "it is back" email.  Chris's broadcast
     // excludes it; a back_online sign-up removes it.  Empty: the back_online box stays hidden.
     "KIT_TAG_BACK_ONLINE_TOLD": ""

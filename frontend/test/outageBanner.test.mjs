@@ -72,3 +72,8 @@ test("the box renders nothing until the Worker answers open, and the check fails
 test("the Email Updates page shows a plain note, never a form, when sign-up is not open", () => {
   assert.match(updatesPage, /<UpdatesBox\s+list="updates"\s+closedNote="[^"]+"\s*\/>/);
 });
+
+test("the gathering block shows a plain note, never a form, when gathering sign-up is not open", () => {
+  const gathering = stripComments(read("../src/components/GatheringBlock.tsx"));
+  assert.match(gathering, /<UpdatesBox\s+list="gathering"\s+closedNote="[^"]+"\s*\/>/);
+});
