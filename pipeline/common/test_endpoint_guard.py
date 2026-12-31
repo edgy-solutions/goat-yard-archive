@@ -407,10 +407,10 @@ def t_the_assigned_machines_pass():
     for eid, url in G.ENDPOINTS_BY_ID.items():
         assert G.endpoint_for_id(eid) == url, eid
         assert G.endpoint_for_id(eid.lower()) == url, eid
-    assert set(G.ENDPOINTS_BY_ID) == {"C", "D", "B4"}, (
-        "the id set changed; a ruling names C, D and B4: %s" % sorted(G.ENDPOINTS_BY_ID))
+    assert set(G.ENDPOINTS_BY_ID) == {"C", "D", "B4", "G"}, (
+        "the id set changed; a ruling names C, D, B4 and G: %s" % sorted(G.ENDPOINTS_BY_ID))
     _raises(lambda: G.endpoint_for_id("Z9"), G.MissingEndpointError, "unknown id")
-    return "%d machines and the 3 ids C/D/B4 pass; an unknown id is refused" % len(
+    return "%d machines and the 4 ids C/D/B4/G pass; an unknown id is refused" % len(
         G.ALLOWED_ENDPOINTS)
 
 
