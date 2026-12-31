@@ -270,6 +270,7 @@ REFUSED_DESTINATIONS: Dict[str, str] = {
 ALLOWED_ENDPOINTS: Dict[str, Tuple[str, ...]] = {
     "192.168.1.213": ("C", "D"),   # C = :11434 (R9700, shared); D = :11435 (Strix Halo iGPU)
     "192.168.1.198": ("B4",),      # B4 = :11434 (LXC 116 on landinator, RX 7900 XT, Vulkan)
+    "192.168.1.138": ("G",),       # G = :11434 (one 24 GB card; qwen4-16k:35b-a3b; Goatyard reads only)
 }
 
 # The canonical URL per id, for call sites that would rather name an endpoint than type an
@@ -279,6 +280,7 @@ ENDPOINTS_BY_ID: Dict[str, str] = {
     "C": "http://192.168.1.213:11434",   # was .169 until 2026-12-06
     "D": "http://192.168.1.213:11435",   # was .169 until 2026-12-06
     "B4": "http://192.168.1.198:11434",
+    "G": "http://192.168.1.138:11434",
 }
 
 # ---------------------------------------------------------------------------
