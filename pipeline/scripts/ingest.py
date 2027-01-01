@@ -25,13 +25,21 @@ import requests
 import weaviate
 import weaviate.classes as wvc
 
+class EmbeddingRedirectRefused(RuntimeError):
+    """The embedding server answered a 3xx. It is a run fault: every try/except on the path re-raises it first."""
+
+
 def get_ollama_embedding(text: str, url: str = "http://localhost:11434/api/embeddings", model_name: str = "qwen3-embedding") -> list[float]:
     """Fetches an embedding vector from the local Ollama instance."""
     payload = {
         "model": model_name,
         "prompt": text
     }
-    response = requests.post(url, json=payload, timeout=30)
+    response = requests.post(url, json=payload, timeout=30, allow_redirects=False)
+    # A 3xx is never followed here, and never re-sent: callers re-raise EmbeddingRedirectRefused before any retry
+    # or catch-all, so the run stops with a non-zero exit (raise_for_status would pass a 3xx).
+    if 300 <= response.status_code < 400:
+        raise EmbeddingRedirectRefused(f"Ollama embedding call answered redirect status {response.status_code}; not followed")
     response.raise_for_status()
     vec = response.json().get("embedding", [])
     if not vec:
@@ -565,6 +573,8 @@ class GillIngestionEngine:
             uuid_str = str(entity_uuid)
             self.entity_cache[cache_key] = uuid_str
             return uuid_str
+        except EmbeddingRedirectRefused:
+            raise
         except Exception as e:
             logging.error(f"Error creating entity {name}: {e}")
             import traceback
@@ -1057,7 +1067,9 @@ class GillIngestionEngine:
                     chunks_ingested += 1
                     inserted_successfully = True
                     break # Success!
-                    
+
+                except EmbeddingRedirectRefused:
+                    raise  # a redirect is a run fault: not retried, not logged as busy/timeout
                 except Exception as e:
                     if attempt == MAX_RETRIES - 1:
                         logging.error(f"Error ingesting {verse_ref} after {MAX_RETRIES} attempts: {e}")
@@ -1113,6 +1125,8 @@ class GillIngestionEngine:
                 processed_pages += 1
                 if processed_pages % 10 == 0:
                     logging.info(f"Progress: {processed_pages}/{len(alignment_files)} pages, {total_chunks} chunks")
+            except EmbeddingRedirectRefused:
+                raise  # a redirect stops the batch: the next page is not tried
             except Exception as e:
                 logging.error(f"Error processing {page_name}: {e}")
                 
